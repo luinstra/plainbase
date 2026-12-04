@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootedPath.kt`.
+//! A content path qualified by its root.
 
 use crate::content::TreePath;
 use crate::root::RootName;

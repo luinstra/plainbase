@@ -8,9 +8,7 @@ use plainbase_cli::cli::AdminCommand;
 use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::repository::{AgentMode, ApiTokenMeta, ApiTokenRepository, StoreError};
 use plainbase_fs::{DataDirLock, Marker};
-use plainbase_store::sqldelight::{
-    AppDbCleanupFailure, DatabaseFactory, SqlDelightApiTokenRepository,
-};
+use plainbase_store::app_db::{AppDbCleanupFailure, DatabaseFactory, SqliteApiTokenRepository};
 use serde_json::{Value, json};
 use tracing::Level;
 
@@ -59,7 +57,7 @@ fn run_captured(
 
 fn stored_tokens(config: &PlainbaseConfig) -> Vec<ApiTokenMeta> {
     let database = Arc::new(DatabaseFactory::create_driver(&config.app_database_path()).unwrap());
-    let rows = SqlDelightApiTokenRepository::new(Arc::clone(&database)).all();
+    let rows = SqliteApiTokenRepository::new(Arc::clone(&database)).all();
     database.close().unwrap();
     rows.unwrap()
 }

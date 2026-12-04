@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.frameworks.net`.
+//! Network address predicates.
 
 mod remote_address;
 

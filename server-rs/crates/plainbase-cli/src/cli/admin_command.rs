@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/AdminCommand.kt`.
+//! The offline `admin` command: credentials, roles and bindings.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use clap::{Command, CommandFactory, Parser};
 use plainbase_config::{AuthMode, ConfigLoader, InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt::{self, Clock, SystemClock};
+use plainbase_domain::compat::{self, Clock, SystemClock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::MintedSetupToken;
 use plainbase_domain::repository::{
@@ -28,10 +28,9 @@ use plainbase_protocol::wire_instant_text;
 use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher,
 };
-use plainbase_store::sqldelight::{
-    AppDb, AppDbCleanupFailure, DatabaseFactory, SqlDelightApiTokenRepository,
-    SqlDelightRoleRepository, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
-    SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, AppDbCleanupFailure, DatabaseFactory, SqliteApiTokenRepository, SqliteRoleRepository,
+    SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
 };
 
 use crate::runtime::ContentRepositories;
@@ -143,10 +142,10 @@ impl AdminCommand {
                         let token_service = ApiTokenService::new(
                             Arc::new(minter()),
                             Arc::new(TokenHasher),
-                            Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(database))),
+                            Arc::new(SqliteApiTokenRepository::new(Arc::clone(database))),
                             Arc::new(SystemClock),
                         );
-                        let roles = SqlDelightRoleRepository::new(Arc::clone(database));
+                        let roles = SqliteRoleRepository::new(Arc::clone(database));
                         // Tail validation occurs after the opener, including for reads and usage errors.
                         match command {
                             LockedCommand::MintToken => mint_token(&token_service, tail, output),
@@ -168,7 +167,7 @@ impl AdminCommand {
         let Err(error) = outcome else {
             return outcome;
         };
-        let mut chain = kt::error_chain(error.as_ref());
+        let mut chain = compat::error_chain(error.as_ref());
         append_cleanup_errors(error.as_ref(), &mut chain);
         tracing::error!(error = %chain, "admin command failed");
         output.error("admin: unexpected failure")?;
@@ -181,7 +180,7 @@ impl AdminCommand {
         database: &Arc<AppDb>,
         allow_existing_admin: bool,
     ) -> Result<Option<MintedSetupToken>, StoreError> {
-        let users = Arc::new(SqlDelightUserRepository::new(Arc::clone(database)));
+        let users = Arc::new(SqliteUserRepository::new(Arc::clone(database)));
         if !allow_existing_admin && users.count_enabled_admins()? > 0 {
             return Ok(None);
         }
@@ -254,7 +253,7 @@ fn append_cleanup_errors(error: &(dyn Error + 'static), chain: &mut String) {
     }
     if let Some(failure) = error.downcast_ref::<LockCleanupFailure>() {
         chain.push_str("; suppressed: ");
-        chain.push_str(&kt::error_chain(&failure.cleanup));
+        chain.push_str(&compat::error_chain(&failure.cleanup));
     }
     let database_cleanup = error
         .downcast_ref::<AppDbCleanupFailure<StoreError>>()
@@ -266,7 +265,7 @@ fn append_cleanup_errors(error: &(dyn Error + 'static), chain: &mut String) {
         });
     for cleanup in database_cleanup.into_iter().flatten() {
         chain.push_str("; suppressed: ");
-        chain.push_str(&kt::error_chain(cleanup.as_ref()));
+        chain.push_str(&compat::error_chain(cleanup.as_ref()));
         append_cleanup_errors(cleanup.as_ref(), chain);
     }
 }
@@ -347,7 +346,7 @@ fn mint_token(
     let mode = match mode {
         None => AgentMode::ReadOnly,
         Some(raw) => {
-            let normalized = kt::uppercase(kt::trim(&raw)).replace('-', "_");
+            let normalized = compat::uppercase(compat::trim(&raw)).replace('-', "_");
             let Some(mode) = AgentMode::value_of(&normalized) else {
                 return usage(
                     output,
@@ -473,7 +472,7 @@ fn grant_role(
             ),
         );
     };
-    let Some(role) = Role::value_of(&kt::uppercase(kt::trim(&raw_role))) else {
+    let Some(role) = Role::value_of(&compat::uppercase(compat::trim(&raw_role))) else {
         return usage(
             output,
             &format!(
@@ -677,19 +676,19 @@ fn setup_token(
     )
 }
 
-fn setup_service(database: &Arc<AppDb>, users: Arc<SqlDelightUserRepository>) -> SetupService {
+fn setup_service(database: &Arc<AppDb>, users: Arc<SqliteUserRepository>) -> SetupService {
     let hasher = Arc::new(TokenHasher);
     let clock = Arc::new(SystemClock);
     let sessions = Arc::new(SessionService::new(
         Arc::new(SessionTokenMinter::default()),
         hasher.clone(),
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(database))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(database))),
         clock.clone(),
     ));
     SetupService::new(SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher,
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(database))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(database))),
         users,
         sessions,
         password_hasher: Arc::new(Argon2PasswordHasher::new()),
@@ -777,7 +776,7 @@ mod tests {
             .expect("the failed command released the data lock");
         let database =
             Arc::new(DatabaseFactory::create_driver(&config.app_database_path()).unwrap());
-        let tokens = SqlDelightApiTokenRepository::new(Arc::clone(&database));
+        let tokens = SqliteApiTokenRepository::new(Arc::clone(&database));
         assert!(tokens.all().unwrap().is_empty());
         database.close().unwrap();
         lock.release().unwrap();

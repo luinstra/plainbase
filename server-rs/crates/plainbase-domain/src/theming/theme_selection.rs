@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/theming/ThemeSelection.kt`.
+//! Theme modes, theme file names and the per-mode theme selection.
 
 use std::fmt;
 
@@ -11,10 +11,10 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    /// Kotlin `entries`, in declaration order.
+    /// Every mode, in declaration order.
     pub const ENTRIES: [ThemeMode; 2] = [ThemeMode::Light, ThemeMode::Dark];
 
-    /// Kotlin `name`: the constant as declared.
+    /// The SCREAMING_CASE name of the mode.
     pub fn name(self) -> &'static str {
         match self {
             ThemeMode::Light => "LIGHT",
@@ -30,7 +30,7 @@ pub enum ThemeFormat {
 }
 
 impl ThemeFormat {
-    /// Kotlin `name`: the constant as declared.
+    /// The SCREAMING_CASE name of the format.
     pub fn name(self) -> &'static str {
         match self {
             ThemeFormat::Css => "CSS",
@@ -73,8 +73,8 @@ impl fmt::Display for ThemeLeaf {
     }
 }
 
-// Java `LEAF.matches(raw)`, a whole-string match of
-// `(themes/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(css|yaml|yml)` compiled without flags. Every class is
+// A case-sensitive whole-string match of
+// `(themes/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(css|yaml|yml)`. Every class is
 // explicit ASCII. The stem class excludes `/` and `.`, so the optional group is the same as stripping
 // the prefix, and the stem ends at the first `.` with no backtracking.
 fn is_leaf(raw: &str) -> bool {
@@ -93,11 +93,10 @@ fn is_leaf(raw: &str) -> bool {
         && matches!(extension, "css" | "yaml" | "yml")
 }
 
-// Kotlin `equals(ignoreCase = true)` is the JDK's `equalsIgnoreCase`,
-// which compares equal-length UTF-16 strings unit by unit through `Character.toUpperCase` and
-// `toLowerCase`. Against these all-lowercase ASCII targets the JDK 25 tables match each letter's ASCII
-// case pair and nothing else, except U+017F (long s), which matches `s`. No supplementary character
-// matches any target character, so comparing by `char` gives the same answer as by UTF-16 unit.
+// Case-insensitive equality against an all-lowercase ASCII `target`, the rule Plainbase 0.7 applied to the
+// override name: each letter matches its ASCII case pair and nothing else, except that U+017F (long s)
+// also matches `s`, which `str::eq_ignore_ascii_case` would refuse. No supplementary character matches
+// any target character, so comparing by `char` gives the same answer as by UTF-16 unit.
 fn equals_ignore_case(raw: &str, target: &str) -> bool {
     raw.chars().count() == target.len()
         && raw
@@ -253,10 +252,10 @@ mod tests {
         }
     }
 
-    // The JDK's `equalsIgnoreCase` folds U+017F to `S`. Kelvin sign U+212A folds only to `k` and
-    // dotless i U+0131 only to `I`, which neither target holds. Recorded with JDK 25.0.2.
+    // U+017F (long s) folds to `S`. Kelvin sign U+212A folds only to `k` and dotless i U+0131 only to
+    // `I`, which neither target holds. Recorded from Plainbase 0.7.
     #[test]
-    fn override_alias_folds_long_s_like_the_jdk() {
+    fn override_alias_matches_long_s_as_s() {
         for raw in [
             "cu\u{17F}tom.css",
             "custom.c\u{17F}\u{17F}",
@@ -296,8 +295,8 @@ mod tests {
 
     #[test]
     fn selection_resolves_each_mode_and_bundled_selections_have_no_leaf() {
-        let light = ThemeLeaf::of("paper.css").expect("Required value was null.");
-        let dark = ThemeLeaf::of("night.css").expect("Required value was null.");
+        let light = ThemeLeaf::of("paper.css").expect("paper.css is a valid theme leaf");
+        let dark = ThemeLeaf::of("night.css").expect("night.css is a valid theme leaf");
         let selection = ThemeSelection {
             light: Some(light.clone()),
             dark: Some(dark.clone()),
@@ -315,7 +314,7 @@ mod tests {
             light: vec![1, 2],
             dark: vec![3, 4],
         };
-        // Kotlin asserts the same array instance; here, the same buffer.
+        // The same buffer, not a copy.
         assert!(std::ptr::eq(
             builtins.definition(ThemeMode::Light),
             builtins.light.as_slice()

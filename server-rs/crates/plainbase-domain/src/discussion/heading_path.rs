@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/HeadingPath.kt`.
+//! The heading path above a position in a page, recorded with each quote anchor.
 
 use crate::page::Heading;
 
@@ -11,14 +11,14 @@ pub struct HeadingPath {
     pub entries: Vec<Entry>,
 }
 
-/// Kotlin `HeadingPath.Entry`: one heading level and its text.
+/// One heading level and its text.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     level: i32,
     text: String,
 }
 
-/// The `require` failure of `HeadingPath.Entry`, with the Kotlin message.
+/// Why an [`Entry`] was refused, with the Plainbase 0.7 message.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EntryError {
     /// The level is outside 1 to 6.
@@ -191,7 +191,6 @@ mod tests {
 
     #[test]
     fn heading_path_levels_are_valid() {
-        // The Kotlin test expects a thrown IllegalArgumentException; here the error is a value.
         assert_eq!(Entry::new(0, "A"), Err(EntryError::Level));
         assert_eq!(Entry::new(7, "A"), Err(EntryError::Level));
     }

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
 
+use crate::compat;
 use crate::content::{ContentPathPolicy, allows_rooted_file};
-use crate::kt;
 use crate::page::PageId;
 use crate::repository::{IdMapRepository, ProposalOperation};
 use crate::root::{RetiredBinding, RootName, RootRegistry, RootedPath, Snapshot};
@@ -88,7 +88,7 @@ impl PageRootResolver {
             registry
                 .rank(a)
                 .cmp(&registry.rank(b))
-                .then_with(|| kt::cmp_utf16(a.value(), b.value()))
+                .then_with(|| compat::cmp_utf16(a.value(), b.value()))
         });
         // Preserve the first occurrence of each root in claimant order.
         let mut live: Vec<RootName> = state

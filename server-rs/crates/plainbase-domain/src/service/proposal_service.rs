@@ -1,15 +1,12 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ProposalService.kt`.
-//!
-//! The proposal lifecycle service and its vocabulary. `synthetic_email` arrived first, from an earlier unit.
-//! `ProposedChange` is Rust-only: it groups three inputs Kotlin passes as separate parameters (see its doc).
+//! The proposal lifecycle service and its vocabulary.
 
 use std::any::Any;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::Arc;
 
+use crate::compat::{self, error_chain};
 use crate::content::{ContentRead, TreePath};
 use crate::history::CommitIdentity;
-use crate::kt::{self, error_chain};
 use crate::model::WriteOutcome;
 use crate::page::{PageId, ProposalId};
 use crate::principal::{ApproveGrant, CreateGrant, EditGrant};
@@ -45,7 +42,7 @@ pub struct ProposalService {
     citations: CitationFactory,
     base_reader: Arc<dyn ProposalBaseReader>,
     proposal_id_provider: Arc<dyn ProposalIdProvider>,
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     root_status: Box<dyn Fn(&RootName) -> RootStatus + Send + Sync>,
     proposal_eligibility: ProposalEligibility,
 }
@@ -62,9 +59,8 @@ type ProposalEligibility = Box<dyn Fn(&ProposalGuard) -> Result<bool, ServiceErr
 impl ProposalService {
     /// `root_status` is the serving status of the root a durable ROW names (ADR-0011): a NARROW function over domain
     /// types, not a service graph. The composition root closes over the resolver and the availability holder, exactly as
-    /// `PolicyService` takes an `editable_of` and the local content store an `on_root_unavailable`. Kotlin defaults it to
-    /// AVAILABLE (every root serves, so a single-root construction stays terse and inert); pass
-    /// `Box::new(|_| RootStatus::Available)` for that.
+    /// `PolicyService` takes an `editable_of` and the local content store an `on_root_unavailable`. A single-root
+    /// construction passes `Box::new(|_| RootStatus::Available)` (every root serves), which keeps it terse and inert.
     ///
     /// It is evaluated PER CALL, not once per pass, and that is the more current answer rather than the sloppier one: the
     /// watchers are already live when the boot reconcile runs, so a WATCHER_FAILED flip can land DURING the pass, and a
@@ -73,8 +69,7 @@ impl ProposalService {
     /// whole job is to NOT rewrite the row.
     ///
     /// `proposal_eligibility` is the shared proposal visibility boundary for recovery. Production closes it over
-    /// `PageRootResolver::proposal_eligible`; Kotlin defaults it to always-true to keep policy-free domain fixtures
-    /// concise, which is `Box::new(|_| Ok(true))` here.
+    /// `PageRootResolver::proposal_eligible`; policy-free domain fixtures pass `Box::new(|_| Ok(true))` to stay concise.
     // Eligibility reads `IdMapRepository::claimant_state`; return `Result` so an id-map failure propagates
     // rather than being mistaken for ineligibility.
     pub fn new(
@@ -82,7 +77,7 @@ impl ProposalService {
         citations: CitationFactory,
         base_reader: Arc<dyn ProposalBaseReader>,
         proposal_id_provider: Arc<dyn ProposalIdProvider>,
-        clock: Arc<dyn kt::Clock>,
+        clock: Arc<dyn compat::Clock>,
         root_status: Box<dyn Fn(&RootName) -> RootStatus + Send + Sync>,
         proposal_eligibility: ProposalEligibility,
     ) -> ProposalService {
@@ -128,7 +123,7 @@ impl ProposalService {
             // NEVER StaleBase: "your base moved" is a lie when the truth is that the disk is unmounted, and it is the
             // kind of lie that makes an agent re-read and re-propose against nothing.
             // `RootUnavailable` propagates through explicit proposals and degraded writes. HTTP answers 503
-            // `root_unavailable`; MCP answers `unavailableResult`.
+            // `root_unavailable`; MCP returns an unavailable result.
             ContentRead::RootDown => {
                 return Err(RootUnavailable {
                     root: target.root,
@@ -140,7 +135,7 @@ impl ProposalService {
             // produce has NOT moved either. `StaleBase` tells the agent to re-read a base that is not there to be
             // re-read; 503 tells it to come back, which is the truth.
             // `AbsenceUnverified` propagates through the same callers. HTTP answers 503 `absence_unverified`;
-            // MCP answers `unverifiedResult`.
+            // MCP returns an unverified result.
             ContentRead::AbsenceUnknown => return Err(AbsenceUnverified::at(&target).into()),
             ContentRead::ConfirmedAbsent => return Ok(ProposeOutcome::StaleBase),
         };
@@ -339,7 +334,7 @@ impl ProposalService {
                         "apply {id}: the terminal CAS affected 0 rows \u{2014} the row left APPLYING under the \
                          single-writer (invariant breach)"
                     );
-                    // Return the invariant failure with the JVM server's message so recovery runs before HTTP answers 500.
+                    // Return the invariant failure with the Plainbase 0.7 message so recovery runs before HTTP answers 500.
                     return Err(ServiceError::Internal(
                         format!(
                             "apply {id}: terminal stamp CAS affected != 1 row (the APPLYING claim was lost \u{2014} broken \
@@ -656,14 +651,14 @@ impl ProposalService {
         Ok(())
     }
 
-    /// Every proposal as a summary view, newest first, each carrying its LIVE-derived `base_drifted` flag. Kotlin
-    /// defaults `eligible` to always-true; pass `&|_| Ok(true)` for that.
+    /// Every proposal as a summary view, newest first, each carrying its LIVE-derived `base_drifted` flag. Pass
+    /// `&|_| Ok(true)` to list every row.
     // An eligibility id-map failure or base-reader failure propagates through the facade to HTTP 500.
     pub fn list(
         &self,
         eligible: &dyn Fn(&ProposalGuard) -> Result<bool, ServiceError>,
     ) -> Result<Vec<ProposalSummaryView>, ServiceError> {
-        // Two passes, as Kotlin's `filter` then `map`: every eligibility call runs before the first drift read.
+        // Two passes, filter then map: every eligibility call runs before the first drift read.
         let mut visible = Vec::new();
         for row in self.repository.all()? {
             if eligible(&to_summary_guard(&row))? {
@@ -690,7 +685,7 @@ impl ProposalService {
     }
 
     /// The full proposal view for `id` (including the stable `unified_diff`) with its LIVE `base_drifted`, or `None`.
-    /// Kotlin defaults `eligible` to always-true; pass `&|_| Ok(true)` for that.
+    /// Pass `&|_| Ok(true)` to read any row.
     // Failures propagate through the facade as on `list`.
     pub fn get(
         &self,
@@ -807,9 +802,9 @@ fn panic_text(payload: &(dyn Any + Send)) -> &str {
     super::support::panic_text(payload, "a panic with a non-text payload")
 }
 
-/// A deterministic, non-routable synthetic git email for an issuer and externalId pair. Git requires an email, and
-/// there is no real one for an agent token or a proxy subject. The pinned form `<externalId>@<issuer>.plainbase.local`
-/// lets the git-attribution test assert it. The builtin human externalId is the GENERATED user id, not the username.
+/// A deterministic, non-routable synthetic git email for an issuer and external id pair. Git requires an email, and
+/// there is no real one for an agent token or a proxy subject. The pinned form `<external_id>@<issuer>.plainbase.local`
+/// lets the git-attribution test assert it. The builtin human external id is the GENERATED user id, not the username.
 pub fn synthetic_email(issuer: &str, external_id: &str) -> String {
     format!("{external_id}@{issuer}.plainbase.local")
 }
@@ -831,7 +826,7 @@ pub trait ProposalContentWriter: Send + Sync {
     ) -> Result<WriteOutcome, ServiceError>;
 }
 
-/// Kotlin declares this seam a `fun interface`, so a closure can stand in for a writer.
+/// A closure can stand in for a writer.
 impl<F> ProposalContentWriter for F
 where
     F: Fn(&ProposalRow, &CommitIdentity, &CommitIdentity) -> Result<WriteOutcome, ServiceError>
@@ -867,9 +862,8 @@ pub struct ProposalApprover {
 
 /// What a propose stores besides its target: the proposed bytes, the rationale and the snapshotted author.
 ///
-/// Rust-only. Kotlin passes these three as separate parameters of `proposeEdit`, `proposeCreate` and the private
-/// `newPending`; grouping them keeps `propose_edit` and `new_pending` within clippy's argument limit, and
-/// `propose_create` takes the same group. Nothing else changes: each field lands on the stored row as it is.
+/// Grouping them keeps `propose_edit` and `new_pending` within clippy's argument limit, and `propose_create` takes the
+/// same group. Each field lands on the stored row as it is.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProposedChange {
     pub proposed_content: Vec<u8>,
@@ -929,8 +923,7 @@ fn to_summary_guard(row: &ProposalSummaryRow) -> ProposalGuard {
 }
 
 /// The outcome of an apply (the wire contract maps these).
-// Kotlin's data-class variants compare their `view` by identity (ProposalView is a plain class), so no equality is
-// derived here or on `ProposalView`.
+// No equality is derived here or on `ProposalView`.
 pub enum ApplyOutcome {
     Applied {
         view: ProposalView,
@@ -987,7 +980,7 @@ impl std::fmt::Debug for ApplyOutcome {
 
 /// The outcome of a rebase (edits only).
 // `Rebased` boxes its view, as does `RejectOutcome::Rejected`: it is the one variant with a payload, hundreds of bytes
-// larger than the rest (clippy `large_enum_variant`). Kotlin holds the view by reference anyway.
+// larger than the rest (clippy `large_enum_variant`).
 #[derive(Debug)]
 pub enum RebaseOutcome {
     Rebased {
@@ -1029,9 +1022,9 @@ pub struct ProposalSummaryView {
 
 #[cfg(test)]
 mod tests {
-    //! ProposalServiceTest.kt: the lifecycle and diff logic over a fake base reader, an in-memory repository and a fixed
-    //! clock. It exercises base-hash validation (both branches), the page-id path resolve and mismatch, the create base,
-    //! the stored-diff freeze (the stored diff survives convergence), and the LIVE `base_drifted`.
+    //! The lifecycle and diff logic over a fake base reader, an in-memory repository and a fixed clock. It exercises
+    //! base-hash validation (both branches), the page-id path resolve and mismatch, the create base, the stored-diff
+    //! freeze (the stored diff survives convergence), and the LIVE `base_drifted`.
 
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -1050,7 +1043,7 @@ mod tests {
 
     struct FixedClock;
 
-    impl kt::Clock for FixedClock {
+    impl compat::Clock for FixedClock {
         fn now(&self) -> OffsetDateTime {
             OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_000 * 1_000_000).unwrap()
         }
@@ -1108,7 +1101,7 @@ mod tests {
         }
     }
 
-    /// TestProposalIdProvider.kt: `01900000-0000-7000-9000-%012d`, counting from 1 for each new provider.
+    /// Proposal ids `01900000-0000-7000-9000-{n:012}`, counting from 1 for each new provider.
     fn test_proposal_id_provider() -> Arc<dyn ProposalIdProvider> {
         let counter = AtomicU32::new(1);
         Arc::new(move || {
@@ -1130,7 +1123,7 @@ mod tests {
         /// both of those are assertions that the page is GONE, and nothing here has established that. A path NOT in
         /// this set and absent from `bytes_by_path` is a real, index-confirmed absence.
         unverified_paths: IndexSet<TreePath>,
-        /// Rust-only: every read fails with an `Io` of this text.
+        /// When set, every read fails with an `Io` of this text.
         failing_reads: Option<String>,
     }
 
@@ -1190,7 +1183,7 @@ mod tests {
         }
     }
 
-    /// `FakeReader(pathById = mapOf(pageId to path), bytesByPath = mapOf(path to bytes))`.
+    /// A reader that resolves `page_id()` to `path()` and holds `bytes` there.
     fn edit_reader(bytes: &[u8]) -> Arc<FakeReader> {
         let reader = Arc::new(FakeReader::default());
         reader.update(|state| {
@@ -1200,7 +1193,7 @@ mod tests {
         reader
     }
 
-    /// Kotlin's `replace` starting point: `ProposalRow` derives nothing, so a copy is built field by field.
+    /// `ProposalRow` derives nothing, so a copy is built field by field.
     fn copy(row: &ProposalRow) -> ProposalRow {
         ProposalRow {
             id: row.id,
@@ -1227,9 +1220,8 @@ mod tests {
     }
 
     /// A trivial in-memory repository capturing inserts and the status CASes (no SQLite needed). A list with first-match
-    /// lookups, as Kotlin's: two rows may share an id (each new id provider restarts its count), and a map would let the
-    /// second overwrite the first.
-    // Kotlin's `claimApplyingCalls` counter is never read by a test, so it is not ported.
+    /// lookups: two rows may share an id (each new id provider restarts its count), and a map would let the second
+    /// overwrite the first.
     #[derive(Default)]
     struct MemRepo {
         rows: Mutex<Vec<ProposalRow>>,
@@ -1261,7 +1253,7 @@ mod tests {
             Ok(updated)
         }
 
-        /// Kotlin's `findById(id)!!`.
+        /// The row with `id`, which must exist.
         fn row(&self, id: ProposalId) -> ProposalRow {
             self.find_by_id(id).unwrap().expect("the row exists")
         }
@@ -1290,7 +1282,7 @@ mod tests {
         fn all(&self) -> Result<Vec<ProposalSummaryRow>, StoreError> {
             let rows = self.rows.lock().unwrap();
             let mut newest_first: Vec<&ProposalRow> = rows.iter().collect();
-            // Kotlin `sortedByDescending` is stable, as `sort_by_key` is.
+            // A stable sort: rows with equal `created_at` keep insertion order.
             newest_first.sort_by_key(|row| std::cmp::Reverse(row.created_at));
             Ok(newest_first
                 .into_iter()
@@ -1450,16 +1442,15 @@ mod tests {
 
     /// Which compare-and-set a [`ScriptedRepo`] loses or fails.
     enum Fault {
-        /// A concurrent rebase or terminal transition won the row first (ProposalServiceTest's Gone race).
+        /// A concurrent rebase or terminal transition won the row first (the rebase Gone race).
         LoseFailConflicted,
-        /// Rust-only: the live apply's terminal stamp affects no row.
+        /// The live apply's terminal stamp affects no row.
         LoseMarkApplied,
-        /// Rust-only: the live apply's terminal stamp fails in the store with this text.
+        /// The live apply's terminal stamp fails in the store with this text.
         FailMarkApplied(String),
     }
 
-    /// Kotlin's `object : ProposalRepository by backing` with one override: every method delegates to `backing`
-    /// except the one `fault` scripts.
+    /// Every method delegates to `backing` except the one `fault` scripts.
     struct ScriptedRepo {
         backing: Arc<MemRepo>,
         fault: Fault,
@@ -1599,8 +1590,7 @@ mod tests {
         )
     }
 
-    /// `ProposalService(repo, citations, reader, TestProposalIdProvider(), clock)`: every root serves and every row is
-    /// eligible, the Kotlin defaults.
+    /// A service over `reader` and `repo` in which every root serves and every row is eligible.
     fn service(reader: &Arc<FakeReader>, repo: &Arc<MemRepo>) -> ProposalService {
         service_with(
             reader.clone(),
@@ -1610,7 +1600,7 @@ mod tests {
         )
     }
 
-    /// Kotlin's `editService()`: the edit reader over `# Old` and an empty repository.
+    /// The edit reader over `# Old` and an empty repository.
     fn edit_service() -> (ProposalService, Arc<FakeReader>, Arc<MemRepo>) {
         let reader = edit_reader(OLD);
         let repo = Arc::new(MemRepo::default());
@@ -1696,8 +1686,8 @@ mod tests {
         }
     }
 
-    /// A writer that FAILS: the abnormal path (an audit, store or index failure), NOT a normal `WriteOutcome`. Kotlin's
-    /// throws `error("boom: ...")`; the facade binding's failures are `ServiceError`s here, so this returns one.
+    /// A writer that FAILS: the abnormal path (an audit, store or index failure), NOT a normal `WriteOutcome`. The
+    /// facade binding's failures are `ServiceError`s, so this returns one.
     struct ThrowingWriter {
         calls: AtomicUsize,
     }
@@ -1841,7 +1831,7 @@ mod tests {
             approver_issuer: None,
             approver_external_id: None,
             decision_comment: None,
-            created_at: kt::Clock::now(&FixedClock),
+            created_at: compat::Clock::now(&FixedClock),
             decided_at: None,
             applied_commit: None,
             status_reason: None,
@@ -1871,7 +1861,7 @@ mod tests {
             approver_issuer: None,
             approver_external_id: None,
             decision_comment: None,
-            created_at: kt::Clock::now(&FixedClock),
+            created_at: compat::Clock::now(&FixedClock),
             decided_at: None,
             applied_commit: None,
             status_reason: None,
@@ -1881,8 +1871,7 @@ mod tests {
         id
     }
 
-    // Not in the Kotlin suite. The template has no branch: an empty part stays empty, and non-ASCII text is copied
-    // unchanged.
+    // The template has no branch: an empty part stays empty, and non-ASCII text is copied unchanged.
     #[test]
     fn synthetic_email_is_the_pinned_template_for_empty_and_non_ascii_parts() {
         assert_eq!(synthetic_email("", ""), "@.plainbase.local");
@@ -2433,7 +2422,7 @@ mod tests {
                 "boom: a post-write step threw".into(),
             ))
         };
-        // Kotlin's `shouldThrow<IllegalStateException>`: the writer's own failure, not another one, comes back.
+        // The writer's own failure, not another one, comes back.
         let message = internal_text(failure(svc.apply(
             &approve_grant_for_tests(),
             id,
@@ -2795,7 +2784,7 @@ mod tests {
         }
     }
 
-    // ---- Rust-only: the apply containment site and every Err path ----
+    // ---- The apply containment site and every Err path ----
 
     // A panic must run the same recovery as a returned failure: when bytes did not land, restore PENDING
     // before resuming the panic.
@@ -2821,7 +2810,7 @@ mod tests {
         assert_eq!(repo.row(id).status, ProposalStatus::Pending);
     }
 
-    // Not in the Kotlin suite. The landed twin: the panic comes after the bytes reached disk, so the recovery stamps
+    // The landed twin: the panic comes after the bytes reached disk, so the recovery stamps
     // APPLIED "recovered" with no approver, and the panic still resumes.
     #[test]
     fn a_panic_inside_the_apply_after_the_bytes_landed_stamps_the_row_applied_recovered_and_resumes_the_panic()
@@ -2852,11 +2841,11 @@ mod tests {
         assert_eq!(row.approver_issuer, None);
     }
 
-    // A terminal stamp affecting no row returns the invariant error with the JVM server's message
+    // A terminal stamp affecting no row returns the invariant error with the Plainbase 0.7 message
     // and runs recovery like any other failure in the block.
     #[test]
-    fn a_lost_terminal_stamp_is_an_internal_error_with_the_kotlin_message_and_the_row_is_recovered()
-    {
+    fn a_lost_terminal_stamp_is_an_internal_error_with_the_invariant_message_and_the_row_is_recovered()
+     {
         let reader = edit_reader(OLD);
         let backing = Arc::new(MemRepo::default());
         let repo = Arc::new(ScriptedRepo {
@@ -2882,8 +2871,7 @@ mod tests {
         assert_eq!(backing.row(id).status, ProposalStatus::Pending);
     }
 
-    // Not in the Kotlin suite. A store failure of the terminal stamp leaves the block as the store's own error, and the
-    // recovery still runs.
+    // A store failure of the terminal stamp leaves the block as the store's own error, and the recovery still runs.
     #[test]
     fn a_failing_terminal_stamp_returns_the_store_error_and_the_row_is_recovered() {
         let reader = edit_reader(OLD);

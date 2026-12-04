@@ -11,7 +11,7 @@ use axum::response::Response;
 use http::request::Builder;
 use http::{Request, StatusCode, header};
 use plainbase_config::AuthMode;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::service::LoginOutcome;
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
@@ -54,7 +54,7 @@ fn get_session() -> Result<Request<Body>, http::Error> {
 }
 
 async fn body_text(response: Response) -> Result<String, BoxError> {
-    Ok(kt::decode_to_string(
+    Ok(compat::decode_to_string(
         &to_bytes(response.into_body(), usize::MAX).await?,
     ))
 }

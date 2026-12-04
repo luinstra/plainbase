@@ -1,7 +1,6 @@
-//! Ports of the bundle DR ship tests over a real git and the hybrid object fixture, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrShipTest.kt` and `GitBundleDrShipLifecycleTest.kt`,
-//! with Rust-only tests for an ordinary transfer failure, a panicking ship, the per-save hook under `repo_write`, a
-//! reconcile against a tip file still on disk, and a stale bundle lock file.
+//! The bundle DR ship and its lifecycle over a real git and the hybrid object fixture, including an ordinary transfer
+//! failure, a panicking ship, the per-save hook under `repo_write`, a reconcile against a tip file still on disk, and a
+//! stale bundle lock file.
 
 #[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
 pub mod fake_object_store;
@@ -297,8 +296,7 @@ fn r1_close_drains_and_joins_the_owned_ship_executor_before_returning_no_worker_
     assert!(ship_thread.await_termination(Duration::ZERO));
 }
 
-// Not in the Kotlin suite: an upload refused with an ordinary transport error schedules one retry and removes the tmp
-// bundle. The JVM suite observed the same after an injected out-of-memory error, which aborts a Rust process instead.
+// An upload refused with an ordinary transport error schedules one retry and removes the tmp bundle.
 #[test]
 fn an_ordinary_transfer_failure_re_arms_one_retry_and_deletes_the_tmp_bundle() {
     let hybrid = HybridFixture::default();
@@ -326,7 +324,7 @@ fn an_ordinary_transfer_failure_re_arms_one_retry_and_deletes_the_tmp_bundle() {
     );
 }
 
-// Not in the Kotlin suite: a ship that panics is contained like a failing one. It logs its failure, schedules one
+// A ship that panics is contained like a failing one. It logs its failure, schedules one
 // retry, removes the tmp bundle and releases the reservation.
 #[test]
 fn a_panicking_ship_releases_the_reservation_and_arms_one_retry() {
@@ -357,7 +355,7 @@ fn a_panicking_ship_releases_the_reservation_and_arms_one_retry() {
     assert!(bundle_dr.record_commit());
 }
 
-// Not in the Kotlin suite: the per-save hook runs while the commit still holds `repo_write`, which the ship's
+// The per-save hook runs while the commit still holds `repo_write`, which the ship's
 // `bundle create` takes, and the lock is not re-entrant. The hook must hand the ship to the worker and return, never
 // wait for it.
 #[test]
@@ -401,7 +399,7 @@ fn on_commit_async_returns_within_a_bound_while_repo_write_is_held() {
     bundle_dr.close().unwrap();
 }
 
-// Not in the Kotlin suite: the reconcile's remove set is the authority, never what is missing on disk. A tip file the
+// The reconcile's remove set is the authority, never what is missing on disk. A tip file the
 // mirror still holds on disk, but that the authority leaves out (the content scan skips dot-prefixed entries), is
 // removed from the new tip, and the file itself is left alone.
 #[test]
@@ -443,7 +441,7 @@ fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() 
     assert_eq!(fs::read(&hidden).unwrap(), b"hidden");
 }
 
-// Not in the Kotlin suite: a `bundle create` killed mid-run leaves git's lock file beside the tmp bundle, which makes
+// A `bundle create` killed mid-run leaves git's lock file beside the tmp bundle, which makes
 // every later create refuse to start. The next ship deletes it and succeeds.
 #[test]
 fn a_stale_bundle_lock_is_deleted_and_the_ship_succeeds() {

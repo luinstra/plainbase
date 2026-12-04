@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/SetupTokenRepository.kt`.
+//! The one-time setup and password-reset token store port and its row types.
 
 use time::OffsetDateTime;
 
@@ -41,11 +41,11 @@ pub enum SetupTokenPurpose {
 }
 
 impl SetupTokenPurpose {
-    /// Every purpose in declaration order (Kotlin `entries`).
+    /// Every purpose in declaration order.
     pub const ENTRIES: [SetupTokenPurpose; 2] =
         [SetupTokenPurpose::Bootstrap, SetupTokenPurpose::Reset];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The purpose's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             SetupTokenPurpose::Bootstrap => "BOOTSTRAP",
@@ -53,10 +53,9 @@ impl SetupTokenPurpose {
         }
     }
 
-    /// The purpose whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
+    /// The purpose whose name is exactly `name`, or `None` for any other text.
     // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
-    // Only the setup routes read these rows; the HTTP layer answers with 500 `internal_error`, matching
-    // the JVM server's handling of the adapter's decode exception.
+    // Only the setup routes read these rows; the HTTP layer answers with 500 `internal_error`.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES
             .into_iter()
@@ -64,7 +63,7 @@ impl SetupTokenPurpose {
     }
 }
 
-/// One `setup_tokens` row. No derives on purpose, like Kotlin's plain class: the `token_hash` bytes would make generated
+/// One `setup_tokens` row. No derives on purpose: the `token_hash` bytes would make generated
 /// equality wrong and a derived `Debug` leaky. `user_id` is `None` for a BOOTSTRAP token (no user yet) and set for a
 /// RESET (the target). `token_hash` is the SHA-256 of the one-time token; the plaintext is never stored.
 pub struct SetupTokenRow {

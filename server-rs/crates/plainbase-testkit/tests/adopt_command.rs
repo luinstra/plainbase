@@ -15,14 +15,14 @@ use plainbase_cli::cli::{
 };
 use plainbase_cli::runtime::OfflineStoreOperations;
 use plainbase_config::{PlainbaseConfig, RootsConfig, RootsOrigin, StorageBackend, StorageConfig};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, RootedPath};
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_objectstore::ObjectStoreBuildError;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use rusqlite::Connection;
 use tracing::Level;
 
@@ -61,7 +61,7 @@ pub fn binding(
         path: TreePath::require(path)?,
     };
     let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-    let found = SqlDelightIdMapRepository::new(Arc::clone(&db)).find(&target);
+    let found = SqliteIdMapRepository::new(Arc::clone(&db)).find(&target);
     let closed = db.close();
     let row = found?.ok_or_else(|| io::Error::other(format!("binding missing for {target:?}")))?;
     closed?;
@@ -269,7 +269,8 @@ fn adopt_write_ids_intent_logs_then_materializes_a_second_run_reports_zero_write
         assert!(first.contains("patch_refused refused.md:"), "{first}");
         assert!(first.contains("NFS/SMB"), "{first}");
         assert!(
-            kt::decode_to_string(&fs::read(config.content_dir.join("plain.md"))?).contains("id: ")
+            compat::decode_to_string(&fs::read(config.content_dir.join("plain.md"))?)
+                .contains("id: ")
         );
 
         let second = adopt_stdout(&["--write-ids"], config);
@@ -610,7 +611,9 @@ fn adopt_write_ids_materializes_ids_in_every_configured_root_not_just_main()
         assert!(out.contains("adopt: root 'docs': 3 page(s)"), "{out}");
         assert!(out.contains("adopt: root 'handbook': 1 page(s)"), "{out}");
         // The extra root's identity must survive losing the data directory.
-        assert!(kt::decode_to_string(&fs::read(handbook.join("onboarding.md"))?).contains("id: "));
+        assert!(
+            compat::decode_to_string(&fs::read(handbook.join("onboarding.md"))?).contains("id: ")
+        );
         assert!(out.contains("NFS/SMB"), "{out}");
         assert_eq!(out.split("NFS/SMB").count(), 2, "{out}");
         Ok(())
@@ -685,7 +688,7 @@ fn local_adopt_keeps_the_declared_root_order_and_excludes_data_dir_nested_in_an_
 
         assert!(out.contains("adopt: root 'docs': 3 page(s)"), "{out}");
         assert!(out.contains("adopt: root 'handbook': 1 page(s)"), "{out}");
-        assert!(!kt::decode_to_string(&fs::read(secret)?).contains("id: "));
+        assert!(!compat::decode_to_string(&fs::read(secret)?).contains("id: "));
         Ok(())
     })
 }
@@ -756,7 +759,7 @@ fn local_adopt_constructs_primary_first_while_reporting_the_declared_root_order(
             .expect("handbook report");
         let docs = stdout.find("adopt: root 'docs'").expect("docs report");
         assert!(handbook < docs, "{stdout}");
-        assert!(!kt::decode_to_string(&fs::read(secret)?).contains("id: "));
+        assert!(!compat::decode_to_string(&fs::read(secret)?).contains("id: "));
         fixture.close()?;
         Ok(())
     })
@@ -894,7 +897,7 @@ fn assert_assembly_failure(failure: CommandFixtureError, message: &str) {
     let Some(ObjectStoreBuildError::Assembly(assembly)) = failure.downcast_ref() else {
         panic!("expected an object-store assembly failure, got {failure:?}");
     };
-    assert_eq!(kt::error_chain(failure.as_ref()), message);
+    assert_eq!(compat::error_chain(failure.as_ref()), message);
     assert_eq!(assembly.primary().to_string(), message);
     assert!(assembly.primary().source().is_none());
 }
@@ -1087,7 +1090,10 @@ fn preview_closes_its_static_driver_when_raw_object_cleanup_fails()
         )
         .expect_err("raw close failure must leave an otherwise successful preview");
 
-        assert_eq!(kt::error_chain(failure.as_ref()), "preview close failed");
+        assert_eq!(
+            compat::error_chain(failure.as_ref()),
+            "preview close failed"
+        );
         assert!(failure.source().is_none());
         connection.assert_closed(&fixture)?;
         assert_client_closed(&fixture);
@@ -1233,7 +1239,7 @@ fn mutating_adopt_propagates_a_raw_object_close_failure_after_driver_cleanup_and
                 AdoptCommand::run_with(&[], &config, |_, store| store, &output.output, &operations)
                     .expect_err("the raw close failure must leave adoption");
 
-            assert_eq!(kt::error_chain(failure.as_ref()), "raw close failed");
+            assert_eq!(compat::error_chain(failure.as_ref()), "raw close failed");
             assert!(failure.source().is_none());
             let closes = std::mem::take(&mut *events.lock().unwrap());
             let closes = closes

@@ -16,8 +16,8 @@ use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use http::{Request, StatusCode, header};
 use indexmap::IndexSet;
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{
     AgentMode, RetirementRepository, Role, RoleRepository, UserRepository, UserRow,

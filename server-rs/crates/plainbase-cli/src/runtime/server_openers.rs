@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/ServerOpeners.kt`.
+//! The constructor seams a serving run uses to open its databases and stores.
 
 use std::fmt;
 use std::io;
@@ -15,8 +15,8 @@ use plainbase_objectstore::{
     ObjectContentStore, ObjectDirtyCheck, ObjectStoreBuildError, ObjectStoreClient,
     RowsAtStartProvider,
 };
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::SearchDb;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
 
 use crate::runtime::RootStoreFactory;
 

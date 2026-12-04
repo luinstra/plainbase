@@ -10,11 +10,11 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use plainbase_domain::compat;
 use plainbase_domain::discussion::{
     COLLECTION_DIR, DiscussionId, DiscussionRead, DiscussionRows, DiscussionStatus,
     DiscussionWatchSink, MARKER_NAME, RESERVED_COLLECTION_ROOT,
 };
-use plainbase_domain::kt;
 use plainbase_domain::page::{Frontmatter, IndexedPage, PageIndex, RootSection};
 use plainbase_domain::service::{
     Alarm, CitationFactory, DetailPage, DiscussionAction, DiscussionCommand, DiscussionFacts,
@@ -722,7 +722,7 @@ fn indexed_page(world: &DiscussionWorld) -> IndexedPage {
         title: "Discussion page".to_owned(),
         frontmatter: Frontmatter::empty(),
         materialized: true,
-        markdown: kt::decode_to_string(&world.page_bytes),
+        markdown: compat::decode_to_string(&world.page_bytes),
         content_hash: CitationFactory.content_hash(&world.page_bytes),
         commit: None,
         headings: Vec::new(),

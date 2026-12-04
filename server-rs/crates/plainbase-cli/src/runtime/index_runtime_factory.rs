@@ -1,13 +1,13 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/IndexRuntimeFactory.kt`.
+//! Builds the serving and offline reindex index profiles.
 
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::ContentPathPolicy;
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{FrontmatterParser, PageIndex, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::{
@@ -363,7 +363,7 @@ mod tests {
     };
     use plainbase_domain::service::{RootStoreError, SectionSplitter};
     use plainbase_fs::{IgnoreRules, LocalContentStore};
-    use plainbase_store::sqldelight::DatabaseFactory;
+    use plainbase_store::app_db::DatabaseFactory;
     use time::OffsetDateTime;
 
     use super::*;

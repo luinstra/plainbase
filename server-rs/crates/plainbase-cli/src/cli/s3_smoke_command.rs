@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/S3SmokeCommand.kt`.
+//! The hidden `s3-smoke` command: a credentialed probe of a scratch S3 bucket.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::{CommandFactory, Parser};
 use plainbase_config::ConfigValuePolicy;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::close_file;
 use plainbase_objectstore::{
     ClientError, ListResponseParser, ObjectIo, ObjectStoreClient, PutCondition, PutOutcome,
@@ -47,12 +47,12 @@ struct S3SmokeArgs {}
 impl S3SmokeCommand {
     pub fn run_as_main(args: &[OsString], output: &dyn CommandOutput) -> Result<i32, S3SmokeError> {
         use std::os::unix::ffi::OsStrExt;
-        // Decode process environment bytes leniently like the JVM rather than panicking on invalid UTF-8.
+        // Decode process environment bytes leniently, replacing invalid UTF-8 rather than panicking.
         let env = std::env::vars_os()
             .map(|(key, value)| {
                 (
-                    kt::decode_to_string(key.as_bytes()),
-                    kt::decode_to_string(value.as_bytes()),
+                    compat::decode_to_string(key.as_bytes()),
+                    compat::decode_to_string(value.as_bytes()),
                 )
             })
             .collect();
@@ -117,7 +117,7 @@ impl S3SmokeCommand {
 }
 
 fn capture_path(raw: &str) -> PathBuf {
-    // JVM Path.of collapses separators but preserves dot segments without resolving the path.
+    // Collapse repeated separators and drop a trailing one, but keep dot segments and never resolve the path.
     let mut path = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if ch != '/' || !path.ends_with('/') {
@@ -176,7 +176,7 @@ fn create_capture_directories(dir: &Path) -> Result<(), S3SmokeError> {
         parts
     }
 
-    // Files.createDirectories first tries the original path, then relativizes against an existing ancestor.
+    // Try the original path first, then create the missing directories below the nearest existing ancestor.
     match create_and_check(dir) {
         Ok(()) => return Ok(()),
         Err(S3SmokeError::CaptureIo { ref error, .. })
@@ -499,7 +499,7 @@ async fn probes(
 
     // GET every decoded key: a provider spelling spaces as '+' could otherwise silently hydrate
     // the wrong paths. Qualify this on real AWS as well as R2 before claiming space compatibility.
-    // Keep insertion order for diagnostics, matching the JVM server's map and set rendering.
+    // Keep insertion order for diagnostics.
     let expected: Vec<(String, &[u8])> = vec![
         (key.clone(), v3),
         (hostile_key, v1),
@@ -536,7 +536,9 @@ async fn probes(
         let wanted = expected
             .iter()
             .find(|(key, _)| key == raw_key)
-            .ok_or_else(|| S3SmokeError::Check(format!("Key {raw_key} is missing in the map.")))?
+            .ok_or_else(|| {
+                S3SmokeError::Check(format!("no expected body for LIST-decoded key '{raw_key}'"))
+            })?
             .1;
         check(got.bytes == wanted, || {
             format!("GET of LIST-decoded key '{raw_key}' returned drifted bytes")
@@ -592,7 +594,7 @@ async fn soak(
         )?,
         Err(error) => output.result(
             &format!(
-                "soak: FAILED (non-blocking for v1, record it: TLS instability = C0 FAIL) - {}",
+                "soak: FAILED (non-blocking, may point to TLS or connection-reuse trouble) - {}",
                 error.chain()
             ),
             true,
@@ -629,7 +631,7 @@ fn config_from(
 ) -> Result<Option<S3ClientConfig>, S3SmokeError> {
     let missing: Vec<_> = REQUIRED
         .iter()
-        .filter(|name| env.get(**name).is_none_or(|value| kt::is_blank(value)))
+        .filter(|name| env.get(**name).is_none_or(|value| compat::is_blank(value)))
         .copied()
         .collect();
     if !missing.is_empty() {
@@ -641,7 +643,7 @@ fn config_from(
     let get = |name: &str| {
         env.get(name)
             .cloned()
-            .ok_or_else(|| S3SmokeError::Check(format!("Key {name} is missing in the map.")))
+            .ok_or_else(|| S3SmokeError::Check(format!("{name} is not set")))
     };
     let endpoint = get("PLAINBASE_SMOKE_ENDPOINT")?;
     if let Some(error) = endpoint_validation_error(&endpoint, env) {
@@ -697,8 +699,8 @@ fn soak_gets_from(
     // Absent means 100; a present value must be a non-negative integer (0 skips the soak) or it is a
     // usage error, the same strict stance as the endpoint and addressing checks: never a silent
     // coerce to 100, and never a negative that quietly skips.
-    // Accept the JVM server's optional '+' and BMP decimal digits, with checked i32 overflow.
-    if let Some(value) = kt::to_int_or_null(raw).filter(|value| *value >= 0) {
+    // Accept an optional '+' and BMP decimal digits, with checked i32 overflow.
+    if let Some(value) = compat::to_int_or_null(raw).filter(|value| *value >= 0) {
         return Ok(Some(value));
     }
     output.error(&format!(
@@ -711,13 +713,17 @@ fn soak_gets_from(
 fn insecure_http_override(env: &HashMap<String, String>) -> bool {
     // The same PLAINBASE_INSECURE_HTTP override the bind guard honors, never a smoke-specific knob;
     // a value that does not trim and lowercase to 1 or true fails safe to false.
-    // JVM whitespace and case mapping differ from Rust's for non-ASCII environment values.
-    env.get("PLAINBASE_INSECURE_HTTP")
-        .is_some_and(|value| matches!(kt::lowercase(kt::trim(value)).as_str(), "1" | "true"))
+    // Unlike `str`, trimming counts U+001C to U+001F (not U+0085) and lowercasing is root-locale Unicode.
+    env.get("PLAINBASE_INSECURE_HTTP").is_some_and(|value| {
+        matches!(
+            compat::lowercase(compat::trim(value)).as_str(),
+            "1" | "true"
+        )
+    })
 }
 
 fn pass(name: &str, detail: &str, output: &dyn CommandOutput) -> Result<(), S3SmokeError> {
-    // All probe names are ASCII, so this width is also the JVM's UTF-16 width.
+    // All probe names are ASCII, so padding by chars equals padding by UTF-16 units.
     output.result(&format!("PASS  {name:22} {detail}"), true)?;
     Ok(())
 }
@@ -726,7 +732,7 @@ fn stored(outcome: PutOutcome, what: &str) -> Result<Stored, S3SmokeError> {
     match outcome {
         PutOutcome::Stored(value) => Ok(value),
         PutOutcome::PreconditionFailed { status } => Err(S3SmokeError::Check(format!(
-            "{what} was refused: PreconditionFailed(status={status})"
+            "{what} was refused with HTTP {status}"
         ))),
     }
 }
@@ -820,21 +826,10 @@ pub enum S3SmokeError {
 }
 
 impl S3SmokeError {
+    /// The message, then each cause whose message differs from the one before it, joined by ` <- `.
     fn chain(&self) -> String {
-        // Check and response-failure class names are part of the existing CLI transcript. Native
-        // transport causes have different concrete types; retain their full text and source chain.
-        let name = match self {
-            Self::Check(_) => "IllegalStateException",
-            Self::Client(ClientError::Status { .. } | ClientError::ObjectStore(_)) => {
-                "ObjectStoreException"
-            }
-            Self::Client(ClientError::UrlParser { .. }) => "URLParserException",
-            Self::Client(_) => "ClientError",
-            Self::Io(_) | Self::CaptureIo { .. } | Self::CaptureWriteIo { .. } => "IOException",
-            Self::Output(_) => "CommandOutputError",
-        };
         let mut previous = self.to_string();
-        let mut chain = format!("{name}: {previous}");
+        let mut chain = previous.clone();
         let mut source = match self {
             Self::Client(ClientError::ObjectStore(error)) => error.source(),
             Self::Client(error) => error.source(),
@@ -848,11 +843,7 @@ impl S3SmokeError {
             use std::fmt::Write;
             let message = error.to_string();
             if message != previous {
-                let name = match self {
-                    Self::Client(ClientError::UrlParser { cause, .. }) => cause.jvm_class(),
-                    _ => "Error",
-                };
-                let _ = write!(chain, " <- {name}: {message}");
+                let _ = write!(chain, " <- {message}");
             }
             previous = message;
             source = error.source();
@@ -867,25 +858,8 @@ impl fmt::Display for S3SmokeError {
             Self::Client(error) => error.fmt(f),
             Self::Check(message) => f.write_str(message),
             Self::Io(error) => error.fmt(f),
-            Self::CaptureIo { error, .. } | Self::CaptureWriteIo { error, .. } => {
-                if let Self::CaptureIo { path, .. } = self {
-                    path.display().fmt(f)?;
-                    // UnixException maps ENOENT, EACCES and EEXIST to subclasses with bare-path messages.
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::AlreadyExists
-                    ) || error.raw_os_error() == Some(13)
-                    {
-                        return Ok(());
-                    }
-                    if error.raw_os_error() == Some(libc::ELOOP) {
-                        // UnixException gives ELOOP its own reason instead of strerror.
-                        return f.write_str(
-                            ": Too many levels of symbolic links or unable to access attributes of symbolic link",
-                        );
-                    }
-                    f.write_str(": ")?;
-                }
+            Self::CaptureIo { path, error } | Self::CaptureWriteIo { path, error } => {
+                write!(f, "{}: ", path.display())?;
                 let reason = error.to_string();
                 let suffix = error
                     .raw_os_error()
@@ -1058,7 +1032,7 @@ mod tests {
         assert!(output.stderr().contains("Usage: plainbase s3-smoke"));
     }
     #[test]
-    fn parsing_retains_jvm_acceptance_bounds_whitespace_and_strict_environment_values() {
+    fn parsing_retains_acceptance_bounds_whitespace_and_strict_environment_values() {
         let cases: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-smoke/parsing.json"
@@ -1141,7 +1115,7 @@ mod tests {
         );
     }
     #[test]
-    fn elapsed_duration_uses_the_jvm_cli_spelling() {
+    fn elapsed_duration_uses_the_recorded_cli_spelling() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/s3-smoke/duration.tsv"
@@ -1158,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_paths_match_the_jvm_path_of_oracle() {
+    fn capture_paths_collapse_separators_and_keep_dot_segments() {
         for (raw, expected) in [
             ("/tmp/caps/", "/tmp/caps"),
             ("/tmp//a//b/", "/tmp/a/b"),
@@ -1471,7 +1445,7 @@ mod tests {
         let peer = Peer::new(Mode::SoakFailure);
         let output = Output::default();
         assert_eq!(S3SmokeCommand::run(&[], &peer.env(2), &output).unwrap(), 0);
-        assert!(output.stdout().contains("soak: FAILED (non-blocking for v1, record it: TLS instability = C0 FAIL) - IllegalStateException: soak GET #1 found no object"));
+        assert!(output.stdout().contains("soak: FAILED (non-blocking, may point to TLS or connection-reuse trouble) - soak GET #1 found no object"));
         assert!(peer.state.lock().unwrap().objects.is_empty());
         let peer = Peer::new(Mode::Good);
         let output = Output::default();
@@ -1519,10 +1493,16 @@ mod tests {
             "<broken"
         );
         assert!(peer.state.lock().unwrap().objects.is_empty());
-        assert!(output.stdout().contains("FAIL  ObjectStoreException:"));
+        assert_eq!(
+            output
+                .stdout()
+                .lines()
+                .find(|line| line.starts_with("FAIL  ")),
+            Some("FAIL  ListObjectsV2 response refused: the document does not have a root node")
+        );
     }
     #[test]
-    fn a_put_without_an_etag_prints_the_exact_kotlin_failure_class() {
+    fn a_put_without_an_etag_prints_the_exact_failure() {
         let peer = Peer::new(Mode::NoEtag);
         let output = Output::default();
         assert_eq!(S3SmokeCommand::run(&[], &peer.env(0), &output).unwrap(), 1);
@@ -1531,7 +1511,7 @@ mod tests {
                 .stdout()
                 .lines()
                 .find(|line| line.starts_with("FAIL  ")),
-            Some("FAIL  ObjectStoreException: PUT returned no ETag")
+            Some("FAIL  PUT returned no ETag")
         );
         assert!(peer.state.lock().unwrap().objects.is_empty());
     }
@@ -1549,10 +1529,7 @@ mod tests {
             error,
             S3SmokeError::Client(ClientError::Protocol(_))
         ));
-        assert_eq!(
-            error.to_string(),
-            "Port must be between 0 and 65535, or 0 if not set. Provided: 99999"
-        );
+        assert_eq!(error.to_string(), "port 99999 is outside 0 to 65535");
         assert_eq!(output.stdout().lines().count(), 2);
         assert!(
             output
@@ -1568,7 +1545,7 @@ mod tests {
             std::io::ErrorKind::ConnectionRefused,
             "Connection refused",
         )));
-        assert_eq!(error.chain(), "ClientError: Connection refused");
+        assert_eq!(error.chain(), "Connection refused");
         let error = S3SmokeError::from(ClientError::ObjectStore(
             plainbase_objectstore::ObjectStoreException::with_source(
                 "outer",
@@ -1578,17 +1555,17 @@ mod tests {
                 ),
             ),
         ));
-        assert_eq!(error.chain(), "ObjectStoreException: outer <- Error: inner");
+        assert_eq!(error.chain(), "outer <- inner");
     }
     #[test]
-    fn url_parser_failures_keep_the_kotlin_class_and_port_cause() {
+    fn url_parser_failures_report_the_url_and_the_port_cause() {
         let error = S3SmokeError::Client(ClientError::UrlParser {
             url: "http://127.0.0.1:99999/x".into(),
             cause: plainbase_objectstore::UrlPortError::OutOfRange(99999),
         });
         assert_eq!(
             error.chain(),
-            "URLParserException: Fail to parse url: http://127.0.0.1:99999/x <- IllegalArgumentException: Port must be between 0 and 65535, or 0 if not set. Provided: 99999"
+            "Invalid URL: http://127.0.0.1:99999/x <- port 99999 is outside 0 to 65535"
         );
         let error = S3SmokeError::Client(ClientError::UrlParser {
             url: "http://h:1:2/x".into(),
@@ -1596,29 +1573,26 @@ mod tests {
         });
         assert_eq!(
             error.chain(),
-            "URLParserException: Fail to parse url: http://h:1:2/x <- NumberFormatException: For input string: \"1:2\""
+            "Invalid URL: http://h:1:2/x <- invalid port \"1:2\""
         );
     }
 
     #[test]
-    fn capture_io_messages_follow_jdk_bare_path_and_reason_rules() {
-        for (errno, suffix) in [
-            (2, ""),
-            (13, ""),
-            (17, ""),
-            (1, ": Operation not permitted"),
-            (20, ": Not a directory"),
-            (21, ": Is a directory"),
-            (
-                libc::ELOOP,
-                ": Too many levels of symbolic links or unable to access attributes of symbolic link",
-            ),
+    fn capture_io_messages_are_the_path_and_the_os_reason() {
+        for (errno, reason) in [
+            (2, "No such file or directory"),
+            (13, "Permission denied"),
+            (17, "File exists"),
+            (1, "Operation not permitted"),
+            (20, "Not a directory"),
+            (21, "Is a directory"),
+            (libc::ELOOP, "Too many levels of symbolic links"),
         ] {
             let error = S3SmokeError::CaptureIo {
                 path: PathBuf::from("capture"),
                 error: std::io::Error::from_raw_os_error(errno),
             };
-            assert_eq!(error.chain(), format!("IOException: capture{suffix}"));
+            assert_eq!(error.chain(), format!("capture: {reason}"));
         }
     }
 
@@ -1644,13 +1618,13 @@ mod tests {
         assert!(
             output
                 .stdout()
-                .contains("/newpar/../after/list-page-1.xml\n")
+                .contains("/newpar/../after/list-page-1.xml: No such file or directory\n")
         );
         assert!(peer.state.lock().unwrap().objects.is_empty());
     }
 
     #[test]
-    fn capture_missing_and_existing_dot_paths_match_jdk_creation_and_writes() {
+    fn capture_missing_and_existing_dot_paths_match_recorded_creation_and_writes() {
         for (tail, existing, succeeds) in [
             ("cap//Good-dots//./", false, true),
             ("newdot/.", false, true),
@@ -1698,7 +1672,13 @@ mod tests {
                         .stdout()
                         .lines()
                         .find(|line| line.starts_with("FAIL  ")),
-                    Some(format!("FAIL  IOException: {}/list-page-1.xml", path.display()).as_str())
+                    Some(
+                        format!(
+                            "FAIL  {}/list-page-1.xml: No such file or directory",
+                            path.display()
+                        )
+                        .as_str()
+                    )
                 );
             }
             assert!(peer.state.lock().unwrap().objects.is_empty());
@@ -1717,7 +1697,7 @@ mod tests {
                     let path = path.join("sub");
                     (path.clone(), path, ": Not a directory")
                 } else {
-                    (path.clone(), path, "")
+                    (path.clone(), path, ": File exists")
                 }
             } else {
                 let path = capture.path().join("list-page-1.xml");
@@ -1736,7 +1716,7 @@ mod tests {
                     .stdout()
                     .lines()
                     .find(|line| line.starts_with("FAIL  ")),
-                Some(format!("FAIL  IOException: {}{reason}", failed_path.display()).as_str()),
+                Some(format!("FAIL  {}{reason}", failed_path.display()).as_str()),
             );
             assert!(peer.state.lock().unwrap().objects.is_empty());
         }
@@ -1749,7 +1729,7 @@ mod tests {
         assert!(
             output
                 .stdout()
-                .contains("FAIL  IllegalStateException: a REFUSED CAS mutated the object\n")
+                .contains("FAIL  a REFUSED CAS mutated the object\n")
         );
         assert!(peer.state.lock().unwrap().objects.is_empty());
     }
@@ -1768,7 +1748,7 @@ mod tests {
             stored(PutOutcome::PreconditionFailed { status: 409 }, "create")
                 .unwrap_err()
                 .chain(),
-            "IllegalStateException: create was refused: PreconditionFailed(status=409)"
+            "create was refused with HTTP 409"
         );
         assert_eq!(
             describe_refusal(
@@ -1807,24 +1787,30 @@ mod tests {
             S3SmokeError::CaptureWriteIo { path: failed_path, error }
                 if failed_path == &path && error.raw_os_error() == Some(libc::EIO)
         ));
-        assert_eq!(error.chain(), "IOException: Input/output error");
+        assert_eq!(
+            error.chain(),
+            format!("{}: Input/output error", path.display())
+        );
         assert_eq!(std::fs::read(&path).unwrap(), raw.as_bytes());
         assert_eq!(std::fs::read(&earlier).unwrap(), b"<earlier/>");
     }
 
     #[test]
-    fn capture_write_failure_reports_only_the_os_reason() {
+    fn capture_write_failure_reports_the_page_and_the_os_reason() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("list-page-1.xml");
 
         let error = write_capture_page(
-            path,
+            path.clone(),
             "<page/>",
             |_, _| Err(io::Error::from_raw_os_error(libc::EIO)),
             close_file,
         )
         .unwrap_err();
 
-        assert_eq!(error.chain(), "IOException: Input/output error");
+        assert_eq!(
+            error.chain(),
+            format!("{}: Input/output error", path.display())
+        );
     }
 }

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use axum::response::{IntoResponse, Response};
 use http::{HeaderMap, HeaderValue, header};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use super::{CACHE_CONTROL_NO_STORE, PageRepresentation};
 
@@ -23,7 +23,7 @@ pub fn accept_page_representation(
             .iter()
             .map(|field| match std::str::from_utf8(field.as_bytes()) {
                 Ok(text) => Cow::Borrowed(text),
-                Err(_) => Cow::Owned(kt::decode_to_string(field.as_bytes())),
+                Err(_) => Cow::Owned(compat::decode_to_string(field.as_bytes())),
             }),
         default,
     )
@@ -125,21 +125,21 @@ fn parse_accept_range(field: &mut &str) -> Option<AcceptRange> {
             quality = parse_quality(value);
             eligible &= quality.is_some();
         } else if name.eq_ignore_ascii_case("charset") && charset.is_none() {
-            charset = Some(kt::lowercase(value));
+            charset = Some(compat::lowercase(value));
         } else if !name.is_empty() {
             eligible = false;
         }
     });
 
     let (media_type, subtype) = media.split_once('/')?;
-    let media_type = kt::trim(media_type);
-    let subtype = kt::trim(subtype);
+    let media_type = compat::trim(media_type);
+    let subtype = compat::trim(subtype);
     if !eligible || media_type.is_empty() || subtype.is_empty() {
         return None;
     }
     Some(AcceptRange {
-        media_type: kt::lowercase(media_type),
-        subtype: kt::lowercase(subtype),
+        media_type: compat::lowercase(media_type),
+        subtype: compat::lowercase(subtype),
         charset,
         quality: quality.unwrap_or(1000),
     })
@@ -150,7 +150,7 @@ pub fn take_media_range<'a>(field: &mut &'a str, mut parameter: impl FnMut(&str,
     let media = take_until(field, &[',', ';']);
     while let Some(rest) = field.strip_prefix(';') {
         *field = rest;
-        let name = kt::trim(take_until(field, &[',', ';', '=']));
+        let name = compat::trim(take_until(field, &[',', ';', '=']));
         let value = field.strip_prefix('=').map(|rest| {
             *field = rest;
             parameter_value(field)
@@ -171,7 +171,7 @@ fn take_until<'a>(field: &mut &'a str, delimiters: &[char]) -> &'a str {
 fn parameter_value<'a>(field: &mut &'a str) -> Cow<'a, str> {
     // Quotes are recognized only directly after '='. Delimiters inside a quoted value are data.
     let Some(mut quoted) = field.strip_prefix('"') else {
-        return Cow::Borrowed(kt::trim(take_until(field, &[',', ';'])));
+        return Cow::Borrowed(compat::trim(take_until(field, &[',', ';'])));
     };
     let mut value = String::new();
     while let Some(character) = quoted.chars().next() {

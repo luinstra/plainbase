@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ProposalFacade.kt`.
+//! The guarded proposal surface and its propose commands.
 
 use crate::content::TreePath;
 use crate::page::{PageId, ProposalId};
@@ -11,10 +11,9 @@ use crate::service::{
 
 /// The guarded PROPOSE and decision surface. Every method takes a [`Principal`], calls the matching `PolicyService`
 /// check first, mints the typed grant, and passes it into the grant-demanded `ProposalService` method.
-/// Kotlin's `GuardedProposalFacade` implements this trait. The Rust `plainbase_guard::GuardedProposalFacade`
-/// implements the whole trait.
+/// `plainbase_guard::GuardedProposalFacade` implements this trait.
 ///
-/// The gates, as Kotlin has them:
+/// The gates:
 /// - `propose` is gated by `check_edit` (an edit) or `check_create` (a create). An agent in PROPOSE or COMMIT mode is
 ///   permitted and READ_ONLY is denied. A human EDITOR or ADMIN is permitted, and in `auth.mode=off` Anonymous is too.
 /// - `reject` is gated by `check_approve` (ADMIN only).
@@ -24,8 +23,8 @@ use crate::service::{
 /// `ProposalBaseReader`. `approve` and `rebase` mutate the content tree: `approve` routes the EDIT write through the
 /// guarded mutating path.
 ///
-/// Each method returns `Result<_, ServiceError>`: Kotlin throws `AccessDenied` from every gate, and the conditions the
-/// reads and writes behind a gate throw reach the edge the same way.
+/// Each method returns `Result<_, ServiceError>`: every gate fails with `Denied`, and the failures of the reads and
+/// writes behind a gate reach the edge the same way.
 pub trait ProposalFacade: Send + Sync {
     #[doc(hidden)]
     fn shares_proposal_service_for_tests(&self, _proposals: &ProposalService) -> bool {
@@ -69,7 +68,7 @@ pub trait ProposalFacade: Send + Sync {
     ) -> Result<Option<ProposalView>, ServiceError>;
 }
 
-/// The pinned audit `resource` strings for the proposal gates. Kotlin pins them so audit rows and deny messages are
+/// The pinned audit `resource` strings for the proposal gates. They are pinned so audit rows and deny messages are
 /// deterministic. `propose` audits `"proposal"`; the per-id gates name the id, so a denied decision traces back to the
 /// proposal it targeted.
 #[derive(Debug)]
@@ -107,8 +106,7 @@ pub enum ProposeCommand {
     Create(Create),
 }
 
-// No `PartialEq` is derived: the JVM server compares command byte arrays by identity, while a derived
-// comparison would compare contents. No caller compares commands.
+// No `PartialEq` is derived: no caller compares commands.
 
 /// An edit proposal. `page_id` is authoritative; `client_target_path` is the optional client path the service checks
 /// against the server-resolved target.
@@ -117,8 +115,8 @@ pub enum ProposeCommand {
 /// durable-validated (registered and live), and a pin that does not hold the id answers `StaleBase`. The degrade path
 /// also sets it: the auto-proposal keeps the write's pin.
 ///
-/// No default, matching `SaveRequest.expectedRoot` and `MutatingFacade.writeAsset`. A pin's only possible default is the
-/// permissive unpinned one, so an omitted pin must be a compile error, not a silent widening of which root a proposal
+/// No default, matching `SaveRequest::expected_root` and `MutatingFacade::write_asset`. A pin's only possible default
+/// is the permissive unpinned one, so an omitted pin must be a compile error, not a silent widening of which root a proposal
 /// may be filed against. Every construction site names it.
 #[derive(Debug, Clone)]
 pub struct Edit {
@@ -156,7 +154,7 @@ pub struct Create {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite: the facade is held as a trait object, so it must stay object-safe and shareable.
+    // The facade is held as a trait object, so it must stay object-safe and shareable.
     #[test]
     fn the_facade_is_object_safe_and_shareable() {
         fn assert_shareable<T: ?Sized + Send + Sync>() {}
@@ -165,10 +163,9 @@ mod tests {
         assert!(facade.is_none());
     }
 
-    // Not in the Kotlin suite: pins the audit resource strings the gates write, which the audit rows and deny messages
-    // depend on.
+    // Pins the audit resource strings the gates write, which the audit rows and deny messages depend on.
     #[test]
-    fn the_audit_resource_strings_are_the_kotlin_strings() {
+    fn the_audit_resource_strings_are_pinned() {
         let id = ProposalId::require("0190a000-0000-4000-8000-000000000001").expect("valid id");
 
         assert_eq!(ProposalCommandResource::PROPOSE, "proposal");

@@ -10,8 +10,8 @@ use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::request::Builder;
 use http::{Request, StatusCode, header};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::Supersession;
 use plainbase_domain::root::{HistoryMode, RootName, RootedPath};
@@ -151,7 +151,7 @@ async fn put_edit(client: &Router, uri: &str, zero_hash: &str) -> Result<Respons
 async fn body_text(response: Response) -> Result<String, BoxError> {
     let bytes =
         request_watchdog(to_bytes(response.into_body(), usize::MAX), REQUEST_DEADLINE).await??;
-    Ok(kt::decode_to_string(&bytes))
+    Ok(compat::decode_to_string(&bytes))
 }
 
 fn error_code(body: &str) -> Result<String, BoxError> {

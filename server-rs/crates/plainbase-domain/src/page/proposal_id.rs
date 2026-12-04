@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/ProposalId.kt`.
+//! A proposal's stable UUID identity.
 
 use uuid::Uuid;
 
@@ -17,14 +17,14 @@ pub struct ProposalId {
 
 uuid_id!(ProposalId, ProposalIdError);
 
-/// Why text or bytes are not a [`ProposalId`]. Each message is the Kotlin exception message.
+/// Why text or bytes are not a [`ProposalId`]. The messages keep Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProposalIdError {
     /// `require` was given text that [`ProposalId::of`] rejects.
     #[error("not a valid UUID: '{0}'")]
     InvalidUuid(String),
-    /// `from_byte_array` was given other than 16 bytes. The payload is the Kotlin stdlib's message, from
-    /// `kt::uuid_from_byte_array`.
+    /// `from_byte_array` was given other than 16 bytes. The payload is the message from
+    /// `compat::uuid_from_byte_array`.
     #[error("{0}")]
     WrongByteCount(String),
 }
@@ -79,8 +79,7 @@ mod tests {
         assert!(ProposalId::from_byte_array(&[0; 15]).is_err());
     }
 
-    // Not in the Kotlin suite. The acceptance set and the stdlib messages are tested in `kt`; these pin that
-    // this type uses them.
+    // The acceptance set and the byte-count messages are tested in `compat`; these pin that this type uses them.
 
     #[test]
     fn shares_the_page_id_acceptance_set() {
@@ -97,8 +96,8 @@ mod tests {
     }
 
     #[test]
-    fn errors_carry_the_kotlin_messages() {
-        // Expected messages from kotlin-stdlib 2.4.20 `Uuid.fromByteArray` and the Kotlin `require` text.
+    fn errors_carry_the_recorded_messages() {
+        // Expected messages recorded from Plainbase 0.7.
         assert_eq!(
             ProposalId::require("nope").unwrap_err().to_string(),
             "not a valid UUID: 'nope'"

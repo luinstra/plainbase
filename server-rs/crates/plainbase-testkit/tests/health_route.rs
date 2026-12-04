@@ -10,7 +10,7 @@ use axum::{Extension, Router};
 use http::{Method, Request, StatusCode, header};
 use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::{
-    kt::SystemClock,
+    compat::SystemClock,
     root::{RootName, ServerTopLevel},
 };
 use plainbase_http::mcp::MCP_PATH;

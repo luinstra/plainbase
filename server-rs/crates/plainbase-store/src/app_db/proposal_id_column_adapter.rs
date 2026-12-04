@@ -1,14 +1,14 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/ProposalIdColumnAdapter.kt`.
+//! The ProposalId column mapping: a 16-byte big-endian BLOB.
 
 use plainbase_domain::page::{ProposalId, ProposalIdError};
 
 /// The repository boundary's single ProposalId-to-BLOB mapping, following PageIdColumnAdapter:
 /// proposals.id is 16 bytes, msb then lsb, big-endian. Domain and API code keep typed ids or canonical
-/// lowercase text. Delegating to ProposalId keeps the storage policy in one place without reflection.
+/// lowercase text. Delegating to ProposalId keeps the storage policy in one place.
 pub struct ProposalIdColumnAdapter;
 
 impl ProposalIdColumnAdapter {
-    // ProposalId preserves the JVM server's exact 16-byte UUID acceptance and big-endian byte layout.
+    // ProposalId accepts exactly 16 bytes, in the big-endian layout existing databases store.
     // Corrupt BLOBs from proposal reads reach the HTTP catch-all as internal_error, or the MCP
     // list_changes and get_change tool-result handlers as internal. Keep the domain error until
     // the repository so those callers can handle it.

@@ -18,13 +18,13 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_cli::runtime::DeferredObjectHistory;
+use plainbase_domain::compat::{self, Clock, SystemClock};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     COLLECTION_DIR, Comment, DiscussionId, DiscussionRow, DiscussionRows, EntriesRead, EntryName,
     EntryPath, RESERVED_COLLECTION_ROOT, StoreWrite,
 };
 use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::{self, Clock, SystemClock};
 use plainbase_domain::principal::{Agent, Human, Principal};
 use plainbase_domain::repository::{AgentMode, ProposalRepository, Role, RoleRepository};
 use plainbase_domain::root::{
@@ -45,7 +45,7 @@ use plainbase_guard::{
 };
 use plainbase_http::routes::compose_document;
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use plainbase_testkit::{DiscussionWorld, IndexHarness, IndexHarnessOptions, write_page};
 use time::OffsetDateTime;
@@ -88,7 +88,7 @@ fn boot(
         HistoryMode::Off,
     );
     let db = Arc::new(DiscussionDb::new(&repo.home().join("discussions.db")).unwrap());
-    let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+    let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
     let sync = DiscussionSyncState::new([RootName::PRIMARY]);
     let full_reads = Arc::new(DiscussionFullReads::new(store.clone()));
     let reparser = DiscussionReparser::new(
@@ -211,7 +211,7 @@ fn cached_names(root: &Path, pathspec: &[&str]) -> String {
         .output()
         .unwrap();
     assert!(output.status.success(), "git diff failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 #[test]
@@ -290,7 +290,10 @@ fn a_staged_only_difference_converges() {
             .contains(&"staged-only.txt".to_owned())
     );
     assert!(cached_names(repo.root(), &[]).contains("staged-only.txt"));
-    assert_eq!(kt::trim(&cached_names(repo.root(), &[entry.as_str()])), "");
+    assert_eq!(
+        compat::trim(&cached_names(repo.root(), &[entry.as_str()])),
+        ""
+    );
     assert_eq!(head_blob(&repo, &path).as_deref(), Some(&bytes[..]));
 }
 
@@ -419,8 +422,8 @@ fn a_fresh_repo_crash_converges_at_boot() {
 
     let committed = head_blob(&repo, &discussion_path(&id, &EntryName::Marker)).unwrap();
     assert_eq!(
-        kt::decode_to_string(&committed),
-        kt::decode_to_string(bytes)
+        compat::decode_to_string(&committed),
+        compat::decode_to_string(bytes)
     );
 }
 
@@ -699,9 +702,9 @@ fn admin(harness: &IndexHarness) -> Principal {
 fn head_attribution(repo: &GitRepo) -> (String, String, String) {
     let head = head(repo);
     (
-        kt::decode_to_string(&head.author.name),
-        kt::decode_to_string(&head.author.email),
-        kt::decode_to_string(&head.committer.email),
+        compat::decode_to_string(&head.author.name),
+        compat::decode_to_string(&head.author.email),
+        compat::decode_to_string(&head.committer.email),
     )
 }
 

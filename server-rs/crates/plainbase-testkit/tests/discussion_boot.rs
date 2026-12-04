@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     AnchorMatch, ApplicableUpdate, BootTombstone, COLLECTION_DIR, CachedMatch, CollectionVisit,
@@ -22,7 +23,6 @@ use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryCommandException,
     HistoryError, HistoryProvider, HistoryProviders,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::principal::discussion_grant_for_tests;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{
@@ -36,7 +36,7 @@ use plainbase_domain::service::{
 use plainbase_fs::LocalDiscussionStore;
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use plainbase_testkit::DiscussionWorld;
 use rusqlite::Connection;
@@ -52,7 +52,7 @@ struct BootWorld<'a> {
     world: &'a DiscussionWorld,
     roots: Vec<Root>,
     db: Arc<DiscussionDb>,
-    rows: Arc<JdbcDiscussionRows>,
+    rows: Arc<SqliteDiscussionRows>,
     store: Arc<LocalDiscussionStore>,
     sync: Arc<DiscussionSyncState>,
     monitor: Arc<ContentWriteMonitor>,
@@ -182,7 +182,7 @@ impl<'a> BootWorld<'a> {
             }
         }
         self.db = Arc::new(DiscussionDb::new(&self.world.database_path).unwrap());
-        self.rows = Arc::new(JdbcDiscussionRows::new(self.db.clone()));
+        self.rows = Arc::new(SqliteDiscussionRows::new(self.db.clone()));
     }
 }
 

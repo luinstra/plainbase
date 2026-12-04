@@ -1155,12 +1155,12 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use indexmap::{IndexMap, IndexSet};
+    use plainbase_domain::compat;
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, TreePath,
         WatchCallbacks, WatchHandle,
     };
     use plainbase_domain::discussion::{Agent as AgentSelection, SelectionRequest};
-    use plainbase_domain::kt;
     use plainbase_domain::page::{Frontmatter, RootSection};
     use plainbase_domain::principal::{EditGrant, Human};
     use plainbase_domain::repository::{
@@ -1534,7 +1534,7 @@ mod tests {
 
     struct FixedClock;
 
-    impl kt::Clock for FixedClock {
+    impl compat::Clock for FixedClock {
         fn now(&self) -> OffsetDateTime {
             OffsetDateTime::from_unix_timestamp_nanos(1_700_000_000_000_000_000).unwrap()
         }

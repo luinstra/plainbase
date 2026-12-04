@@ -1,6 +1,5 @@
 //! The discussion commit outcomes of the git history provider over a real `git`: the hung ref update, failures before
-//! and after the ref update, the same-tree no-op and its HEAD races, and hydration, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt`, with git shims standing in for each
+//! and after the ref update, the same-tree no-op and its HEAD races, and hydration, with git shims standing in for each
 //! failing or racing step, read back through the raw-git oracle.
 
 #[path = "support/discussion.rs"]
@@ -40,8 +39,8 @@ macro_rules! shim {
     };
 }
 
-/// How long the JVM suite waited for a hung ref update to land and then for the commit to return once interrupted
-/// (10 s each). The shims hang for 60 s, so returning inside this bound shows the executor ended the hung process.
+/// How long a hung ref update may take to land and the commit to return (10 s each). The shims hang for 60 s, so
+/// returning inside this bound shows the executor ended the hung process.
 const HUNG_UPDATE_BOUND: Duration = Duration::from_secs(20);
 
 /// A provider with every harness default over the repository, running `shim` as its git.
@@ -59,7 +58,7 @@ fn porcelain_status(root: &Path) -> String {
     raw_git(root, &["status", "--porcelain"])
 }
 
-/// The provider's WARN messages logged while a body runs, as the JVM suite's appender on the provider's logger saw them.
+/// The provider's WARN messages logged while a body runs.
 #[derive(Clone, Default)]
 struct ProviderWarnings(Arc<Mutex<Vec<String>>>);
 
@@ -126,8 +125,8 @@ fn an_interrupted_commit_after_update_ref_is_unknown_when_reconciliation_cannot_
             ("repo", repo.root().to_str().unwrap()),
         ],
     );
-    // Nothing in the Rust server interrupts threads: the executor's timeout ends the update-ref that hangs after the ref
-    // landed, where the JVM suite interrupted the committing thread. There is no interrupt flag to find on return.
+    // Nothing in the server interrupts threads: the executor's timeout ends the update-ref that hangs after the ref
+    // landed. There is no interrupt flag to find on return.
     let started = Instant::now();
 
     let outcome = put(
@@ -149,8 +148,7 @@ fn an_interrupted_commit_after_update_ref_is_unknown_when_reconciliation_cannot_
     );
 }
 
-// Not in the Kotlin suite, whose interrupted counterpart is Unknown only because the restored interrupt also interrupts
-// the ref reread: a ref update that hangs after the ref landed and times out is reconciled by a reread that succeeds.
+// A ref update that hangs after the ref landed and times out is reconciled by a reread that succeeds.
 #[test]
 fn an_update_ref_timed_out_after_the_ref_landed_is_committed_after_the_ref_reread() {
     let repo = GitRepo::new();

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootConvergence.kt`.
+//! Which roots' watchers cannot currently see their whole tree.
 
 use std::sync::Arc;
 
@@ -19,13 +19,11 @@ use crate::root::RootName;
 /// converging pass meanwhile, so an edit under an unwatched subtree lands late rather than never).
 ///
 /// Same immutable-snapshot publication as `RootAvailability` (a compare-and-set reference: one holder, whole
-/// snapshots). Readers stay lock-free through `ArcSwap`, as with Kotlin's `AtomicReference`.
+/// snapshots). Readers stay lock-free through `ArcSwap`.
 #[derive(Default, Debug)]
 pub struct RootConvergence {
-    // Kotlin `AtomicReference<Set<RootName>>`. `load` is a volatile read and `compareAndSet` an identity
-    // CAS, so a reader sees a whole set and every record that completed before the read. `ArcSwap` preserves this.
-    // Kotlin's `Set + root` and `Set - root` build a `LinkedHashSet`, so the set iterates in the order roots
-    // were first recorded partial. `IndexSet` keeps that order.
+    // A reader sees a whole set and every record that completed before the read; `compare_and_set` is an
+    // identity CAS. The set iterates in the order roots were first recorded partial, which `IndexSet` keeps.
     holder: ArcSwap<IndexSet<RootName>>,
 }
 
@@ -50,13 +48,12 @@ impl RootConvergence {
             let current = self.degraded();
             let mut next = IndexSet::clone(&current);
             if whole {
-                // `shift_remove`, because Kotlin's `Set - root` keeps the other roots in order.
+                // `shift_remove`, so the other roots keep their order.
                 next.shift_remove(root);
             } else {
                 next.insert(root.clone());
             }
-            // Kotlin `next == current` is set equality, order-free, as `IndexSet`'s `==` is: an unchanged set
-            // publishes nothing.
+            // `IndexSet`'s `==` is order-free set equality: an unchanged set publishes nothing.
             if next == *current {
                 return;
             }
@@ -66,14 +63,13 @@ impl RootConvergence {
         }
     }
 
-    /// Kotlin `holder.compareAndSet(expectedValue, newValue)`: publishes `next` only if `expected` is still the
-    /// published set.
+    /// Publishes `next` only if `expected` is still the published set.
     fn compare_and_set(
         &self,
         expected: &Arc<IndexSet<RootName>>,
         next: Arc<IndexSet<RootName>>,
     ) -> bool {
-        // Kotlin's `compareAndSet` compares references (`===`), never `equals`.
+        // Compares by identity, never by value.
         Arc::ptr_eq(&self.holder.compare_and_swap(expected, next), expected)
     }
 }

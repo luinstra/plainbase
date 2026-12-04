@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/RoleRepository.kt`.
+//! The subject-to-role store port and the role axis.
 
 use time::OffsetDateTime;
 
@@ -42,10 +42,10 @@ pub enum Role {
 }
 
 impl Role {
-    /// Every role in declaration order (Kotlin `entries`).
+    /// Every role in declaration order.
     pub const ENTRIES: [Role; 3] = [Role::Viewer, Role::Editor, Role::Admin];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The role's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             Role::Viewer => "VIEWER",
@@ -54,10 +54,10 @@ impl Role {
         }
     }
 
-    /// The role whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
+    /// The role whose name is exactly `name`, or `None` for any other text.
     // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
     // The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
-    // with `admin: unexpected failure`, matching the JVM server's handling of the adapter's decode exception.
+    // with `admin: unexpected failure`.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES.into_iter().find(|role| role.name() == name)
     }

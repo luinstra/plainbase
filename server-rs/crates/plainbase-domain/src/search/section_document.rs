@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/search/SectionDocument.kt`.
+//! Search documents: one per page section, replaced a page at a time.
 
 use crate::content::TreePath;
 use crate::page::PageId;

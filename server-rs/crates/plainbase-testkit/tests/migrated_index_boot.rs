@@ -3,11 +3,11 @@ use std::fs;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{PageId, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::{
@@ -23,9 +23,9 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::LocalContentStore;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::sqldelight::{
-    DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightRetirementRepository, SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteRetirementRepository, SqliteUrlAliasRepository,
 };
 use plainbase_testkit::{allow_all_policies, local_root, write_page};
 use rusqlite::Connection;
@@ -68,8 +68,8 @@ fn a_healthy_install_upgrades_to_v14_with_an_empty_limbo_set_22_the_boot_boundar
 
     let db = Arc::new(DatabaseFactory::create_driver(&db_path)?);
     let registry = RootRegistry::of(vec![local_root(root.value(), &content, true)?])?;
-    let id_map = Arc::new(SqlDelightIdMapRepository::new(db.clone()));
-    let retirements = Arc::new(SqlDelightRetirementRepository::new(db.clone()));
+    let id_map = Arc::new(SqliteIdMapRepository::new(db.clone()));
+    let retirements = Arc::new(SqliteRetirementRepository::new(db.clone()));
     let limbo = Arc::new(RootLimbo::default());
     let source = IndexBuilderSource::new(
         registry.primary().clone(),
@@ -90,9 +90,9 @@ fn a_healthy_install_upgrades_to_v14_with_an_empty_limbo_set_22_the_boot_boundar
             patcher: Arc::new(FrontmatterPatcher::default()),
             id_map: id_map.clone(),
             alias_registry: Arc::new(UrlAliasRegistry::new(Arc::new(
-                SqlDelightUrlAliasRepository::new(db.clone()),
+                SqliteUrlAliasRepository::new(db.clone()),
             ))?),
-            checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(db)),
+            checkpoint: Arc::new(SqlitePageCheckpointRepository::new(db)),
             citations: CitationFactory,
             registered_roots: [root.clone()].into(),
             listeners: Vec::new(),

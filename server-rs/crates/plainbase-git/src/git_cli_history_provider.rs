@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitCliHistoryProvider.kt`.
+//! The history provider over the git CLI: one plumbing commit per save, plus log, diff and head reads.
 
 use std::any::Any;
 use std::error::Error;
@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryCommandException,
     HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt;
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, PrimitiveDateTime, UtcDateTime};
@@ -71,7 +71,7 @@ pub struct GitCliHistoryProvider {
     git_home: PathBuf,
     default_author: CommitIdentity,
     default_committer: CommitIdentity,
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     repo_path: RepoPathResolver,
     maintenance: Option<MaintenanceHook>,
     /// The object-mode shared locks, whose `repo_write` keeps a concurrent bundle ship's `bundle create` from tearing a
@@ -123,7 +123,7 @@ impl GitCliHistoryProvider {
         git_home: impl Into<PathBuf>,
         default_author: CommitIdentity,
         default_committer: CommitIdentity,
-        clock: Arc<dyn kt::Clock>,
+        clock: Arc<dyn compat::Clock>,
     ) -> Self {
         Self {
             exec,
@@ -427,7 +427,7 @@ impl GitCliHistoryProvider {
             Ok(Ok(commit)) => Some(commit),
             Ok(Err(failure)) => {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "commit {committed_sha} landed but could not be read back: {failure}"
                 );
                 None
@@ -696,7 +696,7 @@ impl GitCliHistoryProvider {
             None,
             None,
         );
-        if !shallow.ok() || kt::trim(&shallow.stdout_text()) != "false" {
+        if !shallow.ok() || compat::trim(&shallow.stdout_text()) != "false" {
             return None;
         }
         let head = self.exec.run(
@@ -806,7 +806,7 @@ impl GitCliHistoryProvider {
             .exec
             .run(&["symbolic-ref", "-q", "HEAD"], &[], None, None);
         let text = branch.stdout_text();
-        let branch_name = kt::trim(&text);
+        let branch_name = compat::trim(&text);
         let names_a_branch = branch_name
             .strip_prefix("refs/heads/")
             .is_some_and(|name| !name.is_empty());
@@ -856,7 +856,7 @@ impl GitCliHistoryProvider {
             None,
         );
         let text = result.stdout_text();
-        let format = match kt::trim(&text) {
+        let format = match compat::trim(&text) {
             "sha1" if result.ok() => Some(ObjectFormat::Sha1),
             "sha256" if result.ok() => Some(ObjectFormat::Sha256),
             _ => None,
@@ -912,7 +912,7 @@ impl GitCliHistoryProvider {
         let access = self
             .exec
             .run(&["rev-parse", "--is-inside-work-tree"], &[], None, None);
-        if access.ok() && kt::trim(&access.stdout_text()) == "true" {
+        if access.ok() && compat::trim(&access.stdout_text()) == "true" {
             return Ok(());
         }
         let work_tree = self.work_tree.display();
@@ -938,7 +938,7 @@ impl GitCliHistoryProvider {
         }
     }
 
-    /// Kotlin's `Files.createDirectories` names the path in its failure, so a refusal says which git-home failed.
+    /// The failure names the path, so a refusal says which git-home failed.
     fn create_git_home(&self) -> Result<(), HistoryError> {
         fs::create_dir_all(&self.git_home).map_err(|error| {
             HistoryError::Io(io::Error::new(
@@ -983,7 +983,7 @@ impl GitCliHistoryProvider {
         let format = self
             .exec
             .run(&["rev-parse", "--show-object-format"], &[], None, None);
-        let sha256 = format.ok() && kt::trim(&format.stdout_text()) == "sha256";
+        let sha256 = format.ok() && compat::trim(&format.stdout_text()) == "sha256";
         "0".repeat(if sha256 {
             SHA256_HEX_LENGTH
         } else {
@@ -1109,7 +1109,7 @@ impl GitCliHistoryProvider {
             RefRead::Resolved(sha) => Err(GitError::Command {
                 step: "rev-parse HEAD --symbolic-full-name HEAD".to_owned(),
                 exit_code: head.exit_code,
-                stderr: if kt::is_blank(&head.stderr) {
+                stderr: if compat::is_blank(&head.stderr) {
                     format!("combined HEAD read failed while HEAD resolves to {sha}")
                 } else {
                     head.stderr.clone()
@@ -1125,7 +1125,7 @@ impl GitCliHistoryProvider {
             "symbolic-ref HEAD",
         )?;
         let text = result.stdout_text();
-        let branch = kt::trim(&text);
+        let branch = compat::trim(&text);
         if branch.is_empty() {
             return Err(GitError::Command {
                 step: "symbolic-ref HEAD".to_owned(),
@@ -1233,7 +1233,7 @@ impl GitCliHistoryProvider {
         }));
         let failure = match outcome {
             Ok(Ok(())) => return,
-            Ok(Err(failure)) => kt::error_chain(&*failure),
+            Ok(Err(failure)) => compat::error_chain(&*failure),
             Err(payload) => panic_text(&*payload, "auto-maintenance panicked").to_owned(),
         };
         tracing::warn!(error = %failure, "auto-maintenance failed; the save still committed (non-fatal)");
@@ -1405,7 +1405,7 @@ fn require_supported_version(version: &GitResult) -> Result<(), GitError> {
             "Git mode is on but the `git --version` banner is unrecognizable ('{}'), so the required version (git >= \
              {MIN_GIT_MAJOR}.{MIN_GIT_MINOR}, for --diff-merges=first-parent, used by Plainbase history reads) cannot be \
              established. Point PATH at a real git, or set PLAINBASE_GIT_ENABLED=false to run without history.",
-            kt::trim(&banner)
+            compat::trim(&banner)
         )));
     };
     if major < MIN_GIT_MAJOR || (major == MIN_GIT_MAJOR && minor < MIN_GIT_MINOR) {
@@ -1436,12 +1436,15 @@ fn parse_git_version(banner: &str) -> Option<(i32, i32)> {
         let minor_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
         (major_len > 0 && minor_len > 0).then(|| (&rest[..major_len], &after_dot[..minor_len]))
     })?;
-    Some((kt::to_int_or_null(major)?, kt::to_int_or_null(minor)?))
+    Some((
+        compat::to_int_or_null(major)?,
+        compat::to_int_or_null(minor)?,
+    ))
 }
 
 /// A failed probe's stderr for an operator message, or its exit code when it printed nothing.
 fn stderr_or_exit(result: &GitResult) -> String {
-    if kt::is_blank(&result.stderr) {
+    if compat::is_blank(&result.stderr) {
         format!("exit {}", result.exit_code)
     } else {
         result.stderr.clone()
@@ -1521,14 +1524,14 @@ fn parse_head_blobs(output: &[u8]) -> Option<IndexMap<TreePath, String>> {
     let mut blobs = IndexMap::new();
     for entry in entries {
         let tab = entry.iter().position(|&byte| byte == b'\t')?;
-        let metadata = kt::decode_to_string(&entry[..tab]);
+        let metadata = compat::decode_to_string(&entry[..tab]);
         let mut fields = metadata.split(' ');
         let (Some(mode), Some(kind), Some(oid), None) =
             (fields.next(), fields.next(), fields.next(), fields.next())
         else {
             return None;
         };
-        let path = kt::decode_to_string_strict(&entry[tab + 1..]).ok()?;
+        let path = compat::decode_to_string_strict(&entry[tab + 1..]).ok()?;
         let path = TreePath::require(&path).ok()?;
         if kind != "blob" || !REGULAR_BLOB_MODES.contains(&mode) {
             continue;
@@ -1655,8 +1658,8 @@ fn parse_head_ref(head: &GitResult, old_head: Option<&str>) -> Option<String> {
         return None;
     }
     let text = head.stdout_text();
-    let line = kt::lines(&text)
-        .map(kt::trim)
+    let line = compat::lines(&text)
+        .map(compat::trim)
         .filter(|line| !line.is_empty() && Some(*line) != old_head)
         .last()?;
     line.starts_with("refs/").then(|| line.to_owned())
@@ -1703,7 +1706,7 @@ fn commit_from(fields: &[&str]) -> Result<Commit, GitError> {
 // Git stores any epoch-seconds time. One outside the years -9999..9999 is pinned to the nearest representable whole
 // second, so a foreign commit dated there is still listed and never fails a history read.
 fn epoch_seconds(field: &str) -> Result<OffsetDateTime, GitError> {
-    let seconds = kt::to_long_or_null(field).ok_or_else(|| {
+    let seconds = compat::to_long_or_null(field).ok_or_else(|| {
         GitError::OutputNotUnderstood(format!("git printed an unreadable commit time '{field}'"))
     })?;
     let nearest = if seconds < 0 {
@@ -1747,7 +1750,7 @@ fn sha_if_ok(result: &GitResult) -> Option<String> {
     }
 }
 
-// Diagnostics print a missing value as the JVM server's string templates did.
+// Diagnostics print a missing value as `null`, the spelling operators already see in these logs.
 fn or_null(value: Option<&str>) -> &str {
     value.unwrap_or("null")
 }
@@ -1864,7 +1867,7 @@ pub struct NameStatusRecord {
 /// diff either.
 #[must_use]
 pub fn parse_name_status_records(stdout: &[u8]) -> Option<Vec<NameStatusRecord>> {
-    let text = kt::decode_to_string_strict(stdout).ok()?;
+    let text = compat::decode_to_string_strict(stdout).ok()?;
     let tokens: Vec<&str> = text.split('\0').collect();
     // Splitting always yields at least one token.
     let (last, fields) = tokens.split_last()?;
@@ -1909,8 +1912,7 @@ pub fn run_auto_maintenance(exec: &GitExecutor) {
 /// the other two propagate unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GitError {
-    /// A failed git step (the JVM server's `GitCommandException`): surfaces the step, exit and stderr to the
-    /// write-pipeline catch.
+    /// A failed git step: surfaces the step, exit and stderr to the write-pipeline catch.
     ///
     /// The concrete git flavor of the port's [`HistoryCommandException`], which is what a DOMAIN root-loss
     /// classifier catches: every git call is `git -C <workTree>`, so a work tree that vanished under a running
@@ -1921,8 +1923,7 @@ pub enum GitError {
         exit_code: i32,
         stderr: String,
     },
-    /// A `git diff` over a ref that does not resolve to a commit (the JVM server's `UnknownRevisionException`):
-    /// a CLIENT error the diff route maps to 404 `not_found`, distinct from an operational [`GitError::Command`]
+    /// A `git diff` over a ref that does not resolve to a commit: a CLIENT error the diff route maps to 404 `not_found`, distinct from an operational [`GitError::Command`]
     /// (which propagates to a 500). It reaches the port as a command failure too, so the write-pipeline catch and
     /// the root-loss re-probe treat it like any other; the diff route finds this variant in the source chain.
     #[error("git {step} failed (exit {exit_code}): {}", stderr_or_placeholder(.stderr))]
@@ -1931,8 +1932,7 @@ pub enum GitError {
         exit_code: i32,
         stderr: String,
     },
-    /// The actionable startup gate-check failure when Git mode is on but the binary is missing (the JVM
-    /// server's `GitUnavailableException`).
+    /// The actionable startup gate-check failure when Git mode is on but the binary is missing.
     #[error("{0}")]
     Unavailable(String),
     /// Git exited zero but printed something the adapter could not read, such as a step that returned no SHA.
@@ -1941,7 +1941,7 @@ pub enum GitError {
 }
 
 fn stderr_or_placeholder(stderr: &str) -> &str {
-    if kt::is_blank(stderr) {
+    if compat::is_blank(stderr) {
         "<no stderr>"
     } else {
         stderr
@@ -2065,7 +2065,7 @@ mod tests {
         assert_eq!(records[0].path, TreePath::require(nfc).unwrap());
     }
 
-    // Not in the Kotlin suite: pins the JVM server's messages and how each variant reaches the history port.
+    // Pins each variant's message and how each variant reaches the history port.
     #[test]
     fn adapter_errors_keep_their_messages_and_reach_the_port_as_command_or_other() {
         let command = GitError::Command {
@@ -2077,7 +2077,7 @@ mod tests {
             command.to_string(),
             "git write-tree failed (exit 128): fatal: corrupt index\n"
         );
-        // Blank by the JVM server's rules, which count U+001C as whitespace.
+        // Blank by `compat::is_blank`, which counts U+001C as whitespace.
         let unknown = GitError::UnknownRevision {
             step: "diff a..b".to_owned(),
             exit_code: 128,
@@ -2112,8 +2112,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. The JVM's command failure was one throwable, so its message was logged once; here
-    // the port error repeats the adapter error's text above it, and the shared printer must not print it twice.
+    // The port error repeats the adapter error's text above it, and the shared printer must not print it twice.
     #[test]
     fn a_command_failure_logs_its_message_once_and_keeps_the_adapter_error_as_its_source() {
         let failure = GitError::UnknownRevision {
@@ -2123,7 +2122,7 @@ mod tests {
         };
         let port = HistoryError::from(failure.clone());
         assert_eq!(
-            plainbase_domain::kt::error_chain(&port),
+            plainbase_domain::compat::error_chain(&port),
             "git diff a..b failed (exit 128): fatal: bad revision 'a..b'\n"
         );
         assert_eq!(
@@ -2132,7 +2131,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. Git's own date parser refuses a negative epoch date, so no committed history reaches the
+    // Git's own date parser refuses a negative epoch date, so no committed history reaches the
     // lower bound; both bounds are pinned here at the parser.
     #[test]
     fn a_commit_time_outside_the_representable_years_is_clamped_to_the_nearest_whole_second() {
@@ -2151,7 +2150,7 @@ mod tests {
         assert_eq!(epoch_seconds("-377705116800"), Ok(earliest));
         assert_eq!(epoch_seconds("-377705116801"), Ok(earliest));
         assert_eq!(epoch_seconds("-9223372036854775808"), Ok(earliest));
-        // One past the i64 range stays unreadable, as the JVM's `toLong` threw.
+        // One past the i64 range stays unreadable.
         assert_eq!(
             epoch_seconds("9223372036854775808"),
             Err(GitError::OutputNotUnderstood(

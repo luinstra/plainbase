@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/RootsConfig.kt`.
+//! The validated root topology and its managed-file provenance.
 
 use std::path::Path;
 
@@ -21,7 +21,7 @@ pub struct RootsConfig {
     primary_position: usize,
     pub origin: RootsOrigin,
     pub primary_declared: bool,
-    // Retain managed-root insertion order, as the JVM server does.
+    // Retain managed-root insertion order.
     pub managed: IndexSet<RootName>,
 }
 
@@ -198,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn topology_refusals_and_their_precedence_match_the_jvm_dump() {
+    fn topology_refusals_and_their_precedence_match_the_oracle_dump() {
         for (names, expected) in oracle::rows("roots") {
             let names = names.unwrap();
             let roots: Vec<_> = names
@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn synthesized_topologies_match_the_jvm_dump_without_normalizing_declared_paths() {
+    fn synthesized_topologies_match_the_oracle_dump_without_normalizing_declared_paths() {
         for (label, expected) in oracle::rows("synthesis") {
             let label = label.unwrap();
             let (backend, bucket) = label.split_once(':').unwrap();

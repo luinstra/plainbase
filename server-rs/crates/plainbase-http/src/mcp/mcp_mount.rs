@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/McpMount.kt`.
+//! The MCP endpoint at `/api/v1/mcp`: authority allowlist, bearer authentication and the Streamable HTTP transport.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use axum::routing::any;
 use http::uri::Authority;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{Agent, Principal};
 use plainbase_protocol::{ErrorCodes, JsonText, JsonTree, JsonTreeError};
 use rmcp::ServerHandler;
@@ -70,7 +70,7 @@ pub fn mcp_routes_with<H: ServerHandler>(
         .iter()
         .map(|host| {
             extract_hostname(host)
-                .map(kt::lowercase)
+                .map(compat::lowercase)
                 .ok_or_else(|| McpAuthorityConfigError::Host(host.clone()))
         })
         .collect::<Result<_, _>>()?;
@@ -161,7 +161,7 @@ async fn serve_mcp<H: ServerHandler>(
     parts.extensions.insert::<Agent>(agent);
     let mut request = Request::from_parts(parts, body);
 
-    // Kotlin's host extraction is looser than rmcp's wire syntax. Let rmcp answer its own
+    // `extract_hostname` is looser than rmcp's wire syntax. Let rmcp answer its own
     // malformed header before we handle the old GET shape or inspect a POST body.
     if !rmcp_host_syntax_is_valid(&request) {
         return mount.service.handle(request).await.map(Body::new);
@@ -212,7 +212,7 @@ impl<H> McpMount<H> {
         };
         let host = host
             .and_then(extract_hostname)
-            .map(kt::lowercase)
+            .map(compat::lowercase)
             .ok_or("Invalid Host header: (malformed or missing)")?;
         if !self.hosts.contains(&host) {
             return Err(format!("Invalid Host: {host}"));
@@ -234,7 +234,7 @@ fn extract_hostname(raw: &str) -> Option<&str> {
     if raw.is_empty()
         || raw
             .chars()
-            .any(|c| kt::is_whitespace(c) || "/@?#".contains(c))
+            .any(|c| compat::is_whitespace(c) || "/@?#".contains(c))
     {
         return None;
     }
@@ -248,7 +248,7 @@ fn extract_hostname(raw: &str) -> Option<&str> {
     let valid_suffix = suffix.is_empty()
         || suffix.strip_prefix(':').is_some_and(|port| {
             port.chars().all(|c| {
-                c.is_ascii_digit() || kt::to_int_or_null(c.encode_utf8(&mut [0; 4])).is_some()
+                c.is_ascii_digit() || compat::to_int_or_null(c.encode_utf8(&mut [0; 4])).is_some()
             })
         });
     (!host.is_empty() && valid_suffix).then_some(host)
@@ -260,7 +260,7 @@ fn origin_host(raw: &str) -> Option<String> {
     origin
         .host()
         .filter(|host| !host.is_empty())
-        .map(kt::lowercase)
+        .map(compat::lowercase)
 }
 
 fn rmcp_host_syntax_is_valid(request: &Request) -> bool {
@@ -334,14 +334,12 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
         .or_else(|error| JsonTree::parse(&quote_bare_keys(raw)).map_err(|_| error))
         .map_err(|error| {
             let detail = match error {
-                JsonTreeError::Syntax(position) if position == kt::utf16_len(raw) => {
-                    "Cannot read Json element because of unexpected end of the input at path: $"
+                JsonTreeError::Syntax(position) if position == compat::utf16_len(raw) => {
+                    "unexpected end of the JSON input"
                 }
-                _ => "Cannot read Json element at path: $",
+                _ => "invalid JSON",
             };
-            McpPostError::BadRequest(format!(
-                "Error handling message {raw}: {detail}\nJSON input: {raw}"
-            ))
+            McpPostError::BadRequest(format!("Error handling message {raw}: {detail}"))
         })?;
     if exceeds_depth(&tree, 1) {
         return Err(McpPostError::BadRequest(
@@ -350,7 +348,7 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
     }
     if matches!(tree, JsonTree::Array(_)) {
         return Err(McpPostError::BadRequest(format!(
-            "Error handling message {raw}: Element class kotlinx.serialization.json.JsonArray is not a JsonObject"
+            "Error handling message {raw}: JSON-RPC batch requests are not supported"
         )));
     }
     request
@@ -359,7 +357,7 @@ async fn prepare_post(request: &mut Request) -> Result<(), McpPostError> {
     let canonical = tree
         .compact()
         .map_err(|_| McpPostError::BadRequest("Invalid message: Could not encode JSON".into()))?;
-    // Kotlin's POST accepted every Accept value. rmcp needs both response media types advertised.
+    // POST accepts every Accept value. rmcp needs both response media types advertised.
     request.headers_mut().insert(header::ACCEPT, POST_ACCEPT);
     request.headers_mut().remove(header::CONTENT_LENGTH);
     *request.body_mut() = Body::from(canonical);

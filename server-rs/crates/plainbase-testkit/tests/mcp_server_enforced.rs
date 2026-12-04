@@ -585,7 +585,7 @@ mod rust_only {
 
         use axum::body::Body;
         use http::{Method, Request, StatusCode, header};
-        use plainbase_domain::kt::{Clock, SystemClock};
+        use plainbase_domain::compat::{Clock, SystemClock};
         use plainbase_domain::repository::{UserRepository, UserRow};
         use plainbase_http::SESSION_COOKIE_NAME;
         use plainbase_http::mcp::{MCP_PATH, build_plainbase_mcp_server};

@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use indexmap::IndexMap;
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{
     ContentPathPolicy, ContentRead, ContentStore, CreateResult, DiagramAsset, TreePath,
     allows_root_file,
 };
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::model::{Conflict, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::{EditGrant, Principal};
@@ -737,6 +737,7 @@ mod tests {
     use std::time::Duration;
 
     use indexmap::{IndexSet, map::Entry};
+    use plainbase_domain::compat::{Clock, SystemClock};
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentFile, ContentStat, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
@@ -744,7 +745,6 @@ mod tests {
     use plainbase_domain::history::{
         Commit, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
     };
-    use plainbase_domain::kt::{Clock, SystemClock};
     use plainbase_domain::page::{PageIndexView, ProposalId};
     use plainbase_domain::principal::{Agent, Human};
     use plainbase_domain::render::MarkdownRenderer;
@@ -765,13 +765,12 @@ mod tests {
         WritePipelinePorts,
     };
     use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-    use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-    use plainbase_store::sqldelight::{
-        DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-        SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-        SqlDelightPageCheckpointRepository, SqlDelightRoleRepository, SqlDelightUrlAliasRepository,
-        SqlDelightUserRepository,
+    use plainbase_store::app_db::{
+        DatabaseFactory, SqliteApiTokenRepository, SqliteAuditRepository,
+        SqliteDirtyPageRepository, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+        SqliteRoleRepository, SqliteUrlAliasRepository, SqliteUserRepository,
     };
+    use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 
     use super::*;
 
@@ -1108,21 +1107,18 @@ mod tests {
             search_indexer: Option<Arc<SearchIndexer>>,
         ) -> Self {
             let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
-            let roles = Arc::new(SqlDelightRoleRepository::new(db.clone()));
+            let roles = Arc::new(SqliteRoleRepository::new(db.clone()));
             roles
                 .upsert("proxy", AGENT_ID, role, SystemClock.now())
                 .unwrap();
             let tokens: Arc<dyn ApiTokenRepository> =
-                Arc::new(SqlDelightApiTokenRepository::new(db.clone()));
-            let audit: Arc<dyn AuditRepository> =
-                Arc::new(SqlDelightAuditRepository::new(db.clone()));
-            let id_map: Arc<dyn IdMapRepository> =
-                Arc::new(SqlDelightIdMapRepository::new(db.clone()));
+                Arc::new(SqliteApiTokenRepository::new(db.clone()));
+            let audit: Arc<dyn AuditRepository> = Arc::new(SqliteAuditRepository::new(db.clone()));
+            let id_map: Arc<dyn IdMapRepository> = Arc::new(SqliteIdMapRepository::new(db.clone()));
             let dirty: Arc<dyn DirtyPageRepository> =
-                Arc::new(SqlDelightDirtyPageRepository::new(db.clone()));
+                Arc::new(SqliteDirtyPageRepository::new(db.clone()));
             let aliases = Arc::new(
-                UrlAliasRegistry::new(Arc::new(SqlDelightUrlAliasRepository::new(db.clone())))
-                    .unwrap(),
+                UrlAliasRegistry::new(Arc::new(SqliteUrlAliasRepository::new(db.clone()))).unwrap(),
             );
             let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
             let edit_id_map = id_map.clone();
@@ -1180,7 +1176,7 @@ mod tests {
                         patcher: Arc::new(FrontmatterPatcher::default()),
                         id_map: id_map.clone(),
                         alias_registry: aliases.clone(),
-                        checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(db.clone())),
+                        checkpoint: Arc::new(SqlitePageCheckpointRepository::new(db.clone())),
                         citations: CitationFactory,
                         registered_roots: policies.keys().cloned().collect(),
                         listeners: vec![],
@@ -1254,7 +1250,7 @@ mod tests {
                 ],
                 proposal_labeler: Some(Arc::new(ProposalAuthorLabeler::new(
                     tokens.clone(),
-                    Arc::new(SqlDelightUserRepository::new(db)),
+                    Arc::new(SqliteUserRepository::new(db)),
                 ))),
                 policies,
             });

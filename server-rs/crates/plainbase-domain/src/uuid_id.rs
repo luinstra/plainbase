@@ -24,7 +24,7 @@ macro_rules! uuid_id {
         impl $id {
             /// Parses UUID text, or returns `None` when it is not recognizable.
             pub fn of(text: &str) -> Option<Self> {
-                $crate::kt::uuid_parse_or_null(text).map(Self::of_uuid)
+                $crate::compat::uuid_parse_or_null(text).map(Self::of_uuid)
             }
 
             /// Wraps an already-constructed UUID without restricting its version.
@@ -34,7 +34,7 @@ macro_rules! uuid_id {
 
             /// Decodes the 16-byte big-endian at-rest UUID form.
             pub fn from_byte_array(bytes: &[u8]) -> Result<Self, $error> {
-                $crate::kt::uuid_from_byte_array(bytes)
+                $crate::compat::uuid_from_byte_array(bytes)
                     .map(Self::of_uuid)
                     .map_err($error::WrongByteCount)
             }

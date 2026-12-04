@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightUrlAliasRepository.kt`.
+//! The URL alias registry (old rooted path to page) in the app database.
 
 use std::sync::Arc;
 
@@ -6,7 +6,7 @@ use plainbase_domain::repository::{StoreError, UrlAlias, UrlAliasRepository};
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use rusqlite::{Connection, Row, named_params};
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     execute, named_bytes, named_text, read_all, read_one, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter};
@@ -16,18 +16,18 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// Ids are 16-byte BLOBs at rest ([`PageIdColumnAdapter`]). Chain collapse is structural: the column holds a page id,
 /// never another alias's path, and [`register`](UrlAliasRepository::register)'s upsert keeps one row per
 /// (root, path), so a re-claimed old path simply re-points and every recorded old path resolves in one hop.
-pub struct SqlDelightUrlAliasRepository {
+pub struct SqliteUrlAliasRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightUrlAliasRepository {
+impl std::fmt::Debug for SqliteUrlAliasRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightUrlAliasRepository")
+        f.debug_struct("SqliteUrlAliasRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightUrlAliasRepository {
+impl SqliteUrlAliasRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -37,7 +37,7 @@ impl SqlDelightUrlAliasRepository {
 // startup. Failures from `register` and `dropShadowed` leave the index builder's alias pass as a scheduler-logged error,
 // `WrittenButUnindexed` from the write pipeline or reindex exit status 1. `find` has no production caller: the registry
 // is the repository's only consumer and answers from its in-memory view. Keep the capability error for those callers.
-impl UrlAliasRepository for SqlDelightUrlAliasRepository {
+impl UrlAliasRepository for SqliteUrlAliasRepository {
     fn register(&self, path: &RootedPath, target: &RootedPageId) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
             execute(
@@ -67,7 +67,7 @@ impl UrlAliasRepository for SqlDelightUrlAliasRepository {
                 // The alias path decodes through TreePath's NFC normalization.
                 let path = TreePathColumnAdapter::decode(&named_text(c, r, "path")?)
                     .map_err(store_error)?;
-                // Kotlin's generated mapper decodes `id` before `target_root` for this query.
+                // Decode `id` before `target_root`, so a row bad in both reports the id error.
                 let id =
                     PageIdColumnAdapter::decode(&named_bytes(c, r, "id")?).map_err(store_error)?;
                 let target_root = read_root(c, r, "target_root")?;
@@ -119,11 +119,11 @@ fn find_target(c: &Connection, path: &RootedPath) -> Result<Option<RootedPageId>
 }
 
 // The target carries its OWN root, which may differ from the alias path's root.
-// xerial's getBytes and getString coerce a wrong storage class (a 16-byte TEXT id is a valid id, a BLOB root is its
-// text); the shared readers reproduce that before each column adapter runs.
+// The shared readers coerce a wrong storage class before each column adapter runs: a 16-byte TEXT id is a valid id,
+// and a BLOB root is its text.
 fn read_target(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
     let root = read_root(c, row, "target_root")?;
-    // The adapter preserves the JVM server's exact 16-byte id acceptance.
+    // The adapter accepts exactly a 16-byte id.
     let id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     Ok(RootedPageId { root, id })
 }
@@ -143,9 +143,9 @@ mod tests {
     use plainbase_domain::page::PageId;
     use plainbase_domain::repository::IdMapRepository;
 
-    use super::super::SqlDelightIdMapRepository;
+    use super::super::SqliteIdMapRepository;
     use super::super::begin_immediate_sqlite_driver::tests::DatabaseFile;
-    use super::super::sql_delight_transaction_runner::store_error;
+    use super::super::sqlite_transaction_runner::store_error;
     use super::*;
 
     const WRONG_STORAGE: &str = include_str!(concat!(
@@ -153,7 +153,7 @@ mod tests {
         "/tests/fixtures/pages/url-alias-wrong-storage.sql"
     ));
 
-    fn with_repos(block: impl FnOnce(&SqlDelightUrlAliasRepository, &SqlDelightIdMapRepository)) {
+    fn with_repos(block: impl FnOnce(&SqliteUrlAliasRepository, &SqliteIdMapRepository)) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         // Declared after `file`, so the pool drops before the database file is removed.
@@ -162,12 +162,12 @@ mod tests {
             Duration::from_millis(3000),
         ));
         block(
-            &SqlDelightUrlAliasRepository::new(Arc::clone(&db)),
-            &SqlDelightIdMapRepository::new(db),
+            &SqliteUrlAliasRepository::new(Arc::clone(&db)),
+            &SqliteIdMapRepository::new(db),
         );
     }
 
-    fn query_long(aliases: &SqlDelightUrlAliasRepository, sql: &str) -> i64 {
+    fn query_long(aliases: &SqliteUrlAliasRepository, sql: &str) -> i64 {
         aliases
             .db
             .autocommit::<_, StoreError>(|c| {
@@ -225,7 +225,7 @@ mod tests {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = Arc::new(AppDb::new(move || Connection::open(&path), Duration::ZERO));
-        let aliases = SqlDelightUrlAliasRepository::new(db);
+        let aliases = SqliteUrlAliasRepository::new(db);
         let holder = Connection::open(&file.path).unwrap();
         holder.execute_batch("BEGIN IMMEDIATE").unwrap();
         let failure = aliases.drop_shadowed(&old_path()).unwrap_err();
@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter() {
+    fn wrong_storage_classes_are_coerced_before_every_column_adapter() {
         with_repos(|aliases, _| {
             aliases
                 .db

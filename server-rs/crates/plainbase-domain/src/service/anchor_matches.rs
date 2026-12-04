@@ -1,16 +1,16 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AnchorMatches.kt`.
+//! A page's discussion anchor matches, from the match cache or re-anchored against the page bytes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 use indexmap::IndexSet;
 
+use crate::compat::error_chain;
 use crate::discussion::{
     AnchorMatch, DiscussionAssembly, DiscussionId, DiscussionRead, DiscussionRecord, DiscussionRow,
     DiscussionRows, DiscussionStore, EntryName, PageBytes, Reanchor, Stored, UnreadableReason,
     effective_anchor,
 };
-use crate::kt::error_chain;
 use crate::page::PageId;
 use crate::root::RootName;
 use crate::service::{
@@ -18,7 +18,7 @@ use crate::service::{
     RootStoreError, ServiceError,
 };
 
-/// Kotlin defaults `page_hash` to null; every construction here writes it.
+/// One discussion's anchor match on a page. Every construction here writes `page_hash`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionAnchorMatch {
     pub page_id: PageId,
@@ -34,7 +34,7 @@ pub struct AnchorMatches {
     discussions: Arc<dyn DiscussionStore>,
     full_reads: Arc<DiscussionFullReads>,
     sync: Arc<DiscussionSyncState>,
-    // Counters are sequentially consistent and wrap on overflow, as in the JVM server.
+    // Counters are sequentially consistent and wrap on overflow.
     hit_count: AtomicI32,
     computation_count: AtomicI32,
     page_read_count: AtomicI32,
@@ -116,8 +116,6 @@ impl AnchorMatches {
                         match self.rows.cached(root, &row.id) {
                             Ok(cached) => cached,
                             // A cache query failure marks the root unsynced and falls back to a cache miss.
-                            // Persistence errors always have a message, so the JVM fallback
-                            // "discussion anchor cache query failed" is unreachable here.
                             Err(failure) => {
                                 self.sync
                                     .enter(root, &failure.to_string())
@@ -162,15 +160,12 @@ impl AnchorMatches {
             )
             .map_err(|failure| ServiceError::Internal(Box::new(failure)))?;
             self.computation_count.fetch_add(1, Ordering::SeqCst);
-            // `Ok(None)` is a busy write lock: the cache write is skipped, as Kotlin's `tryWriting` returns null.
-            // The JVM write lock is reentrant, while this lock reports busy if already held. The only caller
-            // is a request-path discussion read and holds no rows write lock here.
+            // `Ok(None)` is a busy write lock: the cache write is skipped. The lock is not reentrant, so it reports
+            // busy if already held; the only caller, a request-path discussion read, holds no rows write lock here.
             let stored = self.rows.try_writing(|writer| {
                 writer.store_match(root, &row.id, &marker.version.token, page.hash(), &matched)
             });
             // Log a cache write failure and mark the root unsynced, but still serve the computed match.
-            // Persistence errors always have a message, so the JVM fallback
-            // "discussion match cache write failed" is unreachable here.
             if let Err(failure) = stored {
                 tracing::warn!(
                     error = %error_chain(&failure),
@@ -204,7 +199,6 @@ impl AnchorMatches {
                 // Keep unavailable roots distinct for the request edge to map.
                 Err(RootStoreError::Unavailable(unavailable)) => return Err(unavailable.into()),
                 // Other store failures become `DiscussionReadFailed` with their message and no source chain.
-                // Errors always have a message, so the JVM fallback "anchor marker read failed" is unreachable here.
                 Err(failure) => {
                     return Err(DiscussionReadFailed::new(root.clone(), failure.to_string()).into());
                 }
@@ -242,9 +236,7 @@ fn scope_refusal(refusal: DiscussionSyncStateError) -> ServiceError {
     ServiceError::Internal(Box::new(refusal))
 }
 
-// DiscussionAnchorMatchesTest builds its world over the real adapters `DiscussionDb`, `JdbcDiscussionRows` and
-// `LocalDiscussionStore`. Three of its tests read nothing from those adapters that the fakes below cannot give exactly, and are ported by name.
-// The others are Rust-only tests over the fakes, each naming the Kotlin test whose flow it follows.
+// The tests run over fakes of the discussion rows (`SqliteDiscussionRows`) and the discussion store.
 #[cfg(test)]
 pub(super) mod tests {
     use std::sync::Mutex;
@@ -278,7 +270,7 @@ pub(super) mod tests {
         PageId::require("01900000-0000-4000-8000-000000000001").unwrap()
     }
 
-    /// Kotlin's `discussionId(value)` in DiscussionAnchorMatchesTest.
+    /// A v7 discussion id whose last group is `value` in hex.
     fn discussion_id(value: u32) -> DiscussionId {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
@@ -300,7 +292,7 @@ pub(super) mod tests {
         }
     }
 
-    /// Kotlin's `quoteMarker(id, hash, raw, text)`: a narrowed quote of `text` in `raw`, anchored to `hash`.
+    /// A narrowed quote of `text` in `raw`, anchored to `hash`.
     fn quote_marker(id: &DiscussionId, hash: &str, raw: &[u8], text: &str) -> Vec<u8> {
         let start = raw
             .windows(text.len())
@@ -412,7 +404,7 @@ pub(super) mod tests {
         matched: AnchorMatch,
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `cached` reads back the latest `store_match`. `cached_fault` and
+    /// Stands in for `SqliteDiscussionRows`: `cached` reads back the latest `store_match`. `cached_fault` and
     /// `try_write_fault` fail those calls as a SQL failure would; `busy` makes `try_write` find the lock taken.
     #[derive(Default)]
     pub(crate) struct FakeRows {
@@ -600,7 +592,7 @@ pub(super) mod tests {
         }
     }
 
-    // ---- ported by name ----
+    // ---- scope refusals and marker reads ----
 
     // Compare the complete refusal message.
     #[test]
@@ -708,9 +700,9 @@ pub(super) mod tests {
         }
     }
 
-    // ---- Rust-only: DiscussionAnchorMatchesTest flows over the fakes ----
+    // ---- cache hits, misses and failures ----
 
-    // DiscussionAnchorMatchesTest: a computed match carries actual bytes hash rather than the stale index hash.
+    // A computed match carries actual bytes hash rather than the stale index hash.
     #[test]
     fn a_miss_carries_the_hash_of_the_bytes_it_read_and_the_next_call_hits_the_cache() {
         let id = discussion_id(1);
@@ -744,7 +736,7 @@ pub(super) mod tests {
         );
     }
 
-    // DiscussionAnchorMatchesTest: a cache hit reuses its match without reading page bytes.
+    // A cache hit reuses its match without reading page bytes.
     #[test]
     fn a_cache_hit_answers_the_stored_match_without_the_page_or_the_marker() {
         let id = discussion_id(1);
@@ -777,7 +769,7 @@ pub(super) mod tests {
         );
     }
 
-    // DiscussionAnchorMatchesTest: a cache read failure enters unsynced and still serves the file backed match.
+    // A cache read failure enters unsynced and still serves the file backed match.
     #[test]
     fn a_cache_read_failure_unsyncs_the_root_with_its_text_and_still_serves_the_file_match() {
         let id = discussion_id(12);
@@ -799,11 +791,11 @@ pub(super) mod tests {
 
         assert_eq!(result.len(), 1);
         assert_eq!(result[0].r#match, exact(2, 7));
-        // The stored cause is the failure's `to_string()`, as Kotlin stores `failure.message`.
+        // The stored cause is the failure's `to_string()`.
         assert_eq!(world.sync.current(&root()), Ok(unsynced(PERSISTENCE_TEXT)));
     }
 
-    // DiscussionAnchorMatchesTest: an already unsynced root skips anchor cache reads.
+    // An already unsynced root skips anchor cache reads.
     #[test]
     fn an_unsynced_root_skips_the_cache_and_serves_the_file_match() {
         let id = discussion_id(13);
@@ -851,7 +843,7 @@ pub(super) mod tests {
         assert_eq!(world.sync.current(&root()), Ok(unsynced(PERSISTENCE_TEXT)));
     }
 
-    // DiscussionAnchorMatchesTest: a page edit invalidates.
+    // A page edit invalidates.
     #[test]
     fn a_new_page_hash_misses_the_cache_and_stores_the_new_match() {
         let id = discussion_id(12);
@@ -889,7 +881,7 @@ pub(super) mod tests {
         );
     }
 
-    // DiscussionAnchorMatchesTest: a cache miss matches once and stores the marker hash.
+    // A cache miss matches once and stores the marker hash.
     #[test]
     fn a_changed_marker_misses_and_stores_the_version_it_matched() {
         let id = discussion_id(2);
@@ -924,7 +916,7 @@ pub(super) mod tests {
         assert_eq!(world.store.full_reads.load(Ordering::SeqCst), 0);
     }
 
-    // DiscussionAnchorMatchesTest: a cache store failure still serves the computed match. Its WARN log line is not
+    // A cache store failure still serves the computed match. Its WARN log line is not
     // asserted: the crate has no log capture.
     #[test]
     fn a_cache_write_failure_unsyncs_the_root_with_its_text_and_still_serves_the_match() {
@@ -1154,9 +1146,9 @@ pub(super) mod tests {
         assert_eq!(matches.page_reads(), 0);
     }
 
-    // Kotlin's `incrementAndGet` wraps at `Int.MAX_VALUE`.
+    // A counter wraps from `i32::MAX` to `i32::MIN`.
     #[test]
-    fn a_counter_wraps_like_a_kotlin_int() {
+    fn a_counter_wraps_at_i32_max() {
         let world = World::new(FakeRows::default(), Arc::new(FakeStore::unused()));
         let matches = world.matches();
         matches.page_read_count.store(i32::MAX, Ordering::SeqCst);

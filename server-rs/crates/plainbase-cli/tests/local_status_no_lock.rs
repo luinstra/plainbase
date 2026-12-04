@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/LocalStatusNoLockTest.kt`.
+//! Serve refuses while another process holds the DATA_DIR lock, and starts once it is released.
 
 use std::fs;
 use std::io;

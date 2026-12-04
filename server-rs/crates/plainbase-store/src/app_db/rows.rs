@@ -1,4 +1,4 @@
-use plainbase_domain::{kt, repository::StoreError};
+use plainbase_domain::{compat, repository::StoreError};
 use rusqlite::{
     Connection, Row,
     types::{ToSqlOutput, Type, ValueRef},
@@ -70,11 +70,11 @@ pub(crate) fn optional_text(
     row: &Row<'_>,
     name: &str,
 ) -> rusqlite::Result<Option<String>> {
-    Ok(optional_bytes(c, row, name)?.map(|bytes| kt::decode_to_string(&bytes)))
+    Ok(optional_bytes(c, row, name)?.map(|bytes| compat::decode_to_string(&bytes)))
 }
 
 pub(crate) fn column_text(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<String> {
-    Ok(kt::decode_to_string(&column_bytes(c, row, name)?))
+    Ok(compat::decode_to_string(&column_bytes(c, row, name)?))
 }
 
 pub(crate) fn column_long(c: &Connection, row: &Row<'_>, name: &str) -> rusqlite::Result<i64> {
@@ -92,7 +92,11 @@ pub(crate) fn bytes(
         .ok_or_else(|| null.error(row, name))
 }
 
-pub fn xerial_text(
+/// A column read as text whatever its storage class, so rows already in a database decode as they always have.
+///
+/// NULL is `None`. TEXT and BLOB keep their stored bytes; INTEGER and REAL become SQLite's own text for the
+/// number (`CAST(? AS BLOB)`). The bytes then decode with [`compat::decode_to_string`], replacing malformed UTF-8.
+pub fn coerced_text(
     c: &Connection,
     row: &Row<'_>,
     name: &str,
@@ -106,10 +110,11 @@ pub(crate) fn required_text(
     name: &str,
     null: Null,
 ) -> Result<String, StoreError> {
-    xerial_text(c, row, name)?.ok_or_else(|| null.error(row, name))
+    coerced_text(c, row, name)?.ok_or_else(|| null.error(row, name))
 }
 
-pub fn xerial_required_text(
+/// [`coerced_text`], refusing NULL with `Required value was null.`.
+pub fn required_coerced_text(
     c: &Connection,
     row: &Row<'_>,
     name: &str,
@@ -117,7 +122,9 @@ pub fn xerial_required_text(
     required_text(c, row, name, Null::Required)
 }
 
-pub fn xerial_required_bytes(
+/// The column's bytes under [`coerced_text`]'s storage-class rules, undecoded, refusing NULL as
+/// [`required_coerced_text`] does.
+pub fn required_coerced_bytes(
     c: &Connection,
     row: &Row<'_>,
     name: &str,

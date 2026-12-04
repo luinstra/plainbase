@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/ReindexCommand.kt`.
+//! The offline `reindex` command: rebuilds search with an atomic generation swap.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -12,8 +12,8 @@ use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{
     ConfigBootInspector, ConfigLoader, InvocationInputs, PlainbaseConfig, StorageBackend,
 };
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{ContentPathPolicy, ContentStore};
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::page::PageIndex;
 use plainbase_domain::root::{
     BindingEpoch, Root, RootName, RootRegistry, RootStores, RootedPath, RowsAtStart,
@@ -432,7 +432,7 @@ impl fmt::Display for Refusal {
                 "DATA_DIR {} is locked by a running server",
                 dir.display()
             ),
-            Self::MissingPolicy(root) => write!(f, "Key {root} is missing in the map."),
+            Self::MissingPolicy(root) => write!(f, "no content path policy for root '{root}'"),
             Self::ExtraMustBeLocal(root) => write!(f, "extra root '{root}' must be local-backed"),
             Self::Unavailable(roots) => write!(f, "configured root(s) not available: {roots}"),
             Self::Incomplete(roots) => write!(f, "root(s) missing from the rebuilt index: {roots}"),

@@ -19,9 +19,9 @@ use plainbase_cli::{
     serving_absence,
 };
 use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::{ContentPathPolicy, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError, HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{CredentialError, PasswordHasher, Principal};
 use plainbase_domain::repository::{
@@ -57,8 +57,8 @@ use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, ProxyCsrf, SessionTokenMinter, SetupTokenMinter,
     TokenHasher, dummy_password_hash,
 };
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::Fts5SearchProvider;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, allow_all_policies, local_root};
 
 pub type BoxError = Box<dyn Error + Send + Sync>;

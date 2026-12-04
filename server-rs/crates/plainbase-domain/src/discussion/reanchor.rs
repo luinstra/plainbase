@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/Reanchor.kt`.
+//! Re-anchoring: matches a stored anchor against the current page bytes.
 
 use super::{
     Anchor, AnchorLimits, Entry, EntryError, HeadingPath, KmpMatcher, Occurrences, Placement,
@@ -23,7 +23,7 @@ pub enum AnchorMatch {
     Changed { placement: Placement },
 }
 
-/// Kotlin `AnchorMatch.Ambiguous`.
+/// The quote occurs more than once: the match count and the first candidates, `truncated` when more were found.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Ambiguous {
     pub count: usize,
@@ -42,7 +42,7 @@ pub struct ReanchorPage {
 }
 
 impl ReanchorPage {
-    /// Takes ownership of `raw` and `headings`, which the Kotlin page view holds by reference.
+    /// Takes ownership of `raw` and `headings`.
     pub fn of(raw: Vec<u8>, headings: Vec<Heading>) -> ReanchorPage {
         let body_start = FrontmatterBlock::detect(&raw).body_start();
         let line_count = SourceLines::line_count(&raw);
@@ -93,7 +93,7 @@ impl ReanchorPage {
 pub struct Reanchor;
 
 impl Reanchor {
-    /// Kotlin `Reanchor.match`; `match` is a Rust keyword, so the name is a raw identifier.
+    /// Matches `anchor` against `page`. `match` is a Rust keyword, so the name is a raw identifier.
     pub fn r#match(anchor: &Anchor, page: &ReanchorPage) -> Result<AnchorMatch, EntryError> {
         match anchor {
             Anchor::Page { .. } => Ok(AnchorMatch::PageLevel),
@@ -108,7 +108,7 @@ impl Reanchor {
         let suffix = strict_utf8(&fields.suffix);
         // `QuoteCapture` guarantees `0 <= body_start <= byte_start`, so this cannot overflow.
         let relative_offset = fields.byte_start - fields.body_start;
-        // Both offsets are nonnegative; saturating_add matches the JVM server's clamp at i64::MAX.
+        // Both offsets are nonnegative; saturating_add clamps the sum at i64::MAX.
         // Slice indices are at most isize::MAX, so widening here and in the start comparisons is exact.
         let expected = (page.body_start as i64).saturating_add(relative_offset);
         let pattern = [prefix, quote, suffix].concat();
@@ -445,7 +445,6 @@ mod tests {
         let before = "---\ntitle: A\n---\nIntro.\n\nKeep this sentence.\n";
         let anchor = quote_anchor_first(before, "Keep this sentence.");
         let after = before.replace("title: A", "title: A longer title");
-        // Kotlin subtracts UTF-16 lengths; these strings are ASCII, so they equal byte lengths.
         let delta = "title: A longer title".len() - "title: A".len();
         exact_at(
             match_quote(&anchor, &page(after)),
@@ -824,7 +823,7 @@ mod tests {
     /// moving per-Discussion work into `ReanchorPage`, or shrinking the workload.
     #[test]
     fn reanchor_probe_200_discussions_on_8_mib() {
-        // Kotlin enables this test only when PLAINBASE_REANCHOR_PROBE is "1"; otherwise it does not run.
+        // Runs only when PLAINBASE_REANCHOR_PROBE is "1"; otherwise it returns at once.
         if std::env::var("PLAINBASE_REANCHOR_PROBE").as_deref() != Ok("1") {
             return;
         }

@@ -1,7 +1,7 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IndexBuilder.kt`.
+//! Builds and publishes the page index across the registered roots.
 //!
-//! The absence pass (Kotlin's nested `AbsencePass`) lives in the child module `absence_pass`, so its capability type
-//! can keep a constructor no other module reaches.
+//! The absence pass lives in the child module `absence_pass`, so its capability type can keep a constructor no other
+//! module reaches.
 
 use std::collections::HashSet;
 use std::error::Error;
@@ -12,9 +12,9 @@ use arc_swap::ArcSwap;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
+use crate::compat::error_chain;
 use crate::content::{ContentPathPolicy, ContentRead, ContentStore, TreePath, allows_rooted_file};
 use crate::history::{HistoryError, HistoryProvider};
-use crate::kt::error_chain;
 use crate::model::{IdentityIssue, RedirectConflict};
 use crate::page::{FrontmatterParser, IndexedPage, IndexedRender, PageIndex, RootSection};
 use crate::principal::ManageGrant;
@@ -40,8 +40,9 @@ use absence_pass::{Captured, ForBinding};
 const MAX_LOGGED_ISSUES: usize = 5;
 
 /// One root's topology entry, content store, history, and optional object manifest source.
-// Kotlin's nested `IndexBuilder.Source`, renamed: `service::Source` is already the identity assignment's source.
-// Kotlin's data class compares and prints its fields; trait objects allow neither, so only `Clone` is derived.
+// Not named `Source`: `service::Source` is already the identity assignment's source.
+// The store and history are trait objects, which allow neither comparison nor a derived `Debug`, so only `Clone` is
+// derived.
 #[derive(Clone)]
 pub struct IndexBuilderSource {
     pub root: Root,
@@ -60,7 +61,7 @@ impl std::fmt::Debug for IndexBuilderSource {
 }
 
 impl IndexBuilderSource {
-    /// Kotlin's constructor with its default argument: no manifest source.
+    /// A source with no object manifest source.
     pub fn new(
         root: Root,
         store: Arc<dyn ContentStore>,
@@ -79,7 +80,7 @@ impl IndexBuilderSource {
 ///
 /// A listener runs inside the serialized rebuild with the builder's monitor held, so it must not call back into
 /// [`IndexBuilder::rebuild`], [`IndexBuilder::rebuild_after_create`], [`IndexBuilder::rebuild_search_index`] or
-/// [`IndexBuilder::reindex`]: Kotlin's monitor is reentrant and this one is not. Reading [`IndexBuilder::current`] is
+/// [`IndexBuilder::reindex`]: the monitor is not reentrant. Reading [`IndexBuilder::current`] is
 /// fine, and sees the snapshot it was handed.
 pub trait PublicationListener: Send + Sync {
     // The listener returns its failure so the builder can log the source chain.
@@ -90,7 +91,7 @@ pub trait PublicationListener: Send + Sync {
     ) -> Result<(), Box<dyn Error + Send + Sync>>;
 }
 
-/// Why [`IndexBuilder::new`] refused its sources. The messages are the Kotlin `require` messages.
+/// Why [`IndexBuilder::new`] refused its sources.
 // Invalid sources fail during server construction and prevent startup.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IndexBuilderError {
@@ -101,10 +102,9 @@ pub enum IndexBuilderError {
     UnknownRoot(RootName),
 }
 
-/// What [`IndexBuilder::new`] wires together besides its sources and rank. Kotlin's constructor parameters become
-/// fields, because that many positional parameters fail the `too_many_arguments` lint. Kotlin's defaults, for the
-/// fields that have one: no listeners, no page listeners, no search indexer, a `RootAvailability` on the system clock,
-/// `NoRetirements`, an empty `RootLimbo`, an `ObservationEpoch` over `NoRetirements` (which cannot mint an honored
+/// What [`IndexBuilder::new`] wires together besides its sources and rank: a struct, because that many positional
+/// parameters fail the `too_many_arguments` lint. The neutral values, for the fields that have one: no listeners, no
+/// page listeners, no search indexer, a `RootAvailability` on the system clock, `NoRetirements`, an empty `RootLimbo`, an `ObservationEpoch` over `NoRetirements` (which cannot mint an honored
 /// token), and a `BindingLatch` over `NoTopology`.
 pub struct IndexBuilderPorts {
     pub frontmatter_parser: Arc<dyn FrontmatterParser>,
@@ -160,8 +160,8 @@ impl std::fmt::Debug for IndexBuilderPorts {
 /// checkpoint seeds the first rebuild for aliases after downtime. Listeners run after publication: a failure or a panic
 /// is contained and logged, and no rollback is promised for earlier durable effects.
 ///
-/// The monitor serializes the full pass, the search generation swap and the targeted reindex, as Kotlin's
-/// `@Synchronized` does, and guards the pass's own mutable sets. The `ArcSwap` holder lets a listener or any other
+/// The monitor serializes the full pass, the search generation swap and the targeted reindex, and guards the pass's
+/// own mutable sets. The `ArcSwap` holder lets a listener or any other
 /// reader read [`current`](Self::current) without the monitor while a pass holds it. Nothing that runs under the
 /// monitor takes it again.
 pub struct IndexBuilder {
@@ -197,8 +197,7 @@ pub struct IndexBuilder {
     // This mutex is not reentrant. It serializes the full pass (including listeners), the search generation swap,
     // and targeted reindexing. None calls another while holding it. Production discussion listeners only schedule
     // work; search sync and checkpoint replacement write their own stores, so no listener takes the lock twice.
-    // After a panic, `into_inner` recovers the poisoned lock; the guarded sets retain the state the pass left,
-    // as they do after an exception in the JVM server.
+    // After a panic, `into_inner` recovers the poisoned lock; the guarded sets retain the state the pass left.
     monitor: Mutex<PassState>,
     /// The atomically published snapshot; authority evidence remains pass-local.
     // `ArcSwap` keeps reads independent of the pass monitor; publication completes before listeners run.
@@ -211,7 +210,7 @@ impl std::fmt::Debug for IndexBuilder {
     }
 }
 
-/// The mutable sets Kotlin keeps as fields and touches only inside its `@Synchronized` methods.
+/// The pass's mutable sets, touched only under the monitor.
 struct PassState {
     /// Serving-only hint: a previously seen corpus may treat an empty scan as 404, never as delete authority.
     corpus_seen: HashSet<RootName>,
@@ -240,7 +239,7 @@ impl IndexBuilder {
         root_rank: &dyn Fn(&RootName) -> i32,
         ports: IndexBuilderPorts,
     ) -> Result<IndexBuilder, IndexBuilderError> {
-        // Report duplicate names in first-occurrence order, matching the JVM server's construction error.
+        // Report duplicate names in first-occurrence order.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();
         for source in &sources {
             *counts.entry(&source.root.name).or_default() += 1;
@@ -261,7 +260,7 @@ impl IndexBuilder {
             return Err(IndexBuilderError::UnknownRoot(unknown.root.name.clone()));
         }
         let mut sources = sources;
-        // Keep equal-ranked sources in their original order, as the JVM server does.
+        // Keep equal-ranked sources in their original order.
         sources.sort_by_key(|source| root_rank(&source.root.name));
 
         let IndexBuilderPorts {
@@ -361,7 +360,6 @@ impl IndexBuilder {
     }
 
     /// Manage-gated rescan entry; internal callers use the no-arg [`rebuild`](Self::rebuild).
-    // Kotlin's `rebuild(grant)` overload, renamed: Rust has no overloading.
     pub fn rebuild_managed(&self, _grant: &ManageGrant) -> Result<Arc<PageIndex>, ServiceError> {
         self.rebuild()
     }
@@ -371,12 +369,12 @@ impl IndexBuilder {
     /// snapshot pages are filtered; missing authority is a read failure, not mass-deletion permission.
     // A missing indexer and an indexer failure both propagate after the facade releases its reindex flag.
     // The HTTP layer answers 500; the reindex command logs the failure and exits 1. A missing indexer returns
-    // an `Err` with the JVM server's message so both callers can handle it.
+    // an `Err` so both callers can handle it.
     pub fn rebuild_search_index(&self) -> Result<usize, ServiceError> {
         let _monitor = self.monitor();
         let Some(indexer) = &self.search_indexer else {
             return Err(ServiceError::Internal(
-                "rebuildSearchIndex() needs a SearchIndexer; none was wired into this IndexBuilder"
+                "a search index rebuild needs a search indexer, and none was wired into this index builder"
                     .into(),
             ));
         };
@@ -384,7 +382,6 @@ impl IndexBuilder {
     }
 
     /// Manage-gated entry for the search generation swap.
-    // Kotlin's `rebuildSearchIndex(grant)` overload, renamed.
     pub fn rebuild_search_index_managed(
         &self,
         _grant: &ManageGrant,
@@ -407,12 +404,11 @@ impl IndexBuilder {
         let _monitor = self.monitor();
         let previous = self.current();
         let Some(page) = previous.by_path().get(target) else {
-            // Keep the JVM server's RootedPath diagnostic format.
             return Err(ServiceError::Internal(
                 format!(
-                    "reindex(RootedPath(root={}, path={})): page not in the published snapshot \u{2014} a save-path \
-                     invariant violation",
-                    target.root, target.path
+                    "reindex of '{}' in root '{}': page not in the published snapshot - a save-path invariant \
+                     violation",
+                    target.path, target.root
                 )
                 .into(),
             ));
@@ -420,9 +416,9 @@ impl IndexBuilder {
         let Some(source) = self.source(&target.root) else {
             return Err(ServiceError::Internal(
                 format!(
-                    "reindex(RootedPath(root={}, path={})): no source for root '{}' - the snapshot outran this \
-                     builder's wiring",
-                    target.root, target.path, target.root
+                    "reindex of '{}' in root '{}': no source for root '{}' - the snapshot outran this builder's \
+                     wiring",
+                    target.path, target.root, target.root
                 )
                 .into(),
             ));
@@ -439,8 +435,8 @@ impl IndexBuilder {
             ContentRead::ConfirmedAbsent | ContentRead::AbsenceUnknown => {
                 return Err(ServiceError::Internal(
                     format!(
-                        "reindex(RootedPath(root={}, path={})): {} unreadable just after a CAS write",
-                        target.root, target.path, target.path
+                        "reindex of '{}' in root '{}': {} unreadable just after a CAS write",
+                        target.path, target.root, target.path
                     )
                     .into(),
                 ));
@@ -676,7 +672,7 @@ impl IndexBuilder {
         if source.root.name != target.root || !is_local(source) {
             return false;
         }
-        // Kotlin's `singleOrNull`: exactly one scan for the root, or none to judge.
+        // Exactly one scan for the root, or none to judge.
         let mut matching = scans.iter().filter(|scan| scan.root == target.root);
         let (Some(scan), None) = (matching.next(), matching.next()) else {
             return false;
@@ -797,7 +793,7 @@ impl IndexBuilder {
             }
             self.availability
                 .mark_unavailable(root, UnavailableCause::CorpusMissing);
-            // Kotlin prints the `java.nio.file.Path`; `display` gives the same text for a UTF-8 path.
+            // `display` prints a UTF-8 path verbatim.
             let place = self
                 .source(root)
                 .and_then(|source| source.root.local_path())
@@ -820,7 +816,7 @@ impl IndexBuilder {
         allows_rooted_file(&self.policies, path)
     }
 
-    /// Kotlin's `sourcesByRoot[root]`.
+    /// The source registered for `root`.
     fn source(&self, root: &RootName) -> Option<&IndexBuilderSource> {
         self.sources.iter().find(|source| source.root.name == *root)
     }
@@ -830,7 +826,7 @@ impl IndexBuilder {
         for listener in &self.listeners {
             // Contain returned failures and panics, logging returned failures with their source chains, so the
             // published snapshot stands and later listeners run. Out-of-memory and stack-overflow failures abort
-            // the process instead; the JVM server rethrows its corresponding fatal errors.
+            // the process instead.
             match panic::catch_unwind(AssertUnwindSafe(|| listener.published(snapshot, retired))) {
                 Ok(Ok(())) => {}
                 Ok(Err(failure)) => tracing::error!(
@@ -1004,7 +1000,7 @@ impl IndexBuilder {
         }
     }
 
-    /// Kotlin's `holder.store(snapshot)`: publication completes before the caller notifies a listener.
+    /// Stores `snapshot` as current: publication completes before the caller notifies a listener.
     fn publish(&self, snapshot: Arc<PageIndex>) {
         self.holder.store(snapshot);
     }
@@ -1014,7 +1010,7 @@ impl IndexBuilder {
     }
 }
 
-/// `root` marked gone mid-save: Kotlin's `RootUnavailable(root, UnavailableCause.VANISHED)`.
+/// `root` marked gone mid-save: `RootUnavailable` with `UnavailableCause::Vanished`.
 fn vanished(root: &RootName) -> ServiceError {
     ServiceError::RootUnavailable(RootUnavailable {
         root: root.clone(),
@@ -1040,7 +1036,7 @@ fn warn_hidden_git_stall(
     }
 }
 
-/// Kotlin `name.removeSuffix(".md")`.
+/// The file name without one trailing `.md`.
 fn stem(path: &TreePath) -> &str {
     let name = path.name();
     name.strip_suffix(".md").unwrap_or(name)
@@ -1087,9 +1083,7 @@ fn summary(issue: &IdentityIssue) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! The builder over in-crate fakes. Kotlin's builder tests run on IndexHarness or AbsenceWorld (the local content
-    //! store, Flexmark and the SQLDelight repositories), which wait for the testkit; these tests drive the same code
-    //! paths through fakes that record what the pass asked of them, in order.
+    //! The builder over in-crate fakes that record what the pass asked of them, in order.
 
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -1099,12 +1093,12 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::compat;
     use crate::content::{
         CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
     };
     use crate::history::{Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange};
-    use crate::kt;
     use crate::page::{Frontmatter, Heading, PageId, PageIndexView};
     use crate::principal::EditGrant;
     use crate::render::MarkdownRenderer;
@@ -1262,8 +1256,8 @@ mod tests {
         }
     }
 
-    /// A history port with a settable HEAD, a scripted range, and counted `last_commits` and `log` calls (Kotlin's
-    /// IndexBuilderHistoryBatchTest `CountingHistoryProvider`). It logs every HEAD read.
+    /// A history port with a settable HEAD, a scripted range, and counted `last_commits` and `log` calls. It logs
+    /// every HEAD read.
     struct FakeHistory {
         root: RootName,
         events: Events,
@@ -1695,8 +1689,8 @@ mod tests {
 
     impl MarkdownRenderer for PlainRenderer {
         fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
-            let text = kt::decode_to_string(source);
-            let headings = kt::lines(&text)
+            let text = compat::decode_to_string(source);
+            let headings = compat::lines(&text)
                 .filter_map(|line| line.strip_prefix("# "))
                 .map(|heading| Heading {
                     id: heading.to_owned(),
@@ -1733,7 +1727,7 @@ mod tests {
         }
     }
 
-    /// The builder's collaborators, shared across the builders a test makes, as Kotlin's harness worlds are.
+    /// The builder's collaborators, shared across the builders a test makes.
     struct World {
         events: Events,
         roots: Vec<RootName>,
@@ -1766,7 +1760,7 @@ mod tests {
                 }),
                 checkpoints: Arc::default(),
                 aliases: Arc::default(),
-                availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
                 limbo: Arc::default(),
                 epochs,
                 events,
@@ -1857,9 +1851,9 @@ mod tests {
             .unwrap_or_else(|| panic!("{event} never happened: {events:?}"))
     }
 
-    // ---- ported: the constructor's two checks (IndexBuilderMultiRootTest) ----
+    // ---- the constructor's two checks ----
 
-    // Kotlin builds the source over a LocalContentStore it never reads; the assertion is on the constructor alone.
+    // The assertion is on the constructor alone, so the source is a fake store it never reads.
     #[test]
     fn duplicate_source_roots_are_rejected_before_scan_order_can_choose_an_accidental_winner() {
         let world = World::new(&[docs(), extra()]);
@@ -2809,10 +2803,10 @@ mod tests {
         }
     }
 
-    // Return each refusal with the JVM server's message so the write pipeline can absorb it: a target
-    // outside the snapshot, a root with no source, an unavailable root, RootDown, or missing bytes.
+    // Return each refusal with its message so the write pipeline can absorb it: a target outside the snapshot, a
+    // root with no source, an unavailable root, RootDown, or missing bytes.
     #[test]
-    fn reindex_refuses_with_the_kotlin_messages() {
+    fn reindex_refuses_with_its_diagnostic_messages() {
         let world = World::new(&[docs(), extra()]);
         let builder = world.builder(vec![
             world.local(docs(), FakeContentStore::new().with("a.md", page(X))),
@@ -2820,8 +2814,8 @@ mod tests {
         builder.rebuild().unwrap();
         assert_eq!(
             internal_message(builder.reindex(&rooted(docs(), "gone.md"))),
-            "reindex(RootedPath(root=docs, path=gone.md)): page not in the published snapshot \u{2014} a save-path \
-             invariant violation"
+            "reindex of 'gone.md' in root 'docs': page not in the published snapshot - a save-path invariant \
+             violation"
         );
 
         world
@@ -2852,7 +2846,7 @@ mod tests {
         unread.publish(snapshot.clone());
         assert_eq!(
             internal_message(unread.reindex(&rooted(docs(), "a.md"))),
-            "reindex(RootedPath(root=docs, path=a.md)): a.md unreadable just after a CAS write"
+            "reindex of 'a.md' in root 'docs': a.md unreadable just after a CAS write"
         );
         let down = IndexBuilder::new(
             vec![vanished_world.local(
@@ -2877,12 +2871,12 @@ mod tests {
         unwired.publish(snapshot);
         assert_eq!(
             internal_message(unwired.reindex(&rooted(docs(), "a.md"))),
-            "reindex(RootedPath(root=docs, path=a.md)): no source for root 'docs' - the snapshot outran this \
-             builder's wiring"
+            "reindex of 'a.md' in root 'docs': no source for root 'docs' - the snapshot outran this builder's \
+             wiring"
         );
     }
 
-    // Without a search indexer, refuse the generation swap with the JVM server's message.
+    // Without a search indexer, refuse the generation swap with its message.
     #[test]
     fn a_search_rebuild_without_an_indexer_is_refused() {
         let world = World::new(&[docs()]);
@@ -2890,13 +2884,13 @@ mod tests {
         match builder.rebuild_search_index() {
             Err(ServiceError::Internal(cause)) => assert_eq!(
                 cause.to_string(),
-                "rebuildSearchIndex() needs a SearchIndexer; none was wired into this IndexBuilder"
+                "a search index rebuild needs a search indexer, and none was wired into this index builder"
             ),
             other => panic!("expected Internal, got {other:?}"),
         }
     }
 
-    // ---- history batching (IndexBuilderHistoryBatchTest's assertions, over fakes) ----
+    // ---- history batching, over fakes ----
 
     fn corpus(n: usize) -> FakeContentStore {
         (0..n).fold(FakeContentStore::new(), |store, i| {
@@ -2978,9 +2972,9 @@ mod tests {
         assert_eq!(world.id_map.confirmations.load(Ordering::SeqCst), 1);
     }
 
-    // Keep the JVM server's rebuild-warning summary text for each issue kind.
+    // Keep the rebuild-warning summary text for each issue kind.
     #[test]
-    fn issue_summaries_carry_the_kotlin_text() {
+    fn issue_summaries_carry_the_frozen_text() {
         use crate::model::{DuplicateId, PatchRefused, PathCollision, PathSlugCollision};
         let issues = [
             IdentityIssue::DuplicateId(DuplicateId {

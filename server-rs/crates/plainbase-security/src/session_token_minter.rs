@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/SessionTokenMinter.kt`.
+//! Mints session cookies and their independent CSRF tokens.
 
 use std::sync::Arc;
 

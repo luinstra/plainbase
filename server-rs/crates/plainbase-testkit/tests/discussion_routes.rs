@@ -21,13 +21,13 @@ use base64::{
 use http::{HeaderMap, Method, Request, StatusCode, header};
 use hyper::server::conn::http1;
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     BootTombstone, CollectionVisit, CommentId, DiscussionId, DiscussionIndex, DiscussionRows,
     DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion,
     IdentityDigest, PageRef, RowUpdate, Stamp, StoreWrite, Tombstone,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::IndexedPage;
 use plainbase_domain::principal::{Agent, Human, Principal, SubjectKey};
 use plainbase_domain::repository::{AgentMode, AuditRepository, Role, RoleRepository};
@@ -48,7 +48,7 @@ use plainbase_guard::{
 use plainbase_http::{
     CSRF_HEADER, LocalAuthority, PrincipalExtraction, Resolved, Source, serve_http1,
 };
-use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
+use plainbase_store::discussion::{DiscussionDb, SqliteDiscussionRows};
 use serde_json::Value;
 use tempfile::TempDir;
 use time::{Date, Month, OffsetDateTime};
@@ -94,7 +94,7 @@ impl<'a> DiscussionHttpFixture<'a> {
             .prefix("plainbase-c4-http")
             .tempdir()?;
         let db = Arc::new(DiscussionDb::new(&data_dir.path().join("discussions.db"))?);
-        let rows: Arc<dyn DiscussionRows> = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows: Arc<dyn DiscussionRows> = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let registry = harness.registry();
         let roots: IndexMap<_, _> = registry
             .roots()

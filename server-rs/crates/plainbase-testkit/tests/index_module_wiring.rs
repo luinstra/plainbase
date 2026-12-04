@@ -41,7 +41,7 @@ use plainbase_guard::ObservedIndexRuntime;
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{HttpAdmission, RouteState, Services};
 use plainbase_lifecycle::ServerResources;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_testkit::write_page;
 use time::OffsetDateTime;
 

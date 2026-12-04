@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightIdMapRepository.kt`.
+//! Identity bindings, tombstones and recorded identity issues in the app database.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use indexmap::IndexSet;
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, Kind, PatchRefused, PathCollision, PathSlugCollision,
     RedirectConflict,
@@ -19,26 +19,26 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Params, Row, named_params};
 
 use super::rows::{
-    epoch_milliseconds, required_long, store_error, xerial_required_bytes, xerial_required_text,
+    epoch_milliseconds, required_coerced_bytes, required_coerced_text, required_long, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
 
 /// App-DB identity bindings, tombstones and flattened issues. IDs are 16-byte BLOBs through the
 /// single PageId adapter. A UNIQUE natural key and upsert make issue recording idempotent while
 /// refreshing changed guidance, so repeated adoption neither grows the list nor serves stale text.
-pub struct SqlDelightIdMapRepository {
+pub struct SqliteIdMapRepository {
     db: Arc<AppDb>,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for SqlDelightIdMapRepository {
+impl std::fmt::Debug for SqliteIdMapRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightIdMapRepository")
+        f.debug_struct("SqliteIdMapRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightIdMapRepository {
+impl SqliteIdMapRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
     }
@@ -49,9 +49,9 @@ impl SqlDelightIdMapRepository {
 }
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
-// admin-command failure, as the JVM server does.
+// admin-command failure.
 // Keep capability errors here; AppDb rolls back both returned errors and unwinds before releasing its connection.
-impl IdMapRepository for SqlDelightIdMapRepository {
+impl IdMapRepository for SqliteIdMapRepository {
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError> {
         self.db.autocommit(|c| find_binding(c, path))
     }
@@ -229,7 +229,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
         let expected_by_path: HashMap<_, _> = expected.iter().map(|b| (&b.path.path, b)).collect();
         self.db.write(|c| {
             let epoch_row = one(select(c, "RootObservation", "selectConfirmationEpoch", named_params! {":root": root.value()}, |r| {
-                Ok((required_long(c, r, "binding_epoch")?, xerial_required_text(c, r, "binding_epoch_type")?))
+                Ok((required_long(c, r, "binding_epoch")?, required_coerced_text(c, r, "binding_epoch_type")?))
             })?)?;
             let Some((epoch, kind)) = epoch_row else { return Ok(false) };
             // Validate before reading/comparing the set: corruption must fail even if bindings mismatch.
@@ -271,7 +271,7 @@ impl IdMapRepository for SqlDelightIdMapRepository {
     }
 
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError> {
-        // Preserve distinct-root query order when collecting the set, as the JVM server does.
+        // Preserve distinct-root query order when collecting the set.
         self.db.autocommit(|c| {
             Ok(
                 select(c, "IdMap", "selectDistinctRoots", [], |r| read_root(c, r))?
@@ -326,7 +326,7 @@ fn check_confirmation_epoch(
         Some(format!("binding_epoch has SQLite type '{kind}'"))
     } else if epoch < 0 {
         Some(format!("binding_epoch {epoch} is negative"))
-    // Check i64::MAX - count before adding to avoid numeric overflow, as the JVM server does.
+    // Check i64::MAX - count before adding to avoid numeric overflow.
     } else if epoch > i64::MAX - count {
         Some(format!("binding_epoch {epoch} overflows by {count}"))
     } else {
@@ -418,22 +418,22 @@ fn execute(
 }
 
 fn read_root(c: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
-    RootNameColumnAdapter::decode(&xerial_required_text(c, row, "root")?).map_err(store_error)
+    RootNameColumnAdapter::decode(&required_coerced_text(c, row, "root")?).map_err(store_error)
 }
 
 fn read_bool(c: &Connection, row: &Row<'_>, name: &str) -> Result<bool, StoreError> {
-    // Match the JVM server's JDBC boolean coercion: test the low 32 bits for nonzero, not the full i64.
+    // A stored boolean tests the low 32 bits for nonzero, not the full i64, as Plainbase 0.7 read it.
     Ok(required_long(c, row, name)? as i32 != 0)
 }
 
 fn read_path(c: &Connection, row: &Row<'_>) -> Result<TreePath, StoreError> {
     // Canonical paths normalize through the adapter, never the raw collision filename.
-    TreePathColumnAdapter::decode(&xerial_required_text(c, row, "path")?).map_err(store_error)
+    TreePathColumnAdapter::decode(&required_coerced_text(c, row, "path")?).map_err(store_error)
 }
 
 fn read_id(c: &Connection, row: &Row<'_>, name: &str) -> Result<PageId, StoreError> {
-    // Decode accepts exactly the JVM server's 16-byte representation, including coerced TEXT.
-    PageIdColumnAdapter::decode(&xerial_required_bytes(c, row, name)?).map_err(store_error)
+    // Decode accepts exactly a 16-byte value, including coerced TEXT.
+    PageIdColumnAdapter::decode(&required_coerced_bytes(c, row, name)?).map_err(store_error)
 }
 
 fn read_rooted_id(c: &Connection, row: &Row<'_>) -> Result<RootedPageId, StoreError> {
@@ -523,14 +523,14 @@ impl<'a> IssueRow<'a> {
 }
 
 fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError> {
-    let kind = xerial_required_text(c, row, "kind")?;
+    let kind = required_coerced_text(c, row, "kind")?;
     let root = read_root(c, row)?;
     let path = read_path(c, row)?;
-    let _other_root = xerial_required_text(c, row, "other_root")?;
-    let other_path = xerial_required_text(c, row, "other_path")?;
+    let _other_root = required_coerced_text(c, row, "other_root")?;
+    let other_path = required_coerced_text(c, row, "other_path")?;
     let other_path = (!other_path.is_empty()).then_some(other_path);
-    // Decode even for kinds that do not use page_id: Kotlin eagerly validates every nonempty value.
-    let bytes = xerial_required_bytes(c, row, "page_id")?;
+    // Decode even for kinds that do not use page_id: every nonempty value is validated.
+    let bytes = required_coerced_bytes(c, row, "page_id")?;
     let page_id = if bytes.is_empty() {
         None
     } else {
@@ -538,10 +538,10 @@ fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError
     };
     let message = match row.get_ref("message").map_err(store_error)? {
         ValueRef::Null => None,
-        _ => Some(xerial_required_text(c, row, "message")?),
+        _ => Some(required_coerced_text(c, row, "message")?),
     };
     let required = || StoreError::new("Required value was null.");
-    // The Kind.valueOf refusal preserves the enum's qualified JVM class name verbatim;
+    // The refusal message keeps Plainbase 0.7's qualified enum name verbatim;
     // the match is strict, with no case folding or unknown-kind fallback.
     Ok(match kind.as_str() {
         "DUPLICATE_ID" => IdentityIssue::DuplicateId(DuplicateId {
@@ -627,7 +627,7 @@ mod tests {
     }
 
     struct Fixture {
-        repo: SqlDelightIdMapRepository,
+        repo: SqliteIdMapRepository,
         // Drop the pool before removing its database file.
         file: DatabaseFile,
     }
@@ -668,7 +668,7 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let file = DatabaseFile::copy_of_schema();
-            let repo = SqlDelightIdMapRepository::with_clock(open(&file), Arc::new(FixedClock));
+            let repo = SqliteIdMapRepository::with_clock(open(&file), Arc::new(FixedClock));
             Self { repo, file }
         }
 
@@ -805,7 +805,7 @@ mod tests {
             id,
         }
     }
-    fn bind(repo: &SqlDelightIdMapRepository, path: &RootedPath, id: PageId, materialized: bool) {
+    fn bind(repo: &SqliteIdMapRepository, path: &RootedPath, id: PageId, materialized: bool) {
         assert_eq!(
             repo.bind(path, id, materialized, &Supersession::none())
                 .unwrap(),
@@ -833,7 +833,7 @@ mod tests {
             Box::new(|_| true),
         )
     }
-    fn live_path(repo: &SqlDelightIdMapRepository, id: PageId) -> Option<RootedPath> {
+    fn live_path(repo: &SqliteIdMapRepository, id: PageId) -> Option<RootedPath> {
         // Same single-claimant test helper as MultiRootRestHarness.livePathOf.
         let roots = repo.roots_holding_id(id).unwrap();
         (roots.len() == 1)
@@ -1016,7 +1016,7 @@ mod tests {
                             named_params! {":root": "docs"},
                             |r| {
                                 Ok((
-                                    xerial_required_text(c, r, "binding_epoch_type")?,
+                                    required_coerced_text(c, r, "binding_epoch_type")?,
                                     required_long(c, r, "binding_epoch")?,
                                 ))
                             },
@@ -1126,7 +1126,7 @@ mod tests {
         );
         let Fixture { repo, file } = f;
         drop(repo);
-        let repo = SqlDelightIdMapRepository::new(open(&file));
+        let repo = SqliteIdMapRepository::new(open(&file));
         assert_eq!(repo.bindings().unwrap(), vec![binding(a(), x(), true)]);
         assert_eq!(
             repo.db
@@ -1518,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn xerial_coercions_match_the_frozen_jdbc_oracle() {
+    fn storage_class_coercions_match_the_frozen_oracle() {
         let f = Fixture::new();
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1537,19 +1537,19 @@ mod tests {
                     let mut rows = statement.query([]).map_err(store_error)?;
                     let row = rows.next().map_err(store_error)?.unwrap();
                     if fields[2] == "NULL" {
-                        assert!(xerial_required_bytes(c, row, "value").is_err());
-                        assert!(xerial_required_text(c, row, "value").is_err());
+                        assert!(required_coerced_bytes(c, row, "value").is_err());
+                        assert!(required_coerced_text(c, row, "value").is_err());
                         assert!(required_long(c, row, "value").is_err());
                         assert!(read_bool(c, row, "value").is_err());
                     } else {
                         assert_eq!(
-                            hex(&xerial_required_bytes(c, row, "value")?),
+                            hex(&required_coerced_bytes(c, row, "value")?),
                             fields[2],
                             "{} bytes",
                             fields[0]
                         );
                         assert_eq!(
-                            hex(xerial_required_text(c, row, "value")?.as_bytes()),
+                            hex(required_coerced_text(c, row, "value")?.as_bytes()),
                             fields[3],
                             "{} text",
                             fields[0]
@@ -1582,7 +1582,7 @@ mod tests {
     #[test]
     fn wrong_storage_classes_are_coerced_at_repository_read_sites() {
         let f = Fixture::new();
-        // A 16-byte TEXT id decodes in xerial; a typed rusqlite BLOB getter would reject it.
+        // A 16-byte TEXT id decodes as an id; a typed rusqlite BLOB getter would reject it.
         f.sql("INSERT INTO id_map VALUES (x'646f6373', 'coerced.md', 'abcdefghijklmnop', '2rest');
             INSERT INTO retired_binding VALUES ('abcdefghijklmnop', x'646f6373', x'6f6c642e6d64', '4294967296rest', '99rest');
             INSERT INTO identity_issue VALUES (x'50415443485f52454655534544', x'646f6373', x'636f65726365642e6d64', '', '', x'', 123);");
@@ -2035,7 +2035,7 @@ mod tests {
     #[test]
     fn claimant_state_reads_live_and_retired_in_one_statement_with_no_transaction_in_image() {
         let f = Fixture::new();
-        // Every connection the repository opens records each statement it starts, Kotlin's counting driver spy.
+        // Every connection the repository opens records each statement it starts.
         let statements = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let traced = Arc::clone(&statements);
         let path = f.file.path.clone();
@@ -2055,7 +2055,7 @@ mod tests {
             },
             Duration::from_millis(3000),
         ));
-        let repo = SqlDelightIdMapRepository::with_clock(db, Arc::new(FixedClock));
+        let repo = SqliteIdMapRepository::with_clock(db, Arc::new(FixedClock));
         let x = uuid("01010101-0101-0101-0101-010101010101");
         let y = uuid("02020202-0202-0202-0202-020202020202");
         let p = rooted_path(&RootName::PRIMARY, "a.md");
@@ -2071,8 +2071,8 @@ mod tests {
         // would queue every bare-id read behind any writer and spend the busy budget. Hold that lock from a
         // second AppDb on the same file: a bare read shares it, a transaction waits out the timeout and fails.
         // The statement count reds the other back-out: a read split into two auto-commit SELECTs.
-        // The JVM server confines a transaction's connection to its thread; the Rust same-thread
-        // guard is per AppDb instance, so this thread can hold one instance's write while the repository reads.
+        // The same-thread guard is per AppDb instance, so this thread can hold one instance's write while the
+        // repository reads.
         let holder = open(&f.file);
         statements.lock().unwrap().clear();
         let state = holder
@@ -2105,7 +2105,7 @@ mod tests {
         // Supersession::none() refuses every displacement, so a bind that succeeded through may_displace would make
         // this test prove the wrong thing.
         let none = Supersession::none();
-        let repo = Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.repo.db)));
+        let repo = Arc::new(SqliteIdMapRepository::new(Arc::clone(&f.repo.db)));
 
         // The duplicate exists and BOTH rows survive. Under UNIQUE(id) the second bind is unreachable: the global
         // incumbent check returns main's row and none() refuses it.
@@ -2333,7 +2333,7 @@ mod tests {
         };
         let id = "x'00000000000000000000000000000000'";
 
-        // SQLite query-plan wording varies by version, so assert only substrings, as the JVM server's tests do.
+        // SQLite query-plan wording varies by version, so assert only substrings.
         // Both retired_binding shapes use the named index we own, never a SCAN.
         for sql in [
             format!("SELECT root FROM retired_binding WHERE id = {id}"),

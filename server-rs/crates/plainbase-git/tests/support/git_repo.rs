@@ -1,5 +1,5 @@
-//! Port of the repository harness in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`, plus the
-//! executable-script installer, git stand-ins, raw-git reads and setup steps the provider tests share.
+//! The repository harness, plus the executable-script installer, git stand-ins, raw-git reads and setup steps the
+//! provider tests share.
 
 use std::ffi::OsString;
 use std::fs;
@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
+use plainbase_domain::compat::{self, Clock};
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt::{self, Clock};
 use plainbase_git::GitExecutor;
 use time::OffsetDateTime;
 
@@ -220,7 +220,7 @@ pub fn raw_git_with_home(root: &Path, home: Option<&Path>, args: &[&str]) -> Str
     assert!(
         output.status.success(),
         "git {args:?} failed: {}",
-        kt::decode_to_string(&output.stderr)
+        compat::decode_to_string(&output.stderr)
     );
     String::from_utf8(output.stdout).expect("git printed UTF-8")
 }

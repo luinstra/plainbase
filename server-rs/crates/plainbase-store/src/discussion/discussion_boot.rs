@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/DiscussionBoot.kt`.
+//! Boot-time restoration of committed discussion files before the discussion reparse.
 
 use std::fmt;
 use std::ops::ControlFlow;
@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
+use plainbase_domain::compat::{Clock, error_chain};
 use plainbase_domain::content::{TreePath, TreePathError};
 use plainbase_domain::discussion::{
     BootTombstone, COLLECTION_DIR, CollectionVisit, DiscussionId, DiscussionPersistenceFailure,
@@ -16,7 +17,6 @@ use plainbase_domain::history::{
     CommitIdentity, CommitOutcome, HistoryChange, HistoryError, HistoryProvider, HistoryProviders,
     MissingHistoryProvider,
 };
-use plainbase_domain::kt::{Clock, error_chain};
 use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};
 use plainbase_domain::service::{
     ContentWriteMonitor, DiscussionFullReads, DiscussionReparser, DiscussionSyncState,
@@ -386,7 +386,7 @@ fn discussion_directory(id: &DiscussionId) -> Result<TreePath, TreePathError> {
 }
 
 fn log_restoration(target: &TreePath, outcome: StoreWrite) {
-    // The JVM server writes store outcomes with their generated names and field text.
+    // Log store outcomes as `Name(field=value)`, the text Plainbase 0.7 logged.
     let detail = match outcome {
         StoreWrite::Written(_) => {
             tracing::info!("restored committed discussion entry {}", target.value());

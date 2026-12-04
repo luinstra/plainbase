@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightDirtyPageRepository.kt`.
+//! The write-ahead dirty-page journal in the app database.
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ use plainbase_domain::repository::{DirtyPage, DirtyPageRepository, Stage, StoreE
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
 use rusqlite::{Connection, Row, named_params};
 
-use super::sql_delight_transaction_runner::{
+use super::sqlite_transaction_runner::{
     execute, named_bytes, named_text, read_all, read_one, store_error,
 };
 use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAdapter, query};
@@ -19,18 +19,18 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// [`Stage`] is stored as its enum name in TEXT and mapped here with [`Stage::name`] and [`Stage::value_of`]: a
 /// one-site mapping, so no column adapter of its own. [`mark`](DirtyPageRepository::mark) is an INSERT OR REPLACE,
 /// so marking the same rooted page again simply re-points it.
-pub struct SqlDelightDirtyPageRepository {
+pub struct SqliteDirtyPageRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightDirtyPageRepository {
+impl std::fmt::Debug for SqliteDirtyPageRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightDirtyPageRepository")
+        f.debug_struct("SqliteDirtyPageRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightDirtyPageRepository {
+impl SqliteDirtyPageRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -40,8 +40,8 @@ impl SqlDelightDirtyPageRepository {
 // handling, so a failure aborts startup. The write path's `get` failures become REST internal_error or MCP internal.
 // The object-mode `dirtyPaths` closures over `all()` and their error handling are described on plainbase-domain's
 // `Stage::value_of`. Keep the capability error for those callers.
-// Each statement runs in autocommit, as the Kotlin queries outside `db.transaction` do.
-impl DirtyPageRepository for SqlDelightDirtyPageRepository {
+// Each statement runs in its own autocommit, outside any transaction.
+impl DirtyPageRepository for SqliteDirtyPageRepository {
     fn mark(
         &self,
         page_id: PageId,
@@ -68,7 +68,7 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
 
     fn all(&self) -> Result<Vec<DirtyPage>, StoreError> {
         // `selectAll` has no ORDER BY; rows keep SQLite's scan order, with no Rust sort.
-        // Kotlin's executeAsList decodes every row before any stage is parsed, so a later corrupt row wins.
+        // Every row decodes before any stage is parsed, so a later corrupt row wins.
         self.db.autocommit(|c| {
             read_all(c, "DirtyPage", "selectAll", [], |r| read_dirty_row(c, r))?
                 .into_iter()
@@ -126,8 +126,8 @@ impl DirtyPageRepository for SqlDelightDirtyPageRepository {
     }
 }
 
-// xerial's getBytes and getString coerce a wrong storage class (a 16-byte TEXT id is a valid id, a BLOB root or
-// stage is its text); the shared readers reproduce that before each column adapter runs.
+// The shared readers coerce a wrong storage class before each column adapter runs: a 16-byte TEXT id is a valid
+// id, and a BLOB root or stage is its text.
 fn read_dirty_page(c: &Connection, row: &Row<'_>) -> Result<DirtyPage, StoreError> {
     read_dirty_row(c, row)?.into_dirty_page()
 }
@@ -143,8 +143,8 @@ struct DirtyPageRow {
 
 impl DirtyPageRow {
     fn into_dirty_page(self) -> Result<DirtyPage, StoreError> {
-        // The `Stage.valueOf` refusal preserves the enum's canonical JVM class name verbatim; the match
-        // is exact, with no case folding.
+        // The refusal message keeps Plainbase 0.7's qualified enum name verbatim; the match is exact, with
+        // no case folding.
         let stage = Stage::value_of(&self.stage).ok_or_else(|| {
             StoreError::new(format!(
                 "No enum constant com.plainbase.domain.repository.Stage.{}",
@@ -164,7 +164,7 @@ impl DirtyPageRow {
 }
 
 fn read_dirty_row(c: &Connection, row: &Row<'_>) -> Result<DirtyPageRow, StoreError> {
-    // The adapters preserve the JVM server's exact 16-byte id, slug and path acceptance.
+    // The adapters accept exactly a 16-byte id, a valid slug and a valid path.
     // The path decodes through TreePath's NFC normalization.
     let page_id = PageIdColumnAdapter::decode(&named_bytes(c, row, "id")?).map_err(store_error)?;
     let root = RootNameColumnAdapter::decode(&named_text(c, row, "root")?).map_err(store_error)?;
@@ -190,18 +190,18 @@ mod tests {
         "/tests/fixtures/pages/dirty-page-wrong-storage.sql"
     ));
 
-    fn with_repo(block: impl FnOnce(&SqlDelightDirtyPageRepository)) {
+    fn with_repo(block: impl FnOnce(&SqliteDirtyPageRepository)) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         // Declared after `file`, so the pool drops before the database file is removed.
-        let repo = SqlDelightDirtyPageRepository::new(Arc::new(AppDb::new(
+        let repo = SqliteDirtyPageRepository::new(Arc::new(AppDb::new(
             move || Connection::open(&path),
             Duration::from_millis(3000),
         )));
         block(&repo);
     }
 
-    fn sql(repo: &SqlDelightDirtyPageRepository, sql: &str) {
+    fn sql(repo: &SqliteDirtyPageRepository, sql: &str) {
         repo.db
             .autocommit::<_, StoreError>(|c| c.execute_batch(sql).map_err(store_error))
             .unwrap();
@@ -301,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_stored_stage_is_a_store_error_with_kotlins_value_of_message() {
+    fn an_unknown_stored_stage_is_a_store_error_naming_the_qualified_enum() {
         with_repo(|repo| {
             repo.mark(page_id(), &path(), "sha256:abc", Stage::Writing)
                 .unwrap();
@@ -336,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_coerce_as_xerial_does_before_every_column_adapter() {
+    fn wrong_storage_classes_are_coerced_before_every_column_adapter() {
         with_repo(|repo| {
             sql(repo, WRONG_STORAGE);
             let docs = RootName::require("docs").unwrap();

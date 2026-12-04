@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/DeferredObjectHistory.kt`.
+//! Holds the object-mode history callbacks until the post-lock object graph arms them.
 
 use std::error::Error;
 use std::fmt;

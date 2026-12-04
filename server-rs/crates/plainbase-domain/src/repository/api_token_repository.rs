@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/ApiTokenRepository.kt`.
+//! The agent API token store port and its row types.
 
 use time::OffsetDateTime;
 
@@ -46,7 +46,7 @@ pub trait ApiTokenRepository: Send + Sync {
 }
 
 /// One `api_tokens` row INCLUDING the secret hash, returned only by [`ApiTokenRepository::find_by_id`], the
-/// authenticate lookup that needs it for the constant-time verify. No derives on purpose, like Kotlin's plain class:
+/// authenticate lookup that needs it for the constant-time verify. No derives on purpose:
 /// no value equality over the secret and no `Debug` that could print it. `secret_hash` is the raw 32-byte SHA-256 of
 /// the secret; the plaintext is never stored.
 pub struct ApiTokenRow {
@@ -89,11 +89,11 @@ pub enum AgentMode {
 }
 
 impl AgentMode {
-    /// Every mode in declaration order (Kotlin `entries`).
+    /// Every mode in declaration order.
     pub const ENTRIES: [AgentMode; 3] =
         [AgentMode::ReadOnly, AgentMode::Propose, AgentMode::Commit];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The mode's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             AgentMode::ReadOnly => "READ_ONLY",
@@ -102,10 +102,10 @@ impl AgentMode {
         }
     }
 
-    /// The mode whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
+    /// The mode whose name is exactly `name`, or `None` for any other text.
     // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
     // The HTTP layer answers with 500 `internal_error`, MCP with an `internal` tool error, and the admin CLI
-    // with `admin: unexpected failure`, matching the JVM server's handling of the adapter's decode exception.
+    // with `admin: unexpected failure`.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES.into_iter().find(|mode| mode.name() == name)
     }
@@ -118,7 +118,7 @@ mod tests {
     #[test]
     fn the_list_metadata_type_exposes_no_secret_hash_property_a_future_leak_the_return_type_forbids()
      {
-        // The derived Debug names every field, standing in for Kotlin's property reflection.
+        // The derived Debug names every field, so it lists the type's whole property set.
         let at = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
         let meta = ApiTokenMeta {
             id: "a".into(),

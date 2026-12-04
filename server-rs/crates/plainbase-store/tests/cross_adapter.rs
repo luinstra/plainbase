@@ -20,10 +20,10 @@ use plainbase_domain::root::{
     RootName, RootedPageId, RootedPath,
 };
 use plainbase_domain::service::PassStamps;
-use plainbase_store::sqldelight::{
-    AppDb, PageIdColumnAdapter, SQL_SOURCES, SqlDelightDirtyPageRepository,
-    SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightRootTopologyRepository, query,
+use plainbase_store::app_db::{
+    AppDb, PageIdColumnAdapter, SQL_SOURCES, SqliteDirtyPageRepository, SqliteIdMapRepository,
+    SqlitePageCheckpointRepository, SqliteRetirementRepository, SqliteRootTopologyRepository,
+    query,
 };
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use rusqlite::{Connection, ErrorCode, named_params};
@@ -98,7 +98,7 @@ impl Fixture {
             ] {
                 let source = SQL_SOURCES.iter().find(|(n, _)| *n == name).unwrap().1;
                 let ddl = source.split_once(&format!("\n{first_label}:")).unwrap().0;
-                // SQLDelight's import and column adapter annotations are not SQLite syntax.
+                // The `.sq` import lines and column type annotations are not SQLite syntax.
                 let ddl = ddl
                     .split_inclusive('\n')
                     .filter(|line| !line.starts_with("import "))
@@ -120,20 +120,20 @@ impl Fixture {
         }
     }
 
-    fn ids(&self) -> SqlDelightIdMapRepository {
-        SqlDelightIdMapRepository::new(Arc::clone(&self.db))
+    fn ids(&self) -> SqliteIdMapRepository {
+        SqliteIdMapRepository::new(Arc::clone(&self.db))
     }
-    fn retirements(&self) -> SqlDelightRetirementRepository {
-        SqlDelightRetirementRepository::new(Arc::clone(&self.db))
+    fn retirements(&self) -> SqliteRetirementRepository {
+        SqliteRetirementRepository::new(Arc::clone(&self.db))
     }
-    fn dirty(&self) -> SqlDelightDirtyPageRepository {
-        SqlDelightDirtyPageRepository::new(Arc::clone(&self.db))
+    fn dirty(&self) -> SqliteDirtyPageRepository {
+        SqliteDirtyPageRepository::new(Arc::clone(&self.db))
     }
-    fn checkpoints(&self) -> SqlDelightPageCheckpointRepository {
-        SqlDelightPageCheckpointRepository::new(Arc::clone(&self.db))
+    fn checkpoints(&self) -> SqlitePageCheckpointRepository {
+        SqlitePageCheckpointRepository::new(Arc::clone(&self.db))
     }
-    fn topologies(&self) -> SqlDelightRootTopologyRepository {
-        SqlDelightRootTopologyRepository::new(Arc::clone(&self.db))
+    fn topologies(&self) -> SqliteRootTopologyRepository {
+        SqliteRootTopologyRepository::new(Arc::clone(&self.db))
     }
     fn statements_on(&self, worker: ThreadId) -> Vec<String> {
         self.statements
@@ -959,7 +959,7 @@ fn deferred_read_to_write_promotion_reports_busy_without_waiting_for_the_holder(
     }).unwrap();
     let mut c = Connection::open(&f.path).unwrap();
     c.busy_timeout(Duration::from_secs(3)).unwrap();
-    // The JVM stock driver's DEFERRED transaction has no Rust adapter; pin SQLite's underlying promotion defect.
+    // AppDb never opens a DEFERRED transaction; pin the SQLite promotion defect that rules it out.
     let tx = c
         .transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)
         .unwrap();

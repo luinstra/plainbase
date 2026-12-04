@@ -116,7 +116,8 @@ impl DiscussionReadProjection {
             .map(|summary| {
                 projected.remove(&summary.id).ok_or_else(|| {
                     ServiceError::Internal(
-                        format!("Key {} is missing in the map.", summary.id.value()).into(),
+                        format!("no projected summary for discussion {}", summary.id.value())
+                            .into(),
                     )
                 })
             })
@@ -629,6 +630,7 @@ mod tests {
 
     use indexmap::{IndexMap, IndexSet};
     use plainbase_domain::{
+        compat::SystemClock,
         content::{
             CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult,
             ScanResult, StoreRead, WatchCallbacks, WatchHandle,
@@ -641,7 +643,6 @@ mod tests {
             Present, Quote, QuoteCapture, RawEntry, Reattachment, Retraction, RowUpdate, Stamp,
             StoreWrite, Tombstone, Upsert,
         },
-        kt::SystemClock,
         page::{Frontmatter, RootSection},
         principal::{EditGrant, SubjectKey},
         repository::{IdMapRepository, Supersession},
@@ -649,8 +650,8 @@ mod tests {
         service::{CitationFactory, DiscussionFullReads, DiscussionSyncState},
     };
     use plainbase_store::{
-        discussion::{DiscussionDb, JdbcDiscussionRows},
-        sqldelight::{DatabaseFactory, SqlDelightIdMapRepository},
+        app_db::{DatabaseFactory, SqliteIdMapRepository},
+        discussion::{DiscussionDb, SqliteDiscussionRows},
     };
 
     use super::*;
@@ -858,7 +859,7 @@ mod tests {
         fn new(response: fn() -> Result<StoreRead, RootStoreError>) -> Self {
             let dir = tempfile::tempdir().unwrap();
             let db = Arc::new(DiscussionDb::new(&dir.path().join("discussions.db")).unwrap());
-            let rows: Arc<dyn DiscussionRows> = Arc::new(JdbcDiscussionRows::new(db));
+            let rows: Arc<dyn DiscussionRows> = Arc::new(SqliteDiscussionRows::new(db));
             let files = Arc::new(Discussions::default());
             let store = Arc::new(PageStore {
                 reads: Mutex::default(),
@@ -874,9 +875,9 @@ mod tests {
             let sync = Arc::new(DiscussionSyncState::new([MAIN, other_root()]));
             let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
             let full = Arc::new(DiscussionFullReads::new(files.clone()));
-            let id_map: Arc<dyn IdMapRepository> = Arc::new(SqlDelightIdMapRepository::new(
-                Arc::new(DatabaseFactory::create_in_memory_driver().unwrap()),
-            ));
+            let id_map: Arc<dyn IdMapRepository> = Arc::new(SqliteIdMapRepository::new(Arc::new(
+                DatabaseFactory::create_in_memory_driver().unwrap(),
+            )));
             let absence = Arc::new(AbsenceClassifier::new(
                 id_map.clone(),
                 IndexMap::from([(MAIN, ContentPathPolicy::all())]),

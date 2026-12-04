@@ -260,9 +260,10 @@ mod linux {
                         continue;
                     }
                 } else if dir != self.root {
-                    // Match globs against JVM-decoded raw names; TreePath normalizes only the policy input.
+                    // Match globs against raw names decoded with replacement characters; TreePath
+                    // normalizes only the policy input.
                     let relative =
-                        plainbase_domain::kt::decode_to_string(relative.as_os_str().as_bytes());
+                        plainbase_domain::compat::decode_to_string(relative.as_os_str().as_bytes());
                     let tree = TreePath::of(&relative);
                     if tree
                         .as_ref()
@@ -291,7 +292,7 @@ mod linux {
                         continue;
                     }
                 }
-                // The JVM walk opens a directory before registering it. An unreadable branch has no key.
+                // The walk opens a directory before registering it. An unreadable branch has no key.
                 let entries = match std::fs::read_dir(&dir) {
                     Ok(entries) => entries,
                     Err(error) => {
@@ -1455,7 +1456,7 @@ mod macos {
     fn wait_for(profile: &WatchLogProfile, done: impl Fn() -> bool) {
         let warnings = CleanupWarningState::new();
         warnings.enter_phase("content watcher close", 10_000);
-        // Nothing in the Rust server interrupts threads; shutdown always finishes joining resources.
+        // Nothing in the server interrupts threads; shutdown always finishes joining resources.
         CompletionWait::await_forever(
             &Mutex::new(()),
             &Condvar::new(),
@@ -1482,7 +1483,7 @@ mod macos {
                 continue;
             }
             if dir != root {
-                let relative = plainbase_domain::kt::decode_to_string(
+                let relative = plainbase_domain::compat::decode_to_string(
                     dir.strip_prefix(root)
                         .map_err(|error| RootStoreError::Other(Box::new(error)))?
                         .as_os_str()
@@ -1500,7 +1501,7 @@ mod macos {
                     continue;
                 }
             }
-            // Kotlin calls preVisitDirectory only after opening the directory; unreadable branches are not registered.
+            // A directory counts only after it opens; unreadable branches are not registered.
             let Ok(entries) = std::fs::read_dir(&dir) else {
                 continue;
             };
@@ -1603,7 +1604,7 @@ mod macos {
             let count = registration_directory_count(root.path(), &[], &options);
             std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(unreadable, Some(std::io::ErrorKind::PermissionDenied));
-            // JDK walkFileTree calls visitFileFailed here, without preVisitDirectory or a registered key.
+            // The unreadable directory fails its visit without being counted or getting a registered key.
             assert_eq!(count.unwrap(), 3);
         }
     }

@@ -1,5 +1,3 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/Nfc.kt`.
-//!
 //! The single NFC (Normalization Form C) helper that ALL path code calls.
 //!
 //! Plainbase's boundary rule is "decode strictly precedes normalization" and "everything humans, files,
@@ -9,20 +7,19 @@
 //!
 //! NFC is idempotent: `Nfc::normalize(&Nfc::normalize(x)) == Nfc::normalize(x)`.
 
-// Kotlin uses `java.text.Normalizer`, whose tables are the JDK's (Unicode 16.0 on JDK 25).
-// `icu_normalizer` 2.0.x carries compiled Unicode 16.0 data and matches the JDK on every scalar value and on
-// NormalizationTest 16.0. API and data crates are pinned exactly in Cargo.toml. A newer ICU4X carries newer data
-// and moves NFC for sequences that hold newly assigned marks, so moving the pin changes stored paths.
+// Stored paths are NFC under Unicode 16.0, the version Plainbase 0.7 normalized with. `icu_normalizer` 2.0.x
+// carries compiled Unicode 16.0 data and matches Plainbase 0.7 on every scalar value and on NormalizationTest
+// 16.0. API and data crates are pinned exactly in Cargo.toml. A newer ICU4X carries newer data and moves NFC for
+// sequences that hold newly assigned marks, so moving the pin changes stored paths.
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 
-/// The Kotlin `object Nfc`.
+/// NFC and NFD on the pinned Unicode 16.0 data; std has no normalizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Nfc;
 
 impl Nfc {
     /// Returns `value` in Unicode Normalization Form C.
     pub fn normalize(value: &str) -> String {
-        // `Normalizer.normalize(NFC)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
         ComposingNormalizerBorrowed::new_nfc()
             .normalize(value)
             .into_owned()
@@ -30,7 +27,7 @@ impl Nfc {
 
     /// True when `value` is already in NFC (normalization would be a no-op).
     pub fn is_normalized(value: &str) -> bool {
-        // The exact check on Unicode 16.0, as `Normalizer.isNormalized` is, not a quick-check "maybe".
+        // The exact check on Unicode 16.0, not a quick-check "maybe".
         ComposingNormalizerBorrowed::new_nfc().is_normalized(value)
     }
 
@@ -39,7 +36,6 @@ impl Nfc {
     /// raw file a canonically-equivalent re-upload can leave behind, without scanning the whole directory.
     /// Kept here so the normalizer still has exactly one call site.
     pub fn decompose(value: &str) -> String {
-        // `Normalizer.normalize(NFD)` on the JDK's Unicode 16.0; the pinned ICU4X data is the same version.
         DecomposingNormalizerBorrowed::new_nfd()
             .normalize(value)
             .into_owned()
@@ -97,9 +93,9 @@ mod tests {
     }
 
     #[test]
-    fn normalization_matches_the_jdk_on_unicode_16() {
-        // Expected values from `java.text.Normalizer` on GraalVM CE 25.3.4.1 (JDK 25.0.4.1, Unicode 16.0),
-        // through the server's own `Nfc` object. Columns: input, NFC, NFD, isNormalized(NFC).
+    fn normalization_matches_the_recorded_unicode_16_values() {
+        // Expected values recorded from Plainbase 0.7's own `Nfc` (Unicode 16.0). Columns: input, NFC, NFD,
+        // `is_normalized`.
         let cases: &[(&str, &str, &str, bool)] = &[
             // Hangul: a syllable decomposes to L V T jamo and an L V T sequence composes back.
             ("\u{AC01}", "\u{AC01}", "\u{1100}\u{1161}\u{11A8}", true),
@@ -138,7 +134,7 @@ mod tests {
             ),
             // U+0344 decomposes to two marks.
             ("\u{0344}", "\u{0308}\u{0301}", "\u{0308}\u{0301}", false),
-            // Marks new in Unicode 17 and 18 are unassigned to the JDK, so they get class 0 and stay put.
+            // Marks new in Unicode 17 and 18 are unassigned in Unicode 16.0, so they get class 0 and stay put.
             (
                 "\u{1AEA}\u{05C8}",
                 "\u{1AEA}\u{05C8}",

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/AdoptCommand.kt`.
+//! The offline `adopt` command: records stable identities for existing pages.
 
 use std::any::Any;
 use std::error::Error;
@@ -12,8 +12,8 @@ use std::sync::Arc;
 use clap::Parser;
 use indexmap::IndexSet;
 use plainbase_config::{ConfigLoader, InvocationInputs, PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat::{SystemClock, error_chain};
 use plainbase_domain::content::ContentStore;
-use plainbase_domain::kt::{SystemClock, error_chain};
 use plainbase_domain::model::IdentityIssue;
 use plainbase_domain::root::{
     BindingEpoch, Root, RootAvailability, RootName, RootRegistry, RootStores, RootedPath,
@@ -26,7 +26,7 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::{DataDirLock, IgnoreRules, Marker, content_policies};
 use plainbase_objectstore::{ObjectContentStore, ObjectStoreClient};
-use plainbase_store::sqldelight::AppDb;
+use plainbase_store::app_db::AppDb;
 
 use crate::cli::argv::{TailKind, parse_tail};
 use crate::cli::{CommandOutput, CommandOutputError, WriteIntent};

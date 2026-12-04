@@ -10,7 +10,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
 use http::request::Builder;
 use http::{HeaderValue, Request, StatusCode, header};
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::principal::{Human, MintedToken, Principal};
 use plainbase_domain::repository::{AgentMode, AuditRepository, Role, RoleRepository};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};

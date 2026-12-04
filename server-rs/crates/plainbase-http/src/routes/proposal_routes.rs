@@ -7,7 +7,7 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use http::{HeaderMap, Method, StatusCode, Uri, header, request::Parts};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::ProposalId;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::ServerTopLevel;
@@ -190,7 +190,7 @@ async fn with_body(state: RouteState, request: Request, submission: Submission) 
         Ok(Some(bytes)) => bytes,
         Ok(None) => return respond_body_too_large(cap),
         Err(RequestBodyError::Short(error)) => {
-            tracing::debug!(error = %kt::error_chain(&error), "rejected short request body {uri}");
+            tracing::debug!(error = %compat::error_chain(&error), "rejected short request body {uri}");
             return error.into_response();
         }
         Err(RequestBodyError::Read(error)) => {
@@ -286,18 +286,18 @@ fn is_json_content_type(headers: &HeaderMap) -> Result<bool, BadContentType> {
     let Some(header) = headers.get(header::CONTENT_TYPE) else {
         return Ok(false);
     };
-    let raw = kt::decode_to_string(header.as_bytes());
+    let raw = compat::decode_to_string(header.as_bytes());
     let mut rest = raw.as_str();
     let mut media = "";
     // The content-type parser selects the last range in the first header line and ignores its parameters here.
     while !rest.is_empty() {
-        media = kt::trim(take_media_range(&mut rest, |_, _| {}));
+        media = compat::trim(take_media_range(&mut rest, |_, _| {}));
     }
-    if kt::is_blank(&raw) || media == "*" {
+    if compat::is_blank(&raw) || media == "*" {
         return Ok(false);
     }
     if let Some((kind, subtype)) = media.split_once('/') {
-        let (kind, subtype) = (kt::trim(kind), kt::trim(subtype));
+        let (kind, subtype) = (compat::trim(kind), compat::trim(subtype));
         if !kind.is_empty()
             && !subtype.is_empty()
             && !kind.contains(' ')

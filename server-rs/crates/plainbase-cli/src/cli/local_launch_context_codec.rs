@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/LocalLaunchContextCodec.kt`.
+//! The local launch context and the strict UTF-8 frames of the local command protocols.
 
 use std::error::Error;
 use std::fmt;
@@ -81,7 +81,7 @@ impl ProtocolWire {
             return Err(ProtocolWireError::InvalidLimit);
         }
         // A Rust string contains only Unicode scalars, and its UTF-8 length bounds its UTF-16 length.
-        // The byte check therefore also enforces the JVM server's preliminary UTF-16 length check.
+        // The byte check therefore also enforces the limit in UTF-16 units.
         if text.len() > limit {
             return Err(ProtocolWireError::TooLarge(ProtocolFrameTooLarge));
         }
@@ -148,14 +148,14 @@ impl PathWire {
     }
 
     pub fn decode(frame: &[u8]) -> Result<String, PathTextError> {
-        // The JVM server drops the last byte without checking it or any embedded LF; callers own framing.
+        // Drop the last byte without checking it or any embedded LF; callers own framing.
         let (_, body) = frame.split_last().ok_or(PathTextError::EmptyFrame)?;
         std::str::from_utf8(body)
             .map(str::to_owned)
             .map_err(PathTextError::InvalidUtf8)
     }
 
-    /// Check scalars before serialization, which could otherwise escape an unpaired surrogate on the JVM.
+    /// Checks scalars before serialization: text holding U+FFFD is refused.
     #[must_use]
     pub fn safe_path_text(text: &str) -> bool {
         // Unpaired surrogates cannot inhabit a Rust string; invalid filesystem bytes are refused before conversion.
@@ -234,13 +234,13 @@ mod tests {
     }
 
     #[test]
-    fn protocol_body_and_line_limits_match_the_jvm() {
+    fn protocol_body_and_line_limits_match_the_oracle() {
         for case in cases()
             .into_iter()
             .filter(|case| matches!(case.operation, "utf8" | "line"))
         {
             let Ok(text) = text(&case) else {
-                // The JVM encoder refuses these before publishing; Rust strings exclude them altogether.
+                // The recorded encoder refused these before publishing; Rust strings exclude them altogether.
                 assert_eq!(case.expected, "CharacterCodingException");
                 continue;
             };
@@ -330,7 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_is_strict_utf8_and_drops_exactly_one_byte_like_the_jvm() {
+    fn decode_is_strict_utf8_and_drops_exactly_one_byte() {
         for case in cases()
             .into_iter()
             .filter(|case| case.operation == "decode")

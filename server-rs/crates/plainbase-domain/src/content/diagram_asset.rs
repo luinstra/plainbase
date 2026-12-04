@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/DiagramAsset.kt`.
+//! URL and classification rules for standalone Mermaid diagram assets.
 
 use crate::content::{PercentCoding, TreePath};
 use crate::root::{RootName, ServerTopLevel};

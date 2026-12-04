@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use indexmap::IndexSet;
 
+use crate::compat::epoch_millis;
 use crate::content::TreePath;
 use crate::discussion::{
     Accumulator, Anchor, CollectionVisit, Comment, CommentId, CommentRecord, DiscussionAssembly,
@@ -15,7 +16,6 @@ use crate::discussion::{
     IdentityDigest, PageAttachment, PageAttachmentError, Present, RawEntry, RowDerivation,
     RowReadError, RowUpdate, Stored, UnreadableReason, discussion_limit,
 };
-use crate::kt::epoch_millis;
 use crate::page::{IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId};
 use crate::service::{
@@ -43,7 +43,8 @@ pub enum DiscussionClaim {
     Unknown,
 }
 
-/// Kotlin defaults `starter_kind`, `starter_label` and `quote_preview` to null; every construction here writes them.
+/// One discussion's listing summary. Every construction here writes `starter_kind`, `starter_label` and
+/// `quote_preview`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiscussionSummary {
     pub id: DiscussionId,
@@ -76,7 +77,7 @@ pub enum DetailPage {
     Content(Box<Content>),
 }
 
-/// Kotlin `DetailPage.Content`.
+/// A detail page with content: the read, the next comment cursor and the summary.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Content {
     pub read: DiscussionRead,
@@ -91,7 +92,7 @@ enum ReadFailure {
     Failed(DiscussionReadFailed),
     /// `Io` or `Other`, never `Unavailable`: `From` lifts that one.
     Store(RootStoreError),
-    /// Kotlin's `IllegalStateException` with this message, which detail's catch-all turns into `DiscussionReadFailed`.
+    /// Invalid read state with this message, which detail's catch-all turns into `DiscussionReadFailed`.
     State(&'static str),
 }
 
@@ -122,8 +123,8 @@ impl From<DiscussionReadFailed> for ReadFailure {
     }
 }
 
-/// A failure that leaves the service uncaught, as Kotlin's would: the lifted conditions keep their variant, and the
-/// rest are `Internal`, the edge 500. Only the lifted two arrive here: every body that can produce the others routes
+/// A failure that leaves the service uncaught: the lifted conditions keep their variant, and the rest are
+/// `Internal`, the edge 500. Only the lifted two arrive here: every body that can produce the others routes
 /// them through [`rethrow_lifted`] first.
 impl From<ReadFailure> for ServiceError {
     fn from(failure: ReadFailure) -> Self {
@@ -200,7 +201,7 @@ impl DiscussionReads {
     }
 
     /// Returns the facts for a discussion in a root that supports discussions.
-    /// Kotlin defaults `comment` to null. Callers pass `None` for that default.
+    /// With a `comment`, the facts also carry that comment's author key.
     pub fn facts(
         &self,
         root: &RootName,
@@ -215,7 +216,7 @@ impl DiscussionReads {
     }
 
     /// Refuses roots outside the discussion scope before querying rows or reading files.
-    /// Kotlin defaults `comment` to null. Callers pass `None` for that default.
+    /// With a `comment`, the facts also carry that comment's author key.
     pub fn claim(
         &self,
         root: &RootName,
@@ -227,8 +228,7 @@ impl DiscussionReads {
             match self.indexed_claim(root, id, comment) {
                 Ok(claim) => return Ok(claim),
                 // Persistence failures and stored-id decode failures mark the root unsynced with their text, then fall back
-                // to files. The rows port exposes only RowReadError, so it cannot report RootUnavailable. Every such error
-                // has a message; the JVM server's fallback "discussion facts query failed" is unnecessary here.
+                // to files. The rows port exposes only RowReadError, so it cannot report RootUnavailable.
                 Err(failure) => self
                     .sync
                     .enter(root, &failure.to_string())
@@ -283,7 +283,7 @@ impl DiscussionReads {
         id: &DiscussionId,
         comment: Option<&CommentId>,
     ) -> Result<DiscussionClaim, RootStoreError> {
-        // Keep insertion order as on the JVM server, although the store only tests membership.
+        // The store only tests membership.
         let mut only = IndexSet::from([EntryName::Marker]);
         if let Some(comment) = comment {
             only.insert(comment_entry(comment));
@@ -336,7 +336,7 @@ impl DiscussionReads {
         })
     }
 
-    /// Kotlin defaults `after` to null and `limit` to `PAGE_LIMIT`; callers pass both.
+    /// `after` is `None` for the first page; `limit` must be 1 to `PAGE_LIMIT`.
     // RootUnavailable and DiscussionReadFailed propagate through the projection and guarded facade. The HTTP
     // layer maps them to 503 root_unavailable and 503 content_unreadable; MCP maps the same conditions.
     pub fn page_discussions(
@@ -361,7 +361,7 @@ impl DiscussionReads {
             .map_err(ServiceError::from)
     }
 
-    /// Callers supply all three options; the JVM defaults are no cursor, ROOT_LIMIT and accepting every summary.
+    /// `after` is `None` for the first page, `limit` must be 1 to `ROOT_LIMIT`, and `accepts` filters the summaries.
     /// The acceptance callback may fail while projecting a summary, including with DiscussionReadFailed. Its error
     /// propagates unchanged. Root loss and read failures reach the same HTTP and MCP handlers as page_discussions.
     pub fn root_discussions(
@@ -384,7 +384,7 @@ impl DiscussionReads {
         self.root_files(root, after, limit, accepts)
     }
 
-    /// Kotlin defaults `after_comment` to null and `limit` to `DETAIL_LIMIT`; callers pass both.
+    /// `after_comment` is `None` for the first page; `limit` must be 1 to `DETAIL_LIMIT`.
     // Root loss and read failures reach the same HTTP and MCP handlers as page_discussions.
     pub fn detail(
         &self,
@@ -497,7 +497,7 @@ impl DiscussionReads {
             .filter(|it| after.is_none_or(|after| it.id.as_uuid() > after.as_uuid()))
             .collect();
         let window: Vec<Comment> = names.iter().take(limit).map(|&it| it.clone()).collect();
-        // Keep insertion order as on the JVM server; the store only tests membership.
+        // The store only tests membership.
         let mut selected = IndexSet::from([EntryName::Marker]);
         selected.extend(window.iter().cloned().map(EntryName::Comment));
         let (raw, streamed_latest) = if indexed.is_some_and(|row| row.state == "ok") {
@@ -516,7 +516,7 @@ impl DiscussionReads {
         } else {
             self.stream_entries(root, id, before, &window)?
         };
-        // Kotlin reads the listing again before it looks at `raw`.
+        // Re-read the listing before looking at `raw`: a changed listing discards the read.
         let unchanged = matches!(self.store.list_entries(root, id)?, EntryListing::Present(now) if now == *before);
         let Some(raw) = raw.filter(|_| unchanged) else {
             return Ok(None);
@@ -528,7 +528,7 @@ impl DiscussionReads {
             .get(limit)
             .and(window.last())
             .map(|last| last.id.clone());
-        // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
+        // Compare epoch milliseconds as signed 64-bit integers.
         let selected_latest = match &raw {
             DiscussionRead::Ok { files } => files
                 .comments
@@ -582,7 +582,7 @@ impl DiscussionReads {
         let chosen: HashSet<&Comment> = window.iter().collect();
         let retain = |it: &Comment| chosen.contains(it);
         let mut latest: Option<i64> = None;
-        // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
+        // Compare epoch milliseconds as signed 64-bit integers.
         let mut on_comment = |stored: &Stored<CommentRecord>| {
             latest = latest.into_iter().chain(comment_times(&stored.value)).max();
         };
@@ -613,7 +613,7 @@ impl DiscussionReads {
         after: Option<&DiscussionId>,
         limit: usize,
     ) -> Result<PagedDiscussionSummaries, ReadFailure> {
-        // Keep the largest id text at the heap head in UTF-16 order, matching the JVM server's bounded queue.
+        // A bounded heap with the largest id text (UTF-16 order) at its head keeps the `limit` smallest ids.
         let mut selected: BinaryHeap<ById<DiscussionSummary>> =
             BinaryHeap::with_capacity(limit + 1);
         let mut survivors = 0_usize;
@@ -651,7 +651,7 @@ impl DiscussionReads {
             }
             Ok(())
         })?;
-        // Return ids in ascending UTF-16 text order, as the JVM server does.
+        // Return ids in ascending UTF-16 text order, the order `after` pages through.
         let candidates: Vec<DiscussionSummary> = selected
             .into_sorted_vec()
             .into_iter()
@@ -758,7 +758,7 @@ impl DiscussionReads {
             }
             Ok(())
         })?;
-        // Return ids in ascending UTF-16 text order, as the JVM server does.
+        // Return ids in ascending UTF-16 text order, the order `after` pages through.
         let ids: Vec<DiscussionId> = selected
             .into_sorted_vec()
             .into_iter()
@@ -904,14 +904,13 @@ impl DiscussionReads {
         match summary {
             Ok(summary) => Ok(summary),
             Err(RootStoreError::Unavailable(unavailable)) => Err(unavailable),
-            // Store I/O and other failures produce a failed summary with their text. Every Rust error has a message,
-            // so the JVM server's fallback "discussion read failed" is unnecessary here.
+            // Store I/O and other failures produce a failed summary with their text.
             Err(failure) => Ok(Some(failed_summary(id, failure.to_string()))),
         }
     }
 
     /// Hands each discussion id to `visitor`. A visitor failure stops the walk and is returned before the store's own
-    /// answer is looked at, so the caller skips everything after the visit, as Kotlin's throw out of the visitor did.
+    /// answer is looked at, so the caller skips everything after the visit.
     fn visit(
         &self,
         root: &RootName,
@@ -1077,7 +1076,7 @@ fn file_summary(
     match read {
         DiscussionRead::Ok { files } => {
             let marker = files.marker.value.fields();
-            // Compare epoch milliseconds as signed 64-bit integers, as the JVM server does.
+            // Compare epoch milliseconds as signed 64-bit integers.
             let updated = [
                 Some(epoch_millis(marker.created)),
                 marker
@@ -1139,7 +1138,7 @@ fn file_summary(
     }
 }
 
-/// A summary with only its id, state, reason, page id and count; Kotlin passes null for the rest.
+/// A summary with only its id, state, reason, page id and count; the rest are `None`.
 fn bare_summary(
     id: &DiscussionId,
     state: &str,
@@ -1166,7 +1165,7 @@ fn bare_summary(
     }
 }
 
-/// Kotlin's file-level `failedSummary`.
+/// A failed summary carrying `reason`.
 fn failed_summary(id: &DiscussionId, reason: String) -> DiscussionSummary {
     bare_summary(id, "failed", Some(reason), None, 0)
 }
@@ -1217,7 +1216,7 @@ fn to_discussion_row(
     }
 }
 
-/// Kotlin's `DiscussionSummary.toRow`, with no stamp.
+/// The summary as an index row, with no stamp.
 fn to_row(summary: DiscussionSummary, root: &RootName) -> DiscussionRow {
     DiscussionRow {
         root: root.clone(),
@@ -1240,7 +1239,7 @@ fn to_row(summary: DiscussionSummary, root: &RootName) -> DiscussionRow {
     }
 }
 
-/// Kotlin's `DiscussionRowData.toSummary`.
+/// The derived row data as a summary for `id`.
 fn to_summary(row: &DiscussionRowData, id: &DiscussionId) -> DiscussionSummary {
     DiscussionSummary {
         id: id.clone(),
@@ -1261,8 +1260,8 @@ fn to_summary(row: &DiscussionRowData, id: &DiscussionId) -> DiscussionSummary {
     }
 }
 
-/// Kotlin's `belongsToPage`. A null page id counts as "names no live page", which is Kotlin's `!= false` on a null
-/// test.
+/// Whether the row belongs to `page`: by page id, or by path when its page id names no live page. A missing page id
+/// counts as naming no live page.
 fn belongs_to_page(
     row: &DiscussionRow,
     root: &RootName,
@@ -1286,7 +1285,7 @@ fn id_order(a: &DiscussionId, b: &DiscussionId) -> Ordering {
     a.as_uuid().cmp(b.as_uuid())
 }
 
-/// A heap entry ordered by its discussion id text, as Kotlin's queue comparators `{ it.id.value }` and `{ it.value }`.
+/// A heap entry ordered by its discussion id text.
 struct ById<T> {
     key: DiscussionId,
     item: T,
@@ -1321,8 +1320,7 @@ impl<T> Ord for ById<T> {
     }
 }
 
-// These tests use fakes of the store and rows ports. The JVM tests use real LocalDiscussionStore and
-// JdbcDiscussionRows adapters or DiscussionWorld; a test named after one repeats its assertions over fakes.
+// These tests use fakes of the store and rows ports.
 #[cfg(test)]
 mod tests {
     use std::error::Error;
@@ -1333,13 +1331,13 @@ mod tests {
     use time::{Date, Month, OffsetDateTime};
 
     use super::*;
+    use crate::compat::SystemClock;
     use crate::discussion::{
         Actor, Author, AuthorKind, BootTombstone, CachedMatch, DiscussionCodec, DiscussionIdError,
         DiscussionPersistenceFailure, DiscussionRecord, DiscussionRecordFields, DiscussionStatus,
         EntryPath, EntryPut, EntryRow, EntryVersion, FrontmatterExtras, IdentityDigestError,
         PageRef, RowWriterBody, Stamp, StoreWrite, Symlinked, Tombstone,
     };
-    use crate::kt::SystemClock;
     use crate::page::{Frontmatter, RootSection};
     use crate::principal::SubjectKey;
     use crate::root::UnavailableCause;
@@ -1514,7 +1512,7 @@ mod tests {
     }
 
     /// The rows port over fixed rows and entries of one root. `rows_after`, `ids` and `on_page_raw` keep the cursor,
-    /// order and limit of JdbcDiscussionRows' SQL (`id > ? ORDER BY id LIMIT ?`). `failure` fails every read, and
+    /// order and limit of SqliteDiscussionRows' SQL (`id > ? ORDER BY id LIMIT ?`). `failure` fails every read, and
     /// `fail_ids` only `ids`. Any write fails the test.
     #[derive(Default)]
     struct FakeRows {
@@ -1644,8 +1642,7 @@ mod tests {
         reads: DiscussionReads,
     }
 
-    /// Kotlin `reads(rows, store, sync)` in DiscussionUnsyncedTest, with the root entered unsynced first when
-    /// `unsynced`.
+    /// Reads over `rows` and `store`, with the root entered unsynced first when `unsynced`.
     fn world(rows: FakeRows, store: FakeStore, unsynced: bool) -> World {
         let (rows, store) = (Arc::new(rows), Arc::new(store));
         let sync = Arc::new(DiscussionSyncState::new([root()]));
@@ -1673,7 +1670,7 @@ mod tests {
         RootName::PRIMARY
     }
 
-    /// Kotlin `discussionId(value)` in DiscussionUnsyncedTest.
+    /// A v7 discussion id whose last group is `value` in hex.
     fn discussion(value: u32) -> DiscussionId {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
@@ -1682,12 +1679,12 @@ mod tests {
         CommentId::require(&format!("01900000-0000-7000-8000-{value:012x}")).unwrap()
     }
 
-    /// Kotlin `COMMENT_ID` in DiscussionUnsyncedTest.
+    /// The comment id most tests use.
     fn comment_id() -> CommentId {
         comment(2)
     }
 
-    /// Kotlin `pageId(value)` in DiscussionUnsyncedTest.
+    /// A page id whose last group is `value` in hex.
     fn page_id(value: u32) -> PageId {
         PageId::require(&format!("01900000-0000-4000-8000-{value:012x}")).unwrap()
     }
@@ -1734,7 +1731,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `writeReadableDiscussion`, with one comment per id in `comments`, each created at minute `1 + index`.
+    /// A readable discussion's files, with one comment per id in `comments`, each created at minute `1 + index`.
     fn discussion_files(
         id: &DiscussionId,
         page: PageId,
@@ -1786,7 +1783,7 @@ mod tests {
         files
     }
 
-    /// Kotlin `writeReadableDiscussion(store, id, linkedPageId, linkedPagePath)`.
+    /// A readable discussion on `page` with one comment.
     fn readable(id: &DiscussionId, page: PageId, page_path: &str) -> (DiscussionId, Files) {
         (
             id.clone(),
@@ -1794,7 +1791,7 @@ mod tests {
         )
     }
 
-    /// Kotlin `indexedPage(id)` in DiscussionUnsyncedTest, at `file` with URL path `url`.
+    /// An indexed page at `file` with URL path `url`.
     fn indexed_page(id: PageId, file: &str, url: &str) -> IndexedPage {
         IndexedPage {
             id,
@@ -1821,7 +1818,7 @@ mod tests {
         indexed_page(page_id(1), "guide.md", "guide")
     }
 
-    /// Kotlin `PageIndex(listOf(RootSection(ROOT, pages, emptyList(), emptySet())))`.
+    /// A snapshot with one root section holding `pages` and nothing else.
     fn snapshot(pages: &[IndexedPage]) -> PageIndex {
         PageIndex::new(vec![RootSection {
             root: root(),
@@ -1896,7 +1893,7 @@ mod tests {
         RowReadError::Decode(Box::new(DiscussionIdError::NotValid("bad".to_owned())))
     }
 
-    /// A rows failure and the text Kotlin's `failure.message` gives it.
+    /// A rows failure and its message text.
     type RowsFailure = (fn() -> RowReadError, &'static str);
 
     fn rows_failures() -> [RowsFailure; 2] {
@@ -2031,7 +2028,7 @@ mod tests {
         assert_eq!(world.sync.is_unsynced(&root()), Ok(false));
     }
 
-    // DiscussionUnsyncedTest: an unreadable database serves facts and lists from the files (the facts half).
+    // An unreadable database serves facts and lists from the files (the facts half).
     #[test]
     fn a_rows_failure_in_a_claim_enters_unsynced_with_its_text_and_answers_from_the_files()
     -> Result<(), IdentityDigestError> {
@@ -2067,7 +2064,7 @@ mod tests {
         Ok(())
     }
 
-    // DiscussionUnsyncedTest: facts keep known degraded states and reserve unknown for failed or symlinked reads.
+    // Facts keep known degraded states and reserve unknown for failed or symlinked reads.
     #[test]
     fn a_files_claim_keeps_known_degraded_states_and_reserves_unknown_for_failed_and_symlinked_reads()
      {
@@ -2160,7 +2157,7 @@ mod tests {
         }
     }
 
-    // DiscussionUnsyncedTest: an unavailable root returns unknown facts and refuses lists.
+    // An unavailable root returns unknown facts and refuses lists.
     #[test]
     fn an_unavailable_root_answers_unknown_facts_and_refuses_lists_and_detail() {
         let world = world(FakeRows::default(), FakeStore::default(), false);
@@ -2193,8 +2190,8 @@ mod tests {
         assert_eq!(world.rows.reads.load(Count::SeqCst), 1);
     }
 
-    // DiscussionUnsyncedTest: facts return the same digests synced and unsynced. The rows are those `RowDerivation`
-    // derives from the same files, as Kotlin's `publish` writes them.
+    // Facts return the same digests synced and unsynced. The rows are those `RowDerivation`
+    // derives from the same files, as publication writes them.
     #[test]
     fn facts_from_derived_rows_equal_facts_from_the_files() {
         let id = discussion(1);
@@ -2282,7 +2279,7 @@ mod tests {
         }
     }
 
-    // DiscussionUnsyncedTest: an unreadable database serves facts and lists from the files (the page list half).
+    // An unreadable database serves facts and lists from the files (the page list half).
     #[test]
     fn a_page_rows_failure_enters_unsynced_with_its_text_and_lists_from_the_files() {
         for (failure, text) in rows_failures() {
@@ -2304,7 +2301,7 @@ mod tests {
         }
     }
 
-    // DiscussionUnsyncedTest: post then an immediate list and detail are served from the files.
+    // Post then an immediate list and detail are served from the files.
     #[test]
     fn files_serve_an_immediate_root_list_page_list_and_detail() -> Result<(), IdentityDigestError>
     {
@@ -2349,7 +2346,7 @@ mod tests {
         Ok(())
     }
 
-    // DiscussionUnsyncedTest: a degraded page list is bounded and keeps the keep rule (same inputs).
+    // A degraded page list is bounded and keeps the keep rule (same inputs).
     #[test]
     fn a_degraded_page_list_is_bounded_and_keeps_the_keep_rule() {
         let page = guide();
@@ -2423,7 +2420,7 @@ mod tests {
         assert_eq!(rooted.next, Some(discussion(6)));
     }
 
-    // DiscussionUnsyncedTest: a marker read failure does not hide an unknown page. The `DiscussionStore::visit`
+    // A marker read failure does not hide an unknown page. The `DiscussionStore::visit`
     // obligation: the visitor's failure stops the walk, wins over the store's own answer, and the list skips every
     // full read after the visit.
     #[test]
@@ -2498,8 +2495,8 @@ mod tests {
         }
     }
 
-    // DiscussionUnsyncedTest: an unreadable marker without a page is omitted from degraded page results; and
-    // DiscussionWatchFreshnessTest: incomplete is listed on the root and never on the page.
+    // An unreadable marker without a page is omitted from degraded page results; and incomplete is listed on the
+    // root and never on the page.
     #[test]
     fn a_marker_without_a_page_and_an_incomplete_discussion_are_listed_on_the_root_and_never_on_the_page()
      {
@@ -2528,7 +2525,7 @@ mod tests {
         assert_eq!(states, ["unreadable", "incomplete"]);
     }
 
-    // DiscussionUnsyncedTest: a disappeared full read is omitted from degraded lists.
+    // A disappeared full read is omitted from degraded lists.
     #[test]
     fn a_disappeared_full_read_is_left_off_both_degraded_lists() {
         let store = FakeStore {
@@ -2687,7 +2684,7 @@ mod tests {
 
     // Root lists from indexed rows.
 
-    // DiscussionReadsTest: a rows query failure still enters file fallback.
+    // A rows query failure still enters file fallback.
     #[test]
     fn a_root_rows_failure_enters_unsynced_with_its_text_and_lists_from_the_files() {
         for (failure, text) in rows_failures() {
@@ -2764,7 +2761,7 @@ mod tests {
         assert_eq!(listed.next, Some(discussion(2)));
     }
 
-    // DiscussionReadsTest: projection callback failures do not mark a synced root unsynced or retry file reads.
+    // Projection callback failures do not mark a synced root unsynced or retry file reads.
     #[test]
     fn an_accepts_failure_returns_unchanged_without_entering_unsynced_or_reading_files() {
         let world = world(
@@ -2794,7 +2791,7 @@ mod tests {
 
     // Detail reads and indexed-row fallback.
 
-    // DiscussionUnsyncedTest: a failed detail read throws.
+    // A failed detail read throws.
     #[test]
     fn a_failed_detail_listing_is_a_discussion_read_failure() {
         let store = FakeStore {
@@ -2881,7 +2878,7 @@ mod tests {
         assert_eq!(world.store.listings.load(Count::SeqCst), 4);
     }
 
-    // DiscussionUnsyncedTest: detail reads the files on a synced root even when the index says incomplete.
+    // Detail reads the files on a synced root even when the index says incomplete.
     #[test]
     fn detail_reads_the_files_when_the_row_says_incomplete() {
         let id = discussion(1);
@@ -2976,7 +2973,7 @@ mod tests {
         }
     }
 
-    // DiscussionReadsTest: detail rejects too many present comments before reading selected bodies (the summary half).
+    // Detail rejects too many present comments before reading selected bodies (the summary half).
     #[test]
     fn a_symlinked_or_crowded_listing_reports_metadata_unreadable_with_the_row_page() {
         let id = discussion(1);
@@ -3066,7 +3063,7 @@ mod tests {
         assert_eq!(crowded.store.reads.load(Count::SeqCst), 0);
     }
 
-    // DiscussionReadsTest: a synced detail reads only marker and selected body while fallback validates each body, and
+    // A synced detail reads only marker and selected body while fallback validates each body, and
     // synced detail updated time includes fresh selected comment timestamps (the window and cursor halves).
     #[test]
     fn a_detail_window_returns_the_limit_and_the_next_cursor_from_the_selected_read_and_the_stream()

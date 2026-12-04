@@ -2,7 +2,7 @@
 
 use axum::{Router, extract::State, middleware, response::Response, routing::any};
 use http::{Method, StatusCode, Uri};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::{AgentMode, ApiTokenMeta, AuditEntry, Role, SubjectRoleRow};
 use plainbase_domain::root::ServerTopLevel;
 use plainbase_protocol::rest::{
@@ -208,10 +208,10 @@ fn audit_limit(uri: &Uri) -> Result<i32, MalformedQueryComponent> {
     let mut groups: Vec<(&str, Option<&str>)> = Vec::new();
     for field in uri.query().unwrap_or_default().split('&').take(1000) {
         let (key, value) = match field.split_once('=') {
-            Some((key, value)) => (key, Some(kt::trim(value))),
+            Some((key, value)) => (key, Some(compat::trim(value))),
             None => (field, None),
         };
-        let key = kt::trim(key);
+        let key = compat::trim(key);
         if !decode_query_component(key, false)?.eq_ignore_ascii_case("limit") {
             continue;
         }
@@ -231,7 +231,7 @@ fn audit_limit(uri: &Uri) -> Result<i32, MalformedQueryComponent> {
         .transpose()?;
     Ok(first
         .as_deref()
-        .and_then(kt::to_int_or_null)
+        .and_then(compat::to_int_or_null)
         .map_or(DEFAULT_AUDIT_LIMIT, |limit| limit.clamp(1, MAX_AUDIT_LIMIT)))
 }
 
@@ -270,13 +270,13 @@ fn role_dto(row: SubjectRoleRow) -> RoleResponse {
 }
 
 fn parse_mode(raw: &str) -> Option<AgentMode> {
-    AgentMode::value_of(&kt::uppercase(kt::trim(raw)).replace('-', "_"))
+    AgentMode::value_of(&compat::uppercase(compat::trim(raw)).replace('-', "_"))
 }
 
 fn parse_role(raw: &str) -> Option<Role> {
-    let trimmed = kt::trim(raw);
+    let trimmed = compat::trim(raw);
     // The per-character comparison admits both dotted and dotless I. Expansions cannot match.
-    let folded = kt::uppercase(trimmed).replace('İ', "I");
+    let folded = compat::uppercase(trimmed).replace('İ', "I");
     Role::value_of(&folded).filter(|role| trimmed.chars().count() == role.name().len())
 }
 

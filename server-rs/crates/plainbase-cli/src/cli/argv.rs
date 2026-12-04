@@ -194,7 +194,7 @@ mod tests {
     }
 
     #[test]
-    fn command_tails_preserve_kotlin_argument_acceptance() {
+    fn command_tails_preserve_existing_argument_acceptance() {
         let cases: Cases = serde_json::from_str(CASES).unwrap();
         assert_eq!(cases.non_utf8.len(), 1);
         assert_eq!(cases.flagless_values.len(), 2);

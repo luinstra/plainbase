@@ -14,7 +14,7 @@ use axum::response::Response;
 use http::{StatusCode, header};
 use plainbase_config::AuthMode;
 use plainbase_domain::{
-    kt,
+    compat,
     principal::Principal,
     theming::{ThemeMode, ThemeStylesheets},
 };
@@ -108,7 +108,7 @@ async fn response_text(response: Response) -> Result<String, BoxError> {
     if response.headers().contains_key(header::CONTENT_TYPE) {
         read_assertions::body_as_text(response).await
     } else {
-        Ok(kt::decode_to_string(
+        Ok(compat::decode_to_string(
             &to_bytes(response.into_body(), usize::MAX).await?,
         ))
     }

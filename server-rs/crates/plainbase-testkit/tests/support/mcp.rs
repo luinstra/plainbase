@@ -15,13 +15,13 @@ use http::{HeaderMap, Request, StatusCode, header};
 use http_body_util::BodyExt;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::{ContentPathPolicy, ContentRead};
 use plainbase_domain::discussion::{
     BootTombstone, COLLECTION_DIR, CollectionVisit, CommentId, DiscussionId, DiscussionIndex,
     DiscussionStore, EntriesRead, EntryListing, EntryName, EntryPath, EntryPut, EntryVersion,
     PageRef, RESERVED_COLLECTION_ROOT, Stamp, StoreWrite, Tombstone,
 };
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::{IndexedPage, PageId};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{
@@ -53,7 +53,7 @@ use plainbase_http::{
 use plainbase_protocol::{
     DiscussionDetailDto, DiscussionListDto, DiscussionPreviewDto, DiscussionTransportFacade,
 };
-use plainbase_store::discussion::{DiscussionDb, JdbcDiscussionRows};
+use plainbase_store::discussion::{DiscussionDb, SqliteDiscussionRows};
 use plainbase_testkit::{
     IndexHarness, IndexHarnessOptions, allow_all_policies, local_root, write_page,
 };
@@ -728,7 +728,7 @@ impl McpDiscussionFixture {
             .prefix("plainbase-mcp-discussions")
             .tempdir()?;
         let db = Arc::new(DiscussionDb::new(&data_dir.path().join("discussions.db"))?);
-        let rows = Arc::new(JdbcDiscussionRows::new(db.clone()));
+        let rows = Arc::new(SqliteDiscussionRows::new(db.clone()));
         let scope: IndexSet<_> = harness
             .root_registry
             .roots()

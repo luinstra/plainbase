@@ -10,7 +10,7 @@ use axum::{
     response::Response,
 };
 use http::{Request, StatusCode};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::root::{RootName, UnavailableCause};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -277,9 +277,9 @@ fn raw_malformed_percent_escapes_in_the_query_string_answer_400_invalid_query_ne
                 Ok::<_, std::io::Error>(bytes)
             })
             .await??;
-            let response = kt::decode_to_string(&response);
+            let response = compat::decode_to_string(&response);
             assert!(
-                kt::lines(&response)
+                compat::lines(&response)
                     .next()
                     .is_some_and(|line| line.contains(" 400 ")),
                 "{target}: {response}"

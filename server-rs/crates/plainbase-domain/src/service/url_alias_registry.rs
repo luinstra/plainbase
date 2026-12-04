@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UrlAliasRegistry.kt`.
+//! The in-memory, write-through view of the persisted URL alias registry.
 
 use std::sync::Arc;
 
@@ -16,8 +16,8 @@ use crate::root::{RootedPageId, RootedPath};
 /// alias. After any number of moves every recorded old path resolves in one hop (chain collapse). Re-registering a
 /// path re-points it (one row per rooted path).
 ///
-/// The view is an immutable map swapped whole (copy-on-write): a reader always sees a complete map. Kotlin swaps it
-/// through an `AtomicReference`, with no locks and no `@Volatile`; `ArcSwap` keeps readers lock-free.
+/// The view is an immutable map swapped whole (copy-on-write): a reader always sees a complete map, and `ArcSwap`
+/// keeps readers lock-free.
 /// Loading happens once at construction: the registry is app state in DATA_DIR, not rebuildable from
 /// the tree alone. Rebuilds register aliases through [`register`](Self::register) and remove shadowed
 /// aliases through [`drop_shadowed`](Self::drop_shadowed).
@@ -28,7 +28,7 @@ pub struct UrlAliasRegistry {
     // The index builder's alias pass is the only production writer; its rebuild monitor serializes writes.
     // Snapshots are never compared by identity. `all` returns the published `Arc`, so calls without
     // an intervening write share an allocation. The exposed map preserves insertion order, while
-    // equality ignores order, matching the JVM server.
+    // equality ignores order.
     aliases: ArcSwap<IndexMap<RootedPath, RootedPageId>>,
 }
 
@@ -90,7 +90,7 @@ impl UrlAliasRegistry {
         let Some(dropped) = self.repository.drop_shadowed(canonical_path)? else {
             return Ok(None);
         };
-        // Load again to match the JVM server's second snapshot read. Preserve the remaining entries' order;
+        // Load the view again rather than reusing the probe's snapshot. Preserve the remaining entries' order;
         // `swap_remove` would move the last entry into the gap.
         let mut next = IndexMap::clone(&self.load());
         next.shift_remove(canonical_path);

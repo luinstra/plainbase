@@ -11,8 +11,8 @@ use std::sync::Arc;
 use axum::{Router, body::Body, response::Response};
 use http::{Method, Request, StatusCode, header};
 use plainbase_domain::{
+    compat::decode_to_string,
     content::TreePath,
-    kt::decode_to_string,
     page::PageId,
     repository::{IdMapRepository, RetirementRepository, Supersession},
     root::{

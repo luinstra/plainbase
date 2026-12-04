@@ -1,9 +1,6 @@
 //! The git history provider's reads over awkward real histories and hostile repository config, its `prepare` before the
-//! first read, and the startup gate over an object-mode mirror and an old git: the remaining read tests of
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`, the native suite
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitObjectBootGateNativeTest.kt` and the gate half of
-//! `server/src/test/kotlin/com/plainbase/frameworks/cli/MigrationProposalBootProcessTest.kt`. Stored commits and refs are
-//! read back through the raw-git oracle.
+//! first read, and the startup gate over an object-mode mirror and an old git. Stored commits and refs are read back
+//! through the raw-git oracle.
 
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
@@ -218,8 +215,8 @@ fn diff_does_not_run_a_repo_local_external_diff_helper_no_ext_diff() {
     assert!(diff.unified_diff.contains("-first line"));
     assert!(diff.unified_diff.contains("+second line"));
 
-    // Not in the JVM test: the same diff without the provider's flags runs each helper, so their absence above means the
-    // flags disarmed them, not that they could not run.
+    // The same diff without the provider's flags runs each helper, so their absence above means the flags disarmed
+    // them, not that they could not run.
     git_ok(&exec, &["diff", &old, &new, "--", "docs/page.md"]);
     assert!(ext_sentinel.exists());
     git_ok(
@@ -259,7 +256,7 @@ fn last_commits_attributes_correctly_when_a_touching_commit_has_an_empty_message
     // The `log` variant is empty-safe too.
     let log = provider.log(&page(), None).unwrap();
     assert_eq!(log[0].sha, empty_message_commit);
-    // Not in the JVM test: a shifted parse still puts the newest SHA first, so the whole walk is checked as well.
+    // A shifted parse still puts the newest SHA first, so the whole walk is checked as well.
     assert_eq!(shas(&log), [empty_message_commit.as_str(), base.as_str()]);
     assert_eq!(log[0].message, "");
     assert_eq!(log[1].message, "base");
@@ -312,7 +309,7 @@ fn last_commits_log_follow_first_parent_traversal_a_side_branch_only_commit_is_n
 
 // A hostile `.git/config` setting `log.showSignature=true` and `gpg.program=<helper>` would make `git log` and `git show
 // -s` run the helper to verify a signed commit, on the read path. The executor's pinned `-c log.showSignature=false`
-// overrides the repository config on every invocation. As in the JVM test, every commit here is unsigned, and git
+// overrides the repository config on every invocation. Every commit here is unsigned, and git
 // verifies only a commit that carries a signature, so this test cannot fail for its title; the live check of the pin is
 // `the_pinned_config_keeps_history_reads_from_verifying_a_signed_commit_with_the_repository_gpg_program`.
 #[test]
@@ -344,7 +341,7 @@ fn history_reads_never_invoke_a_repo_configured_gpg_program_c_log_show_signature
     assert!(!gpg_sentinel.exists(), "the gpg.program helper ran");
 }
 
-// Not in the JVM suite: the live witness for the executor's `-c log.showSignature=false`. HEAD is a signed commit that
+// The live witness for the executor's `-c log.showSignature=false`. HEAD is a signed commit that
 // touches the page (signed by a stand-in that only emits a placeholder signature), and the repository config enables
 // signature display with a hostile verify program. The reads still list the commit, and the helper never runs.
 #[test]
@@ -450,8 +447,7 @@ fn gate_check_passes_over_a_present_but_incomplete_object_mode_mirror_dot_git_se
     );
 }
 
-// The gate half of the JVM process test: ordinary history boot refuses a git whose version probe reports 2.25.1, and
-// the refusal writes nothing. The `local migrate` envelope and its logging-level matrix are retired.
+// Ordinary history boot refuses a git whose version probe reports 2.25.1, and the refusal writes nothing.
 #[test]
 fn a_real_public_process_with_old_git_preserves_exact_typed_refusal_at_default_logging() {
     let repo = GitRepo::new();

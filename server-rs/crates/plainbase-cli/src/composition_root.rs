@@ -8,13 +8,13 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{AuthMode, ConfigValuePolicy, PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{ContentPathPolicy, ContentRead, TreePath};
 use plainbase_domain::discussion::{DiscussionIndex, PageRef};
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
     HistoryProviders, MissingHistoryProvider,
 };
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{FrontmatterParser, PageIndex};
 use plainbase_domain::principal::{
     PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenMinter, TokenSecretHasher,
@@ -63,16 +63,16 @@ use plainbase_protocol::DiscussionTransportFacade;
 use plainbase_security::{
     ApiTokenMinter, Argon2PasswordHasher, ProxyCsrf, TokenHasher, dummy_password_hash,
 };
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteApiTokenRepository, SqliteAuditRepository,
+    SqliteProposalRepository, SqliteRoleRepository, SqliteSessionRepository,
+    SqliteSetupTokenRepository, SqliteUserRepository,
+};
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootError, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use plainbase_store::security::load_or_create_proxy_csrf_key;
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-    SqlDelightProposalRepository, SqlDelightRoleRepository, SqlDelightSessionRepository,
-    SqlDelightSetupTokenRepository, SqlDelightUserRepository,
-};
 
 use crate::runtime::{
     BootRootSignalsError, ContentRepositories, IndexRuntimeError, IndexRuntimeFactory,
@@ -131,13 +131,13 @@ pub fn create_repository_module(
         Closer::new(move || close_driver(&owned).map_err(Into::into)),
     );
     Ok(RepositoryModule {
-        api_tokens: Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(&database))),
-        proposals: Arc::new(SqlDelightProposalRepository::new(Arc::clone(&database))),
-        roles: Arc::new(SqlDelightRoleRepository::new(Arc::clone(&database))),
-        audit: Arc::new(SqlDelightAuditRepository::new(Arc::clone(&database))),
-        users: Arc::new(SqlDelightUserRepository::new(Arc::clone(&database))),
-        sessions: Arc::new(SqlDelightSessionRepository::new(Arc::clone(&database))),
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(&database))),
+        api_tokens: Arc::new(SqliteApiTokenRepository::new(Arc::clone(&database))),
+        proposals: Arc::new(SqliteProposalRepository::new(Arc::clone(&database))),
+        roles: Arc::new(SqliteRoleRepository::new(Arc::clone(&database))),
+        audit: Arc::new(SqliteAuditRepository::new(Arc::clone(&database))),
+        users: Arc::new(SqliteUserRepository::new(Arc::clone(&database))),
+        sessions: Arc::new(SqliteSessionRepository::new(Arc::clone(&database))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(&database))),
         transactions: database.clone(),
         database,
         content: OnceLock::new(),
@@ -694,7 +694,7 @@ impl DiscussionListeners {
 #[derive(Debug)]
 pub struct DiscussionModule {
     pub database: Arc<DiscussionDb>,
-    pub rows: Arc<JdbcDiscussionRows>,
+    pub rows: Arc<SqliteDiscussionRows>,
     pub store: Arc<LocalDiscussionStore>,
     pub sync: Arc<DiscussionSyncState>,
     pub synced_index: Arc<SyncedDiscussionIndex>,
@@ -754,7 +754,7 @@ pub fn discussion_module(
                 store_availability.mark_unavailable(root, UnavailableCause::Vanished);
             }),
     );
-    let rows = Arc::new(JdbcDiscussionRows::new(Arc::clone(&database)));
+    let rows = Arc::new(SqliteDiscussionRows::new(Arc::clone(&database)));
     let sync = Arc::new(DiscussionSyncState::new(scope.iter().cloned()));
     let full_reads = Arc::new(DiscussionFullReads::new(store.clone()));
     let synced_index = Arc::new(SyncedDiscussionIndex::new(

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/PageId.kt`.
+//! A page's stable UUID identity.
 
 use uuid::Uuid;
 
@@ -19,14 +19,14 @@ pub struct PageId {
 
 uuid_id!(PageId, PageIdError);
 
-/// Why text or bytes are not a [`PageId`]. Each message is the Kotlin exception message.
+/// Why text or bytes are not a [`PageId`]. The messages keep Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageIdError {
     /// `require` was given text that [`PageId::of`] rejects.
     #[error("not a valid UUID: '{0}'")]
     InvalidUuid(String),
-    /// `from_byte_array` was given other than 16 bytes. The payload is the Kotlin stdlib's message, from
-    /// `kt::uuid_from_byte_array`.
+    /// `from_byte_array` was given other than 16 bytes. The payload is the message from
+    /// `compat::uuid_from_byte_array`.
     #[error("{0}")]
     WrongByteCount(String),
 }
@@ -69,9 +69,8 @@ mod tests {
     }
 
     #[test]
-    fn a_value_uuid_from_string_accepts_but_the_canonical_shape_rejects_is_treated_as_absent_a4() {
-        // `1-1-1-1-1` is accepted by the JDK's lenient `UUID.fromString` but is not canonical 8-4-4-4-12.
-        // The Kotlin test's JDK leniency probe has no Rust counterpart.
+    fn a_value_lenient_uuid_parsers_accept_but_the_canonical_shape_rejects_is_treated_as_absent() {
+        // `1-1-1-1-1` is accepted by lenient UUID parsers but is not canonical 8-4-4-4-12.
         assert_eq!(PageId::of("1-1-1-1-1"), None);
     }
 
@@ -102,12 +101,12 @@ mod tests {
         assert!(PageId::from_byte_array(&[0; 15]).is_err());
     }
 
-    // The tests below are not in the Kotlin suite. The acceptance set and the stdlib messages are tested
-    // where they are implemented, in `kt`; these pin that `PageId` passes them through.
+    // The acceptance set and the byte-count messages are tested where they are implemented, in `compat`;
+    // these pin that `PageId` passes them through.
 
     #[test]
-    fn errors_carry_the_kotlin_messages() {
-        // Expected messages from kotlin-stdlib 2.4.20 `Uuid.fromByteArray` and the Kotlin `require` text.
+    fn errors_carry_the_recorded_messages() {
+        // Expected messages recorded from Plainbase 0.7.
         assert_eq!(
             PageId::require("nope").unwrap_err().to_string(),
             "not a valid UUID: 'nope'"
@@ -125,8 +124,7 @@ mod tests {
         );
     }
 
-    /// The `PageId` half of PageIdColumnAdapterTest's "a known UUID encodes to exactly its msb||lsb
-    /// big-endian 16 bytes", with its input. The adapter itself is not ported yet.
+    /// A known UUID encodes to exactly its msb||lsb big-endian 16 bytes, the stored BLOB form.
     #[test]
     fn a_known_uuid_is_exactly_its_msb_lsb_big_endian_16_bytes() {
         let id = PageId::require("00112233-4455-6677-8899-aabbccddeeff").unwrap();
@@ -139,8 +137,7 @@ mod tests {
         );
     }
 
-    /// The `PageId` half of RootNameIdOverlapTest's "the deterministic 32-hex overlap witness is rejected":
-    /// the root-name guard rejects this witness because it is a page id. `RootName` is not ported yet.
+    /// The deterministic 32-hex overlap witness is a page id, which is why the root-name guard rejects it.
     #[test]
     fn the_32_hex_overlap_witness_is_a_page_id() {
         assert_eq!(
@@ -150,15 +147,14 @@ mod tests {
     }
 
     proptest! {
-        /// The `PageId` half of RootNameIdOverlapTest's "every generated 32-hex page-id shape is rejected as a
-        /// root name", with its generator (`[0-9a-f]{32}`).
+        /// Every 32-hex shape (`[0-9a-f]{32}`) is a page id, which is why the root-name guard rejects them all.
         #[test]
         fn every_generated_32_hex_string_is_a_page_id(hex32 in "[0-9a-f]{32}") {
             prop_assert!(PageId::of(&hex32).is_some());
         }
 
-        /// The `PageId` half of PageIdColumnAdapterTest's "encode equals msb||lsb for arbitrary UUIDs and
-        /// decode(encode) is the identity", with its generators (two arbitrary longs).
+        /// The bytes are msb||lsb for arbitrary UUIDs (two arbitrary `i64` halves), and decoding them gives the
+        /// id back.
         #[test]
         fn bytes_equal_msb_lsb_for_arbitrary_uuids_and_decode_is_the_inverse(msb: i64, lsb: i64) {
             let id = PageId::of_uuid(Uuid::from_u64_pair(msb as u64, lsb as u64));

@@ -12,7 +12,7 @@ use axum::{
     response::Response,
 };
 use http::{HeaderValue, Method, Request, StatusCode, header};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Agent, Principal};
 use plainbase_domain::root::{HistoryMode, RootName};
@@ -146,7 +146,7 @@ pub async fn error_body(response: Response) -> Result<Map<String, Value>, BoxErr
     let text = if response.headers().contains_key(header::CONTENT_TYPE) {
         read_assertions::body_as_text(response).await?
     } else {
-        kt::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?)
+        compat::decode_to_string(&to_bytes(response.into_body(), usize::MAX).await?)
     };
     let mut body: Map<String, Value> = serde_json::from_str(&text)?;
     match body.remove("error") {

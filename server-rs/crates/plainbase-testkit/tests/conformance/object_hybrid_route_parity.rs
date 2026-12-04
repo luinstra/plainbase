@@ -13,12 +13,12 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{Request, StatusCode, header};
+use plainbase_domain::compat::decode_to_string;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
     TreePath, WatchCallbacks, WatchHandle,
 };
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt::decode_to_string;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::repository::{DirtyPageRepository, IdMapRepository, Supersession};

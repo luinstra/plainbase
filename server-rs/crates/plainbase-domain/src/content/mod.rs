@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.content`.
+//! Content roots, tree paths, path coding and the content store port.
 //!
 //! Private modules are re-exported through `crate::content`.
 

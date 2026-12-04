@@ -14,12 +14,12 @@ use std::thread;
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult, ScanIssue,
     ScanResult, StoreRead, TreePath, TreePathError, WatchCallbacks, WatchHandle,
 };
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::model::{IdentityIssue, WriteOutcome};
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::EditGrant;

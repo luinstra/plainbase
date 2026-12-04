@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/PageIndexView.kt`.
+//! The read-only lookup and URL seam the link resolver resolves against (PB-LINK-1).
 
 use crate::content::TreePath;
 
@@ -40,7 +40,7 @@ pub trait PageIndexView: Send + Sync {
     /// implement it. Any real index, and the fixture stub, MUST override it, or the rescue classification is a
     /// no-op. The port shape is frozen, so this stays a defaulted method rather than a required one; the obligation
     /// is documented instead.
-    // SectionView and FixtureIndexStub use the JVM server's full Unicode lowercase mapping, despite the
+    // SectionView and FixtureIndexStub use full Unicode lowercase (`compat::lowercase`), despite the
     // ASCII wording above. Implementations must preserve that behavior; the default performs no mapping.
     fn case_insensitive_matches(&self, _path: &TreePath) -> Vec<TreePath> {
         Vec::new()
@@ -83,7 +83,7 @@ mod tests {
         }
     }
 
-    // No Kotlin test exercises the defaults directly. The empty rescue scan is the silent downgrade the trait
+    // The empty rescue scan is the silent downgrade the trait
     // documents: a stub that does not override it still compiles and reports nothing.
     #[test]
     fn default_methods_delegate_display_url_and_return_no_rescue_candidates() {

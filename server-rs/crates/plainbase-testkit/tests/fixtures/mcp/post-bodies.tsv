@@ -1,8 +1,8 @@
 # Captured POST bodies and approved responses. - means no Content-Type.
 # The response body is a JSON string so embedded newlines and SSE terminators are literal bytes after decoding.
 # case	request body	status	content type	response body as JSON string
-malformed-json	{"jsonrpc":	400	text/plain; charset=UTF-8	"Error handling message {\"jsonrpc\":: Cannot read Json element because of unexpected end of the input at path: $\nJSON input: {\"jsonrpc\":"
-batch	[{"jsonrpc":"2.0","method":"tools/list","id":1}]	400	text/plain; charset=UTF-8	"Error handling message [{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":1}]: Element class kotlinx.serialization.json.JsonArray is not a JsonObject"
+malformed-json	{"jsonrpc":	400	text/plain; charset=UTF-8	"Error handling message {\"jsonrpc\":: unexpected end of the JSON input"
+batch	[{"jsonrpc":"2.0","method":"tools/list","id":1}]	400	text/plain; charset=UTF-8	"Error handling message [{\"jsonrpc\":\"2.0\",\"method\":\"tools/list\",\"id\":1}]: JSON-RPC batch requests are not supported"
 nesting-129	{"jsonrpc":"2.0","method":"tools/list","id":1,"params":{"extra":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}}	400	text/plain; charset=UTF-8	"Invalid message: JSON nesting exceeds 127 containers"
 empty-object	{}	415	-	"fail to deserialize request body unrecognized JSON-RPC message"
 arguments-null	{"jsonrpc":"2.0","method":"tools/call","id":1,"params":{"name":"read_page","arguments":null}}	200	text/event-stream	"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":{\\\"code\\\":\\\"invalid_page_id\\\",\\\"message\\\":\\\"Not a canonical-shape UUID: ''\\\"}}\"}],\"isError\":true}}\n\n"

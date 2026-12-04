@@ -1,8 +1,8 @@
 //! Validation of edit and create proposal requests shared by REST and MCP.
 
 use indexmap::IndexSet;
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::{Create, Edit, ProposeCommand};
@@ -38,10 +38,10 @@ pub fn parse_propose_command(
     let rationale = wire_utf8(&request.rationale);
     // Shared field validation.
     // The whitespace set for blank fields includes U+001C through U+001F and excludes U+0085.
-    if kt::is_blank(&proposed_content) {
+    if compat::is_blank(&proposed_content) {
         return ProposeCommandParse::invalid("proposed_content must not be empty");
     }
-    if kt::is_blank(&rationale) {
+    if compat::is_blank(&rationale) {
         return ProposeCommandParse::invalid("rationale must not be blank");
     }
     match wire_utf8(&request.operation).as_str() {
@@ -71,13 +71,13 @@ fn parse_edit_command(
     // required authoritative field for a new page leaks nothing.
     let raw_root = request.root.as_ref().map(wire_utf8);
     let edit_root = raw_root.as_deref().and_then(RootName::of);
-    if raw_page_id.as_deref().is_none_or(kt::is_blank) {
+    if raw_page_id.as_deref().is_none_or(compat::is_blank) {
         return ProposeCommandParse::invalid("an edit requires page_id");
     }
     let Some(page_id) = page_id else {
         return ProposeCommandParse::invalid("page_id is not a valid UUID");
     };
-    let Some(base_hash) = base_hash.filter(|hash| !kt::is_blank(hash)) else {
+    let Some(base_hash) = base_hash.filter(|hash| !compat::is_blank(hash)) else {
         return ProposeCommandParse::invalid("an edit requires base_hash");
     };
     if !is_content_hash(&base_hash) {
@@ -140,7 +140,7 @@ fn parse_create_command(
         };
     };
     let raw_target_path = request.target_path.as_ref().map(wire_utf8);
-    let Some(raw_target_path) = raw_target_path.filter(|path| !kt::is_blank(path)) else {
+    let Some(raw_target_path) = raw_target_path.filter(|path| !compat::is_blank(path)) else {
         return ProposeCommandParse::invalid("a create requires target_path");
     };
     // Security: the wire target_path goes through TreePath::of, so a `..`, absolute, empty or NUL path is structurally

@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/DesktopServeProcessTest.kt`.
+//! Process-level contracts of the desktop-managed `serve`.
 //!
 //! Runs Cargo's production CLI against disposable state and an ephemeral listener.
 
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -164,7 +164,7 @@ fn managed_child_echoes_its_bound_identity_and_eof_releases_the_data_dir_lock() 
     assert_eq!(primitive_content(&ready, "protocol")?, "1");
     assert_eq!(primitive_content(&ready, "nonce")?, DESKTOP_NONCE);
     assert_eq!(
-        kt::to_long_or_null(&primitive_content(&ready, "pid")?),
+        compat::to_long_or_null(&primitive_content(&ready, "pid")?),
         Some(i64::from(child.process.id()))
     );
     assert_eq!(
@@ -186,7 +186,7 @@ fn managed_child_echoes_its_bound_identity_and_eof_releases_the_data_dir_lock() 
     assert!(health.contains("200 OK"), "{health}");
     let instance = primitive_content(&ready, "instanceId")?;
     assert!(
-        kt::lowercase(&health).contains(&format!("x-plainbase-instance: {instance}")),
+        compat::lowercase(&health).contains(&format!("x-plainbase-instance: {instance}")),
         "{health}"
     );
     assert!(health.contains("\"available\":true"), "{health}");
@@ -440,7 +440,7 @@ fn primitive_content<'a>(frame: &'a Map<String, Value>, key: &str) -> io::Result
 }
 
 fn ready_port(frame: &Map<String, Value>) -> io::Result<u16> {
-    kt::to_int_or_null(&primitive_content(frame, "port")?)
+    compat::to_int_or_null(&primitive_content(frame, "port")?)
         .and_then(|port| u16::try_from(port).ok())
         .ok_or_else(|| io::Error::other("ready frame port is not a socket port"))
 }
@@ -471,12 +471,12 @@ fn desktop_http(
         if input.read_until(b'\n', &mut response)? == 0 {
             return Err(io::Error::other(format!(
                 "connection ended before response: {}",
-                kt::decode_to_string(&response)
+                compat::decode_to_string(&response)
             )));
         }
     }
 
-    let head = kt::decode_to_string(&response);
+    let head = compat::decode_to_string(&response);
     if method == "GET" && path == "/healthz" && head.contains("200 OK") {
         let length = head.split("\r\n").find_map(|line| {
             let (name, value) = line.split_once(": ")?;
@@ -495,7 +495,7 @@ fn desktop_http(
             return Err(io::Error::other("response body exceeds test limit"));
         }
         input.take(remaining as u64).read_to_end(&mut response)?;
-        return Ok(kt::decode_to_string(&response));
+        return Ok(compat::decode_to_string(&response));
     }
     Ok(head)
 }
@@ -789,7 +789,7 @@ impl Drop for DesktopChild {
 type CapturedOutput = Arc<Mutex<Vec<u8>>>;
 
 fn captured_text(output: &CapturedOutput) -> String {
-    kt::decode_to_string(&output.lock().unwrap_or_else(PoisonError::into_inner))
+    compat::decode_to_string(&output.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 fn retain(output: &CapturedOutput, bytes: &[u8], cap: usize) {
@@ -814,7 +814,7 @@ fn drain_stdout(
                     "ready line too large",
                 ));
             }
-            Ok(_) if bytes[0] == b'\n' => break Ok(kt::decode_to_string(&line)),
+            Ok(_) if bytes[0] == b'\n' => break Ok(compat::decode_to_string(&line)),
             Ok(_) => line.push(bytes[0]),
             Err(error) => break Err(error),
         }

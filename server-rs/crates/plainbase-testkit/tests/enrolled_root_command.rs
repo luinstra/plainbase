@@ -106,7 +106,10 @@ pub fn root_fixture(
         let mut roots = Vec::with_capacity(names.len());
         for name in names {
             let root_name = RootName::of(name).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidInput, "Required value was null.")
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("invalid root name '{name}'"),
+                )
             })?;
             let directory = world.extra(name)?;
             roots.push(Root::new(

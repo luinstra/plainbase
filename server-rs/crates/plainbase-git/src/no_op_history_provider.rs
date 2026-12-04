@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/NoOpHistoryProvider.kt`.
+//! The history provider for Git mode off.
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::content::TreePath;
@@ -119,7 +119,7 @@ mod tests {
         // Preparation creates no repository and starts no process; the startup gate always succeeds.
         NoOpHistoryProvider.prepare().unwrap();
         NoOpHistoryProvider.gate_check().unwrap();
-        // As in Kotlin, this directory is not passed to the provider, so this checks only its absence.
+        // This directory is never passed to the provider, so this checks only its absence.
         assert!(!root.join(".git").exists());
     }
 

@@ -36,7 +36,7 @@ use plainbase_domain::{
 use plainbase_fs::{LocalContentStore, LocalDiscussionStore, close_file};
 use plainbase_guard::DiscussionReadProjection;
 use plainbase_protocol::{DiscussionItemDto, DiscussionListDto};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_testkit::DiscussionWorld;
 use serde_json::{Value, json};
 use support::discussion_grant_for_tests;
@@ -723,8 +723,8 @@ fn projector(
     )
 }
 
-fn id_map() -> Arc<SqlDelightIdMapRepository> {
-    Arc::new(SqlDelightIdMapRepository::new(Arc::new(
+fn id_map() -> Arc<SqliteIdMapRepository> {
+    Arc::new(SqliteIdMapRepository::new(Arc::new(
         DatabaseFactory::create_in_memory_driver().unwrap(),
     )))
 }
@@ -746,7 +746,7 @@ fn discussion_reads(
 fn projection_with(
     world: &DiscussionWorld,
     reads: Arc<DiscussionReads>,
-    id_map: Arc<SqlDelightIdMapRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
     store: Option<Arc<dyn ContentStore>>,
 ) -> DiscussionReadProjection {
     let absence = Arc::new(AbsenceClassifier::new(

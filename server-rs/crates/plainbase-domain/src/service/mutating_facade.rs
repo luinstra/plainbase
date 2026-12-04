@@ -12,7 +12,7 @@ use crate::principal::Principal;
 use crate::root::RootName;
 
 /// The guarded MUTATING surface, the one choke point for writes. Every method takes a [`Principal`] and calls the
-/// matching `PolicyService.check*` FIRST, which mints an unforgeable typed grant on success, records the pre-effect audit row,
+/// matching `PolicyService::check_*` FIRST, which mints an unforgeable typed grant on success, records the pre-effect audit row,
 /// and fails with `AccessDenied` on deny. It then delegates to the raw mutator WITH the grant. The mutator REQUIRES the
 /// grant, so a bypassed check is a compile error. The action and resource pair is INTRINSIC to each method (`save` is
 /// always EDIT on the page id, `create` always CREATE on "page", `write_asset` EDIT on the asset path, `rescan` and
@@ -29,7 +29,7 @@ pub trait MutatingFacade: Send + Sync {
         false
     }
 
-    /// EDIT: `PolicyService.checkEdit` FIRST (audited: a denied save writes the denied-EDIT row BEFORE any read), THEN
+    /// EDIT: `PolicyService::check_edit` FIRST (audited: a denied save writes the denied-EDIT row BEFORE any read), THEN
     /// the snapshot resolution + the PB-WRITE-1 id-tamper validation + `WritePipeline.write(grant, ...)`, all inside the
     /// facade so the route NEVER does a read-check ahead of the audited edit-check. The route hands the RAW
     /// [`SaveRequest`] (id + base_hash + the exact submitted bytes); the facade resolves the page's current path from the
@@ -37,7 +37,7 @@ pub trait MutatingFacade: Send + Sync {
     /// with `AccessDenied` BEFORE this returns; an allowed edit on a missing page is [`SaveResult::PageNotFound`]).
     ///
     /// # Errors
-    /// `Denied` from `checkEdit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the root and absence
+    /// `Denied` from `check_edit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the root and absence
     /// gates. `Internal` for a pipeline or proposal failure.
     // The HTTP guard maps Denied to 401/403 and AmbiguousPageId to 409, with root and absence errors using their
     // dedicated responses. Other failures reach the catch-all 500.
@@ -47,11 +47,11 @@ pub trait MutatingFacade: Send + Sync {
     /// CREATE: agent direct-commit-vs-degrade (DIRECT_PUT) OR a straight pipeline create (PROPOSAL_APPLY / Human /
     /// Anonymous). Returns a [`CreateOutcome`] the route maps to status: a direct create's pipeline outcome, a degrade to
     /// a create-proposal (202), or a degrade refusal (400). The apply path passes [`WriteOrigin::ProposalApply`] to
-    /// bypass the agent glob decision entirely. Kotlin defaults `origin` to [`WriteOrigin::DirectPut`] (the create route
-    /// relies on it); Rust has no default argument, so every caller passes it.
+    /// bypass the agent glob decision entirely. `origin` has no default: every caller passes it, and the create route
+    /// passes [`WriteOrigin::DirectPut`].
     ///
     /// # Errors
-    /// `Denied` from `checkCreate`, `RootUnavailable` from the availability gate, `Internal` for a pipeline or proposal
+    /// `Denied` from `check_create`, `RootUnavailable` from the availability gate, `Internal` for a pipeline or proposal
     /// failure.
     // The HTTP guard maps Denied to 401/403 and RootUnavailable to 503; other failures reach the catch-all 500.
     fn create(
@@ -62,13 +62,13 @@ pub trait MutatingFacade: Send + Sync {
     ) -> Result<CreateOutcome, ServiceError>;
 
     /// EDIT: the WHOLE asset write under one check: resolve the page's folder from the snapshot, the stale-page recheck,
-    /// the no-clobber `ContentStore.writeAssetExclusive(grant, ...)`, and (on a fresh or orphan write) the post-write
+    /// the no-clobber `ContentStore::write_asset_exclusive(grant, ...)`, and (on a fresh or orphan write) the post-write
     /// `IndexBuilder.rebuild()` that makes the asset reachable. Returns an [`AssetWriteOutcome`] the route maps to status.
     /// All raw-mutator and snapshot access stays INSIDE the facade impl. `filename` is the route-validated single segment
     /// (the facade composes the path), and `hasher` is the frozen content hash.
     ///
     /// `expected_root` is the `?root=` pin: `None` resolves the page's owning root id_map-first. A present pin is
-    /// durable-validated (registered-and-live) AFTER `checkEdit`, so an unregistered or non-owner pin answers the audited
+    /// durable-validated (registered-and-live) AFTER `check_edit`, so an unregistered or non-owner pin answers the audited
     /// 404 PageMissing rather than leaking registration pre-auth.
     ///
     /// It carries NO default, deliberately. It is a write-path SAFETY input, and the only value a default could take is
@@ -77,7 +77,7 @@ pub trait MutatingFacade: Send + Sync {
     /// `None` where unpinned is genuinely right, so the choice is visible at the call site.
     ///
     /// # Errors
-    /// `Denied` from `checkEdit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the gates and the
+    /// `Denied` from `check_edit`. `AmbiguousPageId`, `RootUnavailable` and `AbsenceUnverified` from the gates and the
     /// on-disk recheck. `Internal` for a write or rebuild failure that is not contained as an outcome.
     // The HTTP guard maps errors as for save. Rebuild failures after the asset write are contained inside the
     // facade as WrittenButUnindexed.
@@ -91,20 +91,20 @@ pub trait MutatingFacade: Send + Sync {
         expected_root: Option<&RootName>,
     ) -> Result<AssetWriteOutcome, ServiceError>;
 
-    /// MANAGE: `PolicyService.checkManage`, then `IndexBuilder.rebuild(grant)` (the admin rescan).
+    /// MANAGE: `PolicyService::check_manage`, then `IndexBuilder::rebuild(grant)` (the admin rescan).
     ///
     /// # Errors
-    /// `Denied` from `checkManage`, and whatever the rebuild fails with.
+    /// `Denied` from `check_manage`, and whatever the rebuild fails with.
     // The admin route's HTTP guard maps these failures to their response envelopes.
     fn rescan(&self, principal: &Principal) -> Result<Arc<PageIndex>, ServiceError>;
 
-    /// MANAGE: `PolicyService.checkManage` (fails with `AccessDenied` on deny), then the single-flighted
-    /// `IndexBuilder.rebuildSearchIndex(grant)`. The single-flight flag lives INSIDE the impl (never exposed to a route):
+    /// MANAGE: `PolicyService::check_manage` (fails with `AccessDenied` on deny), then the single-flighted
+    /// `IndexBuilder::rebuild_search_index(grant)`. The single-flight flag lives INSIDE the impl (never exposed to a route):
     /// a concurrent call returns [`ReindexResult::InFlight`]; otherwise [`ReindexResult::Done`] with the page count.
-    /// Blocking JDBC: the route runs this on `Dispatchers.IO`.
+    /// Blocking database work: the route runs it off the async runtime.
     ///
     /// # Errors
-    /// `Denied` from `checkManage`, and whatever `rebuild_search_index` fails with.
+    /// `Denied` from `check_manage`, and whatever `rebuild_search_index` fails with.
     // The admin route's HTTP guard maps these failures. The implementation releases the single-flight flag
     // even when rebuilding fails.
     fn reindex(&self, principal: &Principal) -> Result<ReindexResult, ServiceError>;
@@ -120,7 +120,7 @@ pub trait MutatingFacade: Send + Sync {
 /// identity).
 ///
 /// `expected_root` pins WHICH root's page this save is allowed to touch, and it is NEVER trusted blind: the facade
-/// durable-validates every pin through `PageRootResolver.resolvePinned` (registered-and-live) and fails CLOSED, so a pin
+/// durable-validates every pin through `PageRootResolver::resolve_pinned` (registered-and-live) and fails CLOSED, so a pin
 /// that no longer binds the id reads as GONE from the pinned root rather than walking the write into whichever root now
 /// holds it (ADR-0012: the same id may be live under SEVERAL roots at once, so an id alone does not name a file; two
 /// checkouts of one repo hold byte-identical files, so `base_hash` would not have caught the difference).
@@ -144,8 +144,8 @@ pub struct SaveRequest {
 }
 
 impl SaveRequest {
-    /// The Kotlin constructor with `author`, `committer` and `origin` at their defaults (`null`, `null`, `DIRECT_PUT`).
-    /// `expected_root` has no default and stays a parameter.
+    /// A request with no `author` or `committer` and origin [`WriteOrigin::DirectPut`]. `expected_root` has no default
+    /// and stays a parameter.
     pub fn new(
         page_id: PageId,
         base_hash: String,
@@ -181,7 +181,7 @@ pub enum WriteOrigin {
     ProposalApply,
 }
 
-/// The outcome of [`MutatingFacade::save`]. A DENIED edit never reaches here: the facade's `checkEdit` fails with
+/// The outcome of [`MutatingFacade::save`]. A DENIED edit never reaches here: the facade's `check_edit` fails with
 /// `AccessDenied` (audited) first. The two facade-resolved pre-pipeline outcomes ([`SaveResult::PageNotFound`] and
 /// [`SaveResult::IdMismatch`]) are split from [`SaveResult::Written`], so the route maps each to its frozen status WITHOUT
 /// doing its own read.
@@ -191,14 +191,14 @@ pub enum SaveResult {
     PageNotFound,
     /// The submitted body's frontmatter `id:` denotes a DIFFERENT identity than the page's on-disk id: 422 (a rename).
     IdMismatch,
-    /// The edit reached the pipeline. The outcome is mapped through the frozen `toWire`.
+    /// The edit reached the pipeline. The outcome is mapped through the frozen `to_wire`.
     Written(WriteOutcome),
     /// An agent COMMIT write OUTSIDE `agentDirectCommit.globs` was degraded to a proposal (202 Accepted).
     DegradedToProposal {
         proposal_id: ProposalId,
         unified_diff: String,
     },
-    /// The degrade's `proposeEdit` hit a stale base_hash or a missing target: 400 stale_base (no proposal stored).
+    /// The degrade's `propose_edit` hit a stale base_hash or a missing target: 400 stale_base (no proposal stored).
     DegradeStaleBase,
 }
 
@@ -215,7 +215,7 @@ pub enum CreateOutcome {
         proposal_id: ProposalId,
         unified_diff: String,
     },
-    /// The degrade's `proposeCreate` refused the blob (FrontmatterPatcher): 400 invalid_create_content. The create route
+    /// The degrade's `propose_create` refused the blob (FrontmatterPatcher): 400 invalid_create_content. The create route
     /// composes valid bytes, so the degrade path does not hit this in practice; it is present for total mapping.
     InvalidContent(String),
 }
@@ -262,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn save_request_new_fills_the_kotlin_defaults_and_keeps_the_pin_explicit() {
+    fn save_request_new_fills_the_defaults_and_keeps_the_pin_explicit() {
         let page_id =
             PageId::require("0197bbbb-0000-7000-8000-000000000003").expect("valid page id");
         let request = SaveRequest::new(page_id, "base".to_owned(), b"body".to_vec(), None);

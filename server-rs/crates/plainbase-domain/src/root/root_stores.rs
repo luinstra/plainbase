@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootStores.kt`.
+//! The per-root content stores and their object manifest sources.
 
 use std::sync::Arc;
 
@@ -10,9 +10,8 @@ use crate::service::RootStoreError;
 
 /// One root's content store, and its object manifest source when the root is object-backed.
 ///
-/// Kotlin finds the manifest source with `byRoot[root] as? ObjectManifestProvider`: the object-backed store class is
-/// both. A Rust trait object cannot be cast to another trait, so the composition root hands over the same store a
-/// second time, as `ObjectManifestProvider`, and `None` for a local root.
+/// An object-backed store is also its own manifest source, but a trait object cannot be cast to another trait, so the
+/// composition root hands over the same store a second time, as `ObjectManifestProvider`, and `None` for a local root.
 #[derive(Clone)]
 pub struct RootStoreEntry {
     pub store: Arc<dyn ContentStore>,
@@ -46,7 +45,7 @@ impl RootStores {
         })
     }
 
-    /// The store for `root`, or `None` for an unregistered root: Kotlin's `runCatching { stores[root] }`.
+    /// The store for `root`, or `None` for an unregistered root.
     pub fn find(&self, root: &RootName) -> Option<&Arc<dyn ContentStore>> {
         self.by_root.get(root).map(|entry| &entry.store)
     }

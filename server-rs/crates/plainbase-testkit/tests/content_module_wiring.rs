@@ -26,9 +26,9 @@ use plainbase_cli::{
 use plainbase_config::{
     ConfigLoader, PlainbaseConfig, RootsConfig, RootsOrigin, StorageBackend, StorageConfig,
 };
+use plainbase_domain::compat;
 use plainbase_domain::content::{ContentStore, TreePath};
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{Stage, StoreError, Supersession};
 use plainbase_domain::root::{
@@ -39,7 +39,7 @@ use plainbase_objectstore::{
     ObjectContentStoreFactory, ObjectDirtyCheck, ObjectStoreClient, RowsAtStartProvider,
     S3ObjectClient,
 };
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
@@ -438,7 +438,7 @@ fn assert_missing_local_store(config: &PlainbaseConfig, root: &RootName, message
         &error,
         ContentModuleError::PreparedStore(RootBootPreparationError::MissingLocalStore(name)) if name == root
     ));
-    let chain = kt::error_chain(&error);
+    let chain = compat::error_chain(&error);
     assert!(chain.contains(message), "{chain}");
 }
 

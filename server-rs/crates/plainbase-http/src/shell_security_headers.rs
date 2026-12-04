@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{HeaderValue, header};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 
@@ -117,7 +117,7 @@ fn is_inline_executable(attrs: &str) -> bool {
         let (_, [content_type]) = captures.extract();
         // Empty and absent types are classic scripts. JSON and other data blocks cannot execute.
         matches!(
-            kt::lowercase(kt::trim(content_type)).as_str(),
+            compat::lowercase(compat::trim(content_type)).as_str(),
             "" | "module"
                 | "text/javascript"
                 | "application/javascript"
@@ -129,5 +129,5 @@ fn is_inline_executable(attrs: &str) -> bool {
 
 #[must_use]
 pub fn bundled_shell_html(frontend: &EmbeddedFrontend) -> Option<String> {
-    bundle_resource_bytes(frontend, "index.html").map(kt::decode_to_string)
+    bundle_resource_bytes(frontend, "index.html").map(compat::decode_to_string)
 }

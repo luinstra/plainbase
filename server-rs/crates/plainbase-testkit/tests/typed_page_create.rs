@@ -11,7 +11,7 @@ use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{Request, StatusCode, header};
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::page::{FrontmatterParser, PageId};
 use plainbase_domain::principal::{Agent, Human, Principal};
 use plainbase_domain::repository::{

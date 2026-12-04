@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/model/LinkOutcome.kt`.
+//! The frozen result of resolving a Markdown link or image target (PB-LINK-1).
 
 use crate::content::TreePath;
 
@@ -10,9 +10,7 @@ use crate::content::TreePath;
 /// and the broken-reason classes are part of the frozen PB-LINK-1 surface; the HTML wrapper markup that renders
 /// them is explicitly NOT frozen.
 ///
-/// Kotlin nests the resolved variants under a `Resolved` interface that shares `url`. Here they are flat, with
-/// [`LinkOutcome::resolved_url`] standing in for the shared accessor, because no Kotlin code names a resolved
-/// subtype as a type: every site is an `is` check or a constructor.
+/// The resolved variants are flat; [`LinkOutcome::resolved_url`] reads the `url` they share.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LinkOutcome {
     /// An internal page target. `page` is the resolved page's path; `url` is the page's canonical `/{root}/...`
@@ -64,7 +62,7 @@ pub enum BrokenReason {
 }
 
 impl BrokenReason {
-    /// Declaration order, as Kotlin `BrokenReason.entries`.
+    /// Every reason, in declaration order.
     pub const ENTRIES: [BrokenReason; 6] = [
         BrokenReason::Missing,
         BrokenReason::CaseMismatch,
@@ -91,7 +89,7 @@ impl BrokenReason {
 mod tests {
     use super::*;
 
-    // No Kotlin test pins these strings directly; they are the frozen PB-LINK-1 values from LinkOutcome.kt.
+    // The frozen PB-LINK-1 wire values.
     #[test]
     fn broken_reason_wire_values_are_the_frozen_strings() {
         let wire: Vec<&str> = [
@@ -145,8 +143,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite. The expected urls are what the compiled Kotlin `Resolved.Asset(...).url` and
-    // `Resolved.Anchor(...).url` return for the same values.
+    // The expected urls are what Plainbase 0.7 returned for the same asset and anchor values.
     #[test]
     fn resolved_url_is_the_url_of_the_asset_and_anchor_arms() {
         let asset = TreePath::require("img/logo.png").expect("valid path");

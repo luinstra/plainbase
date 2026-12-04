@@ -14,7 +14,7 @@ use plainbase_cli::lifecycle::ServerRunControl;
 use plainbase_cli::runtime::ServerOpeners;
 use plainbase_cli::{RunFailureSource, RunOutcome, ServingGitBundleDr, exit_code, run_server};
 use plainbase_config::{PlainbaseConfig, RootsConfig, RootsOrigin};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName};
 use plainbase_domain::service::{RebuildScheduler, RootStoreError};
@@ -23,7 +23,7 @@ use plainbase_git::{GitExecutor, Restored};
 use plainbase_http::HttpFailure;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, StopLatch};
-use plainbase_store::sqldelight::AppDb;
+use plainbase_store::app_db::AppDb;
 use plainbase_testkit::write_page;
 
 use git_oracle::GitOracle;
@@ -536,7 +536,7 @@ fn occupied_loopback_bind_closes_the_already_constructed_http_server()
             )?;
 
             assert!(all_messages(boot_error(&outcome)?).any(|message| {
-                let message = kt::lowercase(&message);
+                let message = compat::lowercase(&message);
                 message.contains("bind") || message.contains("address")
             }));
             assert!(matches!(*occupied.lock().unwrap(), Some(Ok(_))));

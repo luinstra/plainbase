@@ -12,8 +12,8 @@ use axum::response::Response;
 use http::{Request, StatusCode};
 use hyper::server::conn::http1;
 use indexmap::IndexMap;
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, Supersession};
 use plainbase_domain::root::{RootName, RootedPath};
@@ -124,7 +124,7 @@ fn get_api_v1_search_matches_the_frozen_sentinel_single_hit_golden_score_normali
                     .chain(doc.aliases)
                     .collect::<Vec<_>>()
                     .join("\n");
-                if kt::lowercase(&haystack).contains(SENTINEL_TERM) {
+                if compat::lowercase(&haystack).contains(SENTINEL_TERM) {
                     matching += 1;
                 }
             }

@@ -16,8 +16,8 @@ use http::{HeaderValue, Request, Uri, header};
 use indexmap::IndexMap;
 use plainbase_cli::proposal_id_provider;
 use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock, error_chain};
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::{Clock, SystemClock, error_chain};
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use plainbase_domain::repository::{
     AgentMode, Role, RoleRepository, StoreError, UserRepository, UserRow,

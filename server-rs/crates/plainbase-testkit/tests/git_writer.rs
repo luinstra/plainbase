@@ -1,7 +1,5 @@
-//! Ports of the discussion writer and write pipeline tests over a real git repository and `IndexHarness`, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`,
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/WritePipelineGitConcurrencyTest.kt` and
-//! `server/src/test/kotlin/com/plainbase/domain/service/IndexBuilderHistoryCoherenceTest.kt`.
+//! The discussion writer, write-pipeline concurrency and index-history coherence over a real git repository and
+//! `IndexHarness`.
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;
@@ -23,6 +21,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::discussion::{
     Anchor, Comment, CommentId, CommentRecord, DiscussionCodec, DiscussionId, DiscussionRead,
@@ -30,7 +29,6 @@ use plainbase_domain::discussion::{
     FrontmatterExtras, PageRef, StoreWrite,
 };
 use plainbase_domain::history::{CommitOutcome, HistoryChange, HistoryError, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::model::WriteOutcome;
 use plainbase_domain::principal::grant_for_tests;
 use plainbase_domain::repository::DirtyPageRepository;
@@ -287,7 +285,7 @@ fn each_action_is_one_prefixed_commit_touching_only_its_discussion() -> TestResu
     ];
     for (commit, (action, paths)) in additions.iter().rev().zip(expected) {
         assert_eq!(
-            kt::trim_end(&kt::decode_to_string(&commit.message)),
+            compat::trim_end(&compat::decode_to_string(&commit.message)),
             format!("discussion: {action} {}", id.value())
         );
         assert_eq!(oracle.changed_paths(commit), paths, "{action}");
@@ -352,7 +350,7 @@ fn purging_an_uncommitted_file_logs_that_there_is_no_audit_commit() -> TestResul
     assert!(matches!(written, StoreWrite::Written(_)), "{written:?}");
     let oracle = GitOracle::open(env.root());
     let old_head = oracle.resolve("HEAD");
-    // The provider's own logger at INFO, as the JVM test attaches to its class logger.
+    // The provider's own logger at INFO.
     let capture = LogCapture::new(Level::INFO, Some("git_cli_history_provider"));
     let outcome = tracing::subscriber::with_default(capture.clone(), || {
         write(&env.writer(None), purge(&id, &comment_id(101)))
@@ -441,7 +439,7 @@ fn a_refused_edit_restores_raw_bytes_and_leaves_head_unchanged() -> TestResult {
         .comment_id
         .expect("a start writes its first comment");
     let comment_path = discussion_path(&started.id, &comment_entry(&started_comment));
-    let rewritten = kt::decode_to_string(&fs::read(env.root().join(&comment_path))?)
+    let rewritten = compat::decode_to_string(&fs::read(env.root().join(&comment_path))?)
         .replacen("format:", "x_mood: \"calm\"\nformat:", 1)
         .replace('\n', "\r\n");
     write_page(env.root(), &comment_path, &rewritten)?;
@@ -505,7 +503,7 @@ fn a_page_save_cannot_land_inside_a_discussion_commit() -> TestResult {
     let pipeline = env.pipeline();
     let page = env.page_ref(0);
     let page_bytes = env.page_bytes(0);
-    let edited = kt::decode_to_string(&page_bytes)
+    let edited = compat::decode_to_string(&page_bytes)
         .replace("# Page 0", "# Edited 0")
         .into_bytes();
     let save_intent = WriteIntent {
@@ -526,8 +524,8 @@ fn a_page_save_cannot_land_inside_a_discussion_commit() -> TestResult {
     let saver = thread::Builder::new()
         .name("page-save".to_owned())
         .spawn(move || pipeline.write(&grant_for_tests(), &save_intent))?;
-    // Rust exposes no blocked thread state, so the JVM check that the saver is BLOCKED on the monitor becomes: after a
-    // bounded window the page is unchanged on disk, which the save's compare-and-swap would already have written had
+    // Rust exposes no blocked thread state, so the check that the saver waits on the monitor is: after a bounded
+    // window the page is unchanged on disk, which the save's compare-and-swap would already have written had
     // it not been waiting for the monitor the discussion commit holds. A host too slow to reach that write in the
     // window would pass falsely; it cannot fail falsely.
     thread::sleep(Duration::from_millis(250));
@@ -584,7 +582,7 @@ fn concurrent_page_saves_and_discussion_comments_all_commit() -> TestResult {
             root: ROOT,
             path: page.path.clone(),
             base_hash: CitationFactory.content_hash(&bytes),
-            bytes: kt::decode_to_string(&bytes)
+            bytes: compat::decode_to_string(&bytes)
                 .replace(&format!("# Page {index}"), &format!("# Saved {index}"))
                 .into_bytes(),
             author: None,
@@ -631,8 +629,8 @@ fn concurrent_page_saves_and_discussion_comments_all_commit() -> TestResult {
         match result {
             Saved::Page(Ok(outcome)) => pages.push(outcome),
             Saved::Comment(Ok(outcome)) => comments.push(outcome),
-            Saved::Page(Err(failure)) => failures.push(kt::error_chain(&failure)),
-            Saved::Comment(Err(failure)) => failures.push(kt::error_chain(&failure)),
+            Saved::Page(Err(failure)) => failures.push(compat::error_chain(&failure)),
+            Saved::Comment(Err(failure)) => failures.push(compat::error_chain(&failure)),
         }
     }
     assert_eq!(failures, Vec::<String>::new());
@@ -733,7 +731,7 @@ fn two_pages_saved_through_the_monitor_both_commit_no_index_lock_two_one_file_co
         .collect::<Result<Vec<_>, _>>()?;
     go.wait();
     for thread in threads {
-        // As in the JVM test, the outcomes are judged by what git recorded.
+        // The outcomes are judged by what git recorded.
         let _outcome = join_within(thread, Duration::from_secs(30));
     }
 

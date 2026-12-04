@@ -12,9 +12,9 @@ use plainbase_cli::{
     repository_module,
 };
 use plainbase_config::PlainbaseConfig;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::discussion::{DiscussionId, DiscussionIndex};
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::root::{
     HistoryMode, Root, RootAvailability, RootBackend, RootName, RootRegistry, RootStoreEntry,
     RootStores,

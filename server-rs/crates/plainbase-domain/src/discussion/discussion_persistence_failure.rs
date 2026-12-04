@@ -1,9 +1,9 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionPersistenceFailure.kt`.
+//! The error for a failed discussions.db read or write.
 
 use std::error::Error;
 
 /// A discussions.db read or write failed with a SQL error, which is kept as the source. Only SQL failures
-/// are wrapped by DiscussionDb's writing, tryWriting and read helpers and by the JDBC row adapter.
+/// are wrapped, by DiscussionDb's writing, try_writing and read helpers and by `SqliteDiscussionRows`.
 ///
 /// The cause is type-erased because the domain crate cannot name the store's error types.
 #[derive(Debug, thiserror::Error)]

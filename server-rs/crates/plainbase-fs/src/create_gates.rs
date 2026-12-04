@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/CreateGates.kt`.
+//! Read-only gates a page create must pass before anything is written to a local root.
 
 use std::collections::VecDeque;
 use std::io;
@@ -6,10 +6,10 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use plainbase_domain::compat;
 use plainbase_domain::content::{ContentPathPolicy, Nfc, TreePath};
-use plainbase_domain::kt;
 
-use crate::{FOLDER_META_NAME, GlobError, IgnoreRules, JdkGlob, absolute_normalized};
+use crate::{FOLDER_META_NAME, GlobError, IgnoreGlob, IgnoreRules, absolute_normalized};
 
 /// Read-only checks shared by local writes and remote authorities' local mirrors.
 /// Refusal has no filesystem side effects; callers create missing directories only after all gates pass.
@@ -210,7 +210,7 @@ impl CreateGates {
             for entry in entries {
                 let entry = entry?;
                 if entry.file_name().is_some_and(|name| {
-                    Nfc::normalize(&kt::decode_to_string(name.as_bytes())) == want
+                    Nfc::normalize(&compat::decode_to_string(name.as_bytes())) == want
                 }) {
                     return Ok(true);
                 }
@@ -223,7 +223,7 @@ impl CreateGates {
     #[must_use]
     fn nfc_equivalent_child(&self, dir: &Path, segment: &str) -> Option<PathBuf> {
         let prefix =
-            kt::decode_to_string(dir.strip_prefix(&self.root).ok()?.as_os_str().as_bytes());
+            compat::decode_to_string(dir.strip_prefix(&self.root).ok()?.as_os_str().as_bytes());
         with_directory_stream(dir, |entries| {
             let mut winner: Option<PathBuf> = None;
             for entry in entries {
@@ -231,7 +231,7 @@ impl CreateGates {
                 let Some(name) = child.file_name() else {
                     continue;
                 };
-                let name = kt::decode_to_string(name.as_bytes());
+                let name = compat::decode_to_string(name.as_bytes());
                 if Nfc::normalize(&name) == segment && self.is_scan_eligible(&child, &prefix)
                     // Unsigned raw filename bytes choose the same collision winner as scan, without
                     // allocating comparison keys. A loser subtree must never receive a new page.
@@ -261,7 +261,7 @@ impl CreateGates {
         let Some(name) = child.file_name() else {
             return false;
         };
-        let name = kt::decode_to_string(name.as_bytes());
+        let name = compat::decode_to_string(name.as_bytes());
         let relative = if dir_prefix.is_empty() {
             name.clone()
         } else {
@@ -304,7 +304,7 @@ fn effective_path(target: &Path, root_real: &Path) -> Option<TreePath> {
     for segment in missing {
         physical.push(segment);
     }
-    TreePath::of(&kt::decode_to_string(
+    TreePath::of(&compat::decode_to_string(
         physical
             .strip_prefix(root_real)
             .ok()?
@@ -346,7 +346,7 @@ pub fn with_directory_stream_glob<T>(
     glob: &str,
     body: impl FnOnce(&mut dyn Iterator<Item = io::Result<PathBuf>>) -> io::Result<T>,
 ) -> Result<T, DirectoryStreamError> {
-    let matcher = JdkGlob::new(glob)?;
+    let matcher = IgnoreGlob::new(glob)?;
     Ok(with_directory_stream(dir, |entries| {
         let mut filtered = entries.filter_map(|entry| match entry {
             Err(error) => Some(Err(error)),
@@ -531,7 +531,7 @@ mod tests {
     // APFS refuses undecodable UTF-8 filenames; byte-preserving Unix filesystems can expose them.
     #[cfg(target_os = "linux")]
     #[test]
-    fn undecodable_parent_names_are_reused_with_the_jvm_replacement_spelling() {
+    fn undecodable_parent_names_are_reused_with_the_replacement_character_spelling() {
         use std::os::unix::ffi::OsStringExt;
         let root = tempfile::tempdir().unwrap();
         let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
@@ -547,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_paths_use_the_jvm_replacement_spelling_for_undecodable_components() {
+    fn effective_paths_use_the_replacement_character_spelling_for_undecodable_components() {
         use std::os::unix::ffi::OsStringExt;
         let corpus = include_str!("../tests/fixtures/store-read/undecodable.hex");
         assert_eq!(corpus.lines().count(), 1);

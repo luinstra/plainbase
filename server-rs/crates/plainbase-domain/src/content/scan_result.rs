@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/ScanResult.kt`.
+//! The outcome of a content store tree scan.
 
 use crate::content::{ContentFile, ContentFolder, TreePath};
 
@@ -9,7 +9,7 @@ use crate::content::{ContentFile, ContentFolder, TreePath};
 /// recorded only as issues. Each [`ContentFile`] retains its raw on-disk name so reads reach the winner's
 /// bytes, never a name re-derived from the NFC path.
 ///
-/// Kotlin defaults `complete` to true; Rust has no default arguments, so every construction names it.
+/// Every construction names `complete` explicitly.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ScanResult {
     pub files: Vec<ContentFile>,

@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/RebuildScheduler.kt`.
+//! Debounced, single-flight index rebuilds driven by watch events, over a one-shot alarm port.
 
 use std::any::Any;
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
-use crate::kt::{self, Clock, error_chain};
+use crate::compat::{self, Clock, error_chain};
 
 /// The work an [`Alarm`] runs once its delay has passed.
 pub type AlarmAction = Box<dyn FnOnce() + Send>;
@@ -13,15 +13,14 @@ pub type AlarmAction = Box<dyn FnOnce() + Send>;
 /// One-shot timer port: runs `action` about `delay_millis` from now. Faked in tests, real thread in production.
 ///
 /// `RebuildScheduler` and `AnchorPrecompute` call `after` while holding their own lock, and every action they schedule
-/// takes that lock again. A Kotlin monitor is reentrant and a std `Mutex` is not, so an implementation must never run
+/// takes that lock again. A std `Mutex` is not reentrant, so an implementation must never run
 /// `action` on the calling thread before `after` returns, must not wait in `after` for `action`, and must run it
 /// without holding any lock `after` takes. A threaded alarm may start `action` on its own thread before `after`
 /// returns; for those two callers the action then waits for the caller's lock. `DiscussionReparseExecutor` calls
 /// `after` outside its lock: its recovery slot records a fire during scheduling and re-posts it, and its other actions
 /// find their token already reserved.
 ///
-/// An action can panic; the production alarm keeps running later actions afterwards, as the Kotlin `ExecutorAlarm`'s
-/// scheduled executor records a throwing task's failure in its discarded future and moves on.
+/// An action can panic; the production alarm keeps running later actions afterwards.
 pub trait Alarm: Send + Sync {
     fn after(
         &self,
@@ -29,8 +28,7 @@ pub trait Alarm: Send + Sync {
         action: AlarmAction,
     ) -> Result<(), Box<dyn Error + Send + Sync>>;
 
-    /// Stops an alarm that owns a thread. Kotlin's schedulers call `(alarm as? AutoCloseable)?.close()`, and an alarm
-    /// that is not `AutoCloseable` (a test lambda) skips it, which this default does.
+    /// Stops an alarm that owns a thread. An alarm with nothing to stop (a test fake) keeps this no-op default.
     fn close(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
         Ok(())
     }
@@ -86,7 +84,7 @@ impl RebuildScheduler {
     pub const DEBOUNCE_MILLIS: i64 = 500;
     pub const MAX_LATENCY_MILLIS: i64 = 5_000;
 
-    /// A scheduler on Kotlin's default clock, `System::currentTimeMillis`.
+    /// A scheduler on the wall clock, in milliseconds since the Unix epoch.
     pub fn new(
         rebuild: impl Fn() -> Result<(), Box<dyn Error + Send + Sync>> + Send + Sync + 'static,
         alarm: Arc<dyn Alarm>,
@@ -94,7 +92,7 @@ impl RebuildScheduler {
         Self::with_clock(rebuild, current_time_millis, alarm)
     }
 
-    /// Kotlin's `clock` argument: milliseconds, from any source.
+    /// A scheduler on `clock`: milliseconds, from any source.
     pub fn with_clock(
         rebuild: impl Fn() -> Result<(), Box<dyn Error + Send + Sync>> + Send + Sync + 'static,
         clock: impl Fn() -> i64 + Send + Sync + 'static,
@@ -154,7 +152,7 @@ impl RebuildScheduler {
         if state.armed {
             return Ok(());
         }
-        // Elapsed-time subtraction wraps, as the JVM server's signed 64-bit arithmetic does.
+        // Elapsed-time subtraction wraps in signed 64-bit arithmetic rather than panicking on overflow.
         let delay = Self::deadline(pending).wrapping_sub(now).max(0);
         let this = Weak::clone(&self.this);
         self.alarm.after(
@@ -179,7 +177,7 @@ impl RebuildScheduler {
 
     /// The fire time of the pending rebuild: debounce-quiet, but never later than the cap after the first event.
     fn deadline(pending: PendingEvents) -> i64 {
-        // Deadline addition wraps, as the JVM server's signed 64-bit arithmetic does.
+        // Deadline addition wraps in signed 64-bit arithmetic rather than panicking on overflow.
         pending
             .last
             .wrapping_add(Self::DEBOUNCE_MILLIS)
@@ -205,7 +203,7 @@ impl RebuildScheduler {
             state.running = true;
         }
         // Contain and log rebuild errors and panics, then reset `running` so an unwind cannot leave the
-        // liveness flag set. This matches the JVM server and does not fix a rebuild that never returns.
+        // liveness flag set. This does not fix a rebuild that never returns.
         // Out-of-memory and stack-overflow failures abort the process, so they cannot reach the reset.
         match panic::catch_unwind(AssertUnwindSafe(|| (self.rebuild)())) {
             Ok(Ok(())) => {}
@@ -238,13 +236,13 @@ impl RebuildScheduler {
     }
 }
 
-/// Kotlin's `System.currentTimeMillis()`: milliseconds since the Unix epoch.
+/// The wall clock in milliseconds since the Unix epoch.
 fn current_time_millis() -> i64 {
-    kt::epoch_millis(kt::SystemClock.now())
+    compat::epoch_millis(compat::SystemClock.now())
 }
 
-/// A caught panic as an error, for the containment points that treat it as Kotlin treats a RuntimeException. The payload
-/// carries only the message; the location is the panic hook's to log.
+/// A caught panic as an error, for the containment points that contain it like any other failure. The payload carries
+/// only the message; the location is the panic hook's to log.
 pub(super) fn panic_message(payload: Box<dyn Any + Send>) -> Box<dyn Error + Send + Sync> {
     let message = super::support::panic_text(&*payload, "a panic without a message");
     format!("panicked: {message}").into()
@@ -448,7 +446,7 @@ mod tests {
     fn a_throwing_rebuild_is_contained_the_scheduler_keeps_serving_the_next_event() {
         let time = fake_time();
         let (scheduler, attempts) = counting(&time, |attempt| {
-            // Kotlin's `error(...)`: a translated check, so a panic here.
+            // The first rebuild panics.
             if attempt == 1 {
                 panic!("rebuild blew up (deliberately)");
             }
@@ -463,7 +461,7 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 
-    // Not in the Kotlin suite: the `Err` a rebuild returns is contained like the panic above.
+    // The `Err` a rebuild returns is contained like the panic above.
     #[test]
     fn a_failing_rebuild_is_contained_and_the_scheduler_keeps_serving_the_next_event() {
         let time = fake_time();
@@ -501,7 +499,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite: `close` reaches an alarm that has a close of its own, after the scheduler is closed, and
+    // `close` reaches an alarm that has a close of its own, after the scheduler is closed, and
     // passes its failure on.
     #[test]
     fn close_closes_the_alarm_after_the_scheduler_and_returns_its_failure() {
@@ -579,8 +577,8 @@ mod tests {
         )
     }
 
-    // Not in the Kotlin suite, where a failed `alarm.after` leaves the scheduler armed for good: here `schedule`
-    // returns the failure, the scheduler disarms, and the next event arms it again.
+    // A failed `alarm.after` must not leave the scheduler armed for good: `schedule` returns the failure, the
+    // scheduler disarms, and the next event arms it again.
     #[test]
     fn a_failed_alarm_is_returned_from_schedule_and_the_next_event_arms_again() {
         let time = fake_time();
@@ -601,7 +599,7 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite: the re-arm after later events pushed the debounce out fails on the alarm thread, where
+    // The re-arm after later events pushed the debounce out fails on the alarm thread, where
     // nothing can return it, so it is logged; the next event arms again.
     #[test]
     fn a_failed_re_arm_from_the_alarm_is_logged_and_the_next_event_arms_again() {
@@ -623,7 +621,7 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::SeqCst), 1);
     }
 
-    // Not in the Kotlin suite: the follow-up arm for events that landed during a rebuild fails on the alarm thread, is
+    // The follow-up arm for events that landed during a rebuild fails on the alarm thread, is
     // logged, and the next event arms again.
     #[test]
     fn a_failed_follow_up_arm_after_a_rebuild_is_logged_and_the_next_event_arms_again() {
@@ -656,7 +654,7 @@ mod tests {
         assert_eq!(rebuilds.load(Ordering::SeqCst), 2);
     }
 
-    // Not in the Kotlin suite: the log text of a contained failure carries every cause.
+    // The log text of a contained failure carries every cause.
     #[test]
     fn the_source_chain_names_every_cause_in_order() {
         let failure = DiscussionReadFailed::with_cause(
@@ -674,7 +672,6 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_panic_message_keeps_a_str_or_string_payload() {
         let text = panic::catch_unwind(|| panic!("static text")).unwrap_err();
@@ -691,7 +688,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite: the default clock is the wall clock in milliseconds.
+    // The default clock is the wall clock in milliseconds.
     #[test]
     fn the_default_clock_reads_the_wall_clock_in_milliseconds() {
         let before = time::OffsetDateTime::now_utc().unix_timestamp() * 1_000;

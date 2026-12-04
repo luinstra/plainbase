@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionLayout.kt`.
+//! Discussion file layout: the reserved collection root, the marker and comment file names, and their size caps.
 
 use super::CommentId;
 use crate::content::Nfc;
@@ -16,7 +16,7 @@ pub enum EntryName {
     Comment(Comment),
 }
 
-/// Kotlin `EntryName.Comment`: a comment entry, named `<comment-id>.md`.
+/// A comment entry, named `<comment-id>.md`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Comment {
     pub id: CommentId,
@@ -56,12 +56,12 @@ impl EntryName {
     }
 }
 
-/// Kotlin `Nfc.normalize(segment).equals(RESERVED_COLLECTION_ROOT, ignoreCase = true)`.
-// The JVM compares UTF-16 units equal after upper-casing, or after upper- then lower-casing, so U+0130 and
-// U+0131 match `i` and U+017F matches `s`. Against this ASCII target those are the only non-ASCII matches: a run of the
-// compiled Kotlin over every BMP character at each of the ten positions accepted exactly the ASCII case pair (the dot
-// alone at position 0), plus those three (JDK 25.0.2). A supplementary character never matches, so counting chars
-// equals Kotlin's UTF-16 length check. NFC uses the pinned Unicode 16.0 tables (see `Nfc`).
+/// Whether a segment names the reserved collection root: its NFC form equals `RESERVED_COLLECTION_ROOT`, ignoring case.
+// Characters match when equal after upper-casing, or after upper- then lower-casing, so U+0130 and U+0131 match `i`
+// and U+017F matches `s`. Against this ASCII target those are the only non-ASCII matches: Plainbase 0.7, run over every
+// BMP character at each of the ten positions, accepted exactly the ASCII case pair (the dot alone at position 0) plus
+// those three, so existing trees reserve the same names. A supplementary character never matches, so counting chars
+// suffices. NFC uses the pinned Unicode 16.0 tables (see `Nfc`).
 pub fn is_reserved_top_segment(segment: &str) -> bool {
     let normalized = Nfc::normalize(segment);
     normalized.chars().count() == RESERVED_COLLECTION_ROOT.len()
@@ -83,7 +83,6 @@ mod tests {
 
     const ID: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
 
-    // Not in the Kotlin suite.
     #[test]
     fn entry_names_parse_the_marker_and_canonical_comment_ids_only() {
         assert_eq!(EntryName::parse("discussion.md"), Some(EntryName::Marker));
@@ -108,9 +107,9 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected values from the compiled Kotlin `isReservedTopSegment` on JDK 25.0.2.
+    // Expected values recorded from Plainbase 0.7.
     #[test]
-    fn reserved_top_segments_match_the_jvm_case_folding() {
+    fn reserved_top_segments_ignore_case_including_dotted_i_dotless_i_and_long_s() {
         let reserved = [
             ".plainbase",
             ".PLAINBASE",
@@ -142,7 +141,7 @@ mod tests {
         for segment in unreserved {
             assert!(!is_reserved_top_segment(segment), "{segment:?}");
         }
-        // The per-position sets the Kotlin run accepted over the whole BMP.
+        // The per-position sets Plainbase 0.7 accepted over the whole BMP.
         let accepted: [&[char]; 10] = [
             &['.'],
             &['P', 'p'],

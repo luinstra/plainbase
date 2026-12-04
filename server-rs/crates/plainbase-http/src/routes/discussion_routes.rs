@@ -9,8 +9,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts};
+use plainbase_domain::compat;
 use plainbase_domain::discussion::{CommentId, DiscussionId};
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Principal, TOKEN_PREFIX};
 use plainbase_domain::root::ServerTopLevel;
@@ -393,7 +393,7 @@ async fn discussion_post(state: RouteState, mut request: Request, route: PostRou
         Ok(Some(bytes)) => bytes,
         Ok(None) => return respond_body_too_large(cap),
         Err(RequestBodyError::Short(error)) => {
-            tracing::debug!(error = %kt::error_chain(&error), "rejected short request body {uri}");
+            tracing::debug!(error = %compat::error_chain(&error), "rejected short request body {uri}");
             return error.into_response();
         }
         Err(RequestBodyError::Read(error)) => {
@@ -613,7 +613,7 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
     let Some(header) = headers.get(header::CONTENT_TYPE) else {
         return false;
     };
-    let header = kt::decode_to_string(header.as_bytes());
+    let header = compat::decode_to_string(header.as_bytes());
     let mut field = header.as_str();
     let mut media = "";
     // Content-Type takes the last comma-separated value and ignores its parameters.
@@ -621,8 +621,8 @@ fn is_json_content_type(headers: &HeaderMap) -> bool {
         media = take_media_range(&mut field, |_, _| {});
     }
     media.split_once('/').is_some_and(|(kind, subtype)| {
-        kt::trim(kind).eq_ignore_ascii_case("application")
-            && kt::trim(subtype).eq_ignore_ascii_case("json")
+        compat::trim(kind).eq_ignore_ascii_case("application")
+            && compat::trim(subtype).eq_ignore_ascii_case("json")
     })
 }
 
@@ -659,7 +659,7 @@ fn query_values(raw: &str) -> Result<HashMap<String, Vec<String>>, super::Malfor
         let (name, value) = field
             .split_once('=')
             .map_or((field, None), |(name, value)| (name, Some(value)));
-        let name = kt::trim(name);
+        let name = compat::trim(name);
         if name.is_empty() {
             continue;
         }
@@ -668,7 +668,7 @@ fn query_values(raw: &str) -> Result<HashMap<String, Vec<String>>, super::Malfor
             .entry(name.to_ascii_lowercase())
             .or_insert_with(|| (name.into_owned(), Vec::new()));
         if let Some(value) = value {
-            supplied.push(decode_query_component(kt::trim(value), true)?.into_owned());
+            supplied.push(decode_query_component(compat::trim(value), true)?.into_owned());
         }
     }
     // Fold names while collecting duplicates, then keep the first spelling for the discussion grammar.

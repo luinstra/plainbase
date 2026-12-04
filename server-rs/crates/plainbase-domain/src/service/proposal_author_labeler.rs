@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/ProposalAuthorLabeler.kt`.
+//! Propose-time author attribution for proposals.
 
 use std::sync::Arc;
 
@@ -266,7 +266,6 @@ mod tests {
         assert!(tokens.calls.lock().unwrap().is_empty());
     }
 
-    // Not in the Kotlin suite: the agent and anonymous arms have no Kotlin test of their own.
     #[test]
     fn agent_label_comes_from_the_token_or_its_id_and_anonymous_is_the_synthetic_triple() {
         let users = Arc::new(FakeUsers::default());

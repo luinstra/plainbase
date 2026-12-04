@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/AbsenceClassifier.kt`.
+//! The 404-vs-503 rule for absent reads, decided against the durable id map.
 //!
 //! The tests module also holds the in-test fakes later service units share, as `login_service`'s tests share
 //! `setup_service`'s: `tests::FakeContentStore` and the in-memory id map `tests::MemIdMap`.
@@ -71,7 +71,7 @@ impl AbsenceClassifier {
 
     /// Read `target` from `store` and classify it - the shape almost every consumer wants.
     ///
-    /// The store is read first, even for a target the policy hides, as Kotlin evaluates the read before it classifies.
+    /// The store is read first, even for a target the policy hides: the read always happens before classification.
     /// A store failure passes through unchanged, so an `Io` stays a root-loss candidate; an id map failure becomes
     /// `Other`.
     // Reader failures reach the scan's root-loss classifier, the precompute retry, the boot reconcile's
@@ -190,7 +190,7 @@ pub struct AbsenceUnverified {
 }
 
 impl AbsenceUnverified {
-    /// Kotlin's secondary constructor: the subject is the rooted path's tree path.
+    /// The carrier for `target`: the subject is the rooted path's tree path.
     pub fn at(target: &RootedPath) -> Self {
         Self {
             root: target.root.clone(),
@@ -217,7 +217,7 @@ impl Error for AbsenceUnverified {}
 pub(crate) mod tests {
     //! Besides this file's tests, two in-test fakes for the service units after this one. [`FakeContentStore`] scripts
     //! a scan and classified reads per path (bytes, a downed root, an IO failure); [`MemIdMap`] stands in for the app
-    //! database's id map (the Kotlin tests run on in-memory SQLite).
+    //! database's id map.
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, MutexGuard};
@@ -239,7 +239,7 @@ pub(crate) mod tests {
     pub(crate) enum FakeRead {
         Bytes(Vec<u8>),
         RootDown,
-        /// An `IOException` on a live root, as the message of the `Io` the read returns.
+        /// An I/O failure on a live root, as the message of the `Io` the read returns.
         Io(String),
     }
 
@@ -510,7 +510,7 @@ pub(crate) mod tests {
         RootedPath { root, path }
     }
 
-    /// AbsenceClassifierTest's `bound`: `doc.md` in the primary root.
+    /// `doc.md` in the primary root.
     fn bound() -> RootedPath {
         rooted(RootName::PRIMARY, doc())
     }
@@ -571,7 +571,7 @@ pub(crate) mod tests {
         }
     }
 
-    // ---- the rule itself, in the one place it exists (AbsenceClassifierTest.kt) ----
+    // ---- the rule itself, in the one place it exists ----
 
     #[test]
     fn the_classifier_decides_on_the_index_and_on_nothing_else_bound_absence_unknown_unbound_confirmed_absent()
@@ -628,7 +628,7 @@ pub(crate) mod tests {
         );
     }
 
-    // ---- Rust-only: every Err path and the read order ----
+    // ---- every Err path and the read order ----
 
     // Every scripted read listed by the fake's scan is classified.
     #[test]
@@ -859,7 +859,6 @@ pub(crate) mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_rooted_path_gives_its_root_and_its_tree_path() {
         let target = RootedPath {

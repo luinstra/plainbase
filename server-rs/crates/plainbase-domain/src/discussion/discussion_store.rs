@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionStore.kt`.
+//! The filesystem port for a discussion's raw files, and the results it reports.
 
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -41,7 +41,7 @@ pub trait DiscussionStore: Send + Sync {
 
     fn stamp(&self, root: &RootName, id: &DiscussionId) -> Result<Option<Stamp>, RootStoreError>;
 
-    /// DiscussionBoot passes 24 hours as min_age, matching the JVM server's default. Duration enforces
+    /// DiscussionBoot passes 24 hours as min_age. Duration enforces
     /// the local store's nonnegative-age requirement.
     fn sweep_boot_residue(
         &self,
@@ -59,7 +59,7 @@ pub trait DiscussionStore: Send + Sync {
     }
 
     /// Reads every entry, or only the named ones when `only` is given.
-    // The local store only tests membership, but IndexSet preserves the JVM server's insertion order too.
+    // The local store only tests membership; IndexSet also keeps the caller's insertion order.
     fn read(
         &self,
         root: &RootName,
@@ -74,7 +74,7 @@ pub trait DiscussionStore: Send + Sync {
     ) -> Result<EntryListing, RootStoreError>;
 
     /// Read a name already validated by a membership scan, with the same path and entry guards as `read`.
-    // Kotlin passes `setOf(name)`, a one-element set, so its order cannot matter.
+    // A one-element set, so its order cannot matter.
     fn read_known_entry(
         &self,
         root: &RootName,
@@ -122,7 +122,7 @@ pub enum EntryListing {
     Present(Present),
 }
 
-/// Kotlin `EntryListing.Present`.
+/// A listed discussion: whether its marker exists, its comment entries and their count.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Present {
     pub marker_present: bool,
@@ -147,7 +147,7 @@ pub struct Tombstone {
     pub file_name: String,
 }
 
-// A Kotlin plain class, so equality is identity; no `PartialEq` is derived.
+// Entries to write are never compared by content, so no `PartialEq` is derived.
 #[derive(Debug)]
 pub struct EntryPut {
     pub name: EntryName,
@@ -236,7 +236,7 @@ pub struct BootTombstone {
     pub target_missing: bool,
 }
 
-// `RawEntry` has identity equality in Kotlin, so this derives neither `PartialEq` nor `Clone`.
+// `RawEntry` derives neither `PartialEq` nor `Clone`, so neither does this.
 #[derive(Debug)]
 pub enum EntriesRead {
     Absent,
@@ -251,13 +251,13 @@ pub enum EntriesRead {
     },
 }
 
-/// Kotlin `EntriesRead.Symlinked`.
+/// The read met a symbolic link, named by `entry`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Symlinked {
     pub entry: String,
 }
 
-/// Kotlin `EntriesRead.TooMany`: the listing count and the marker, read so its page id can still be reported.
+/// Too many entries: the listing count and the marker, read so its page id can still be reported.
 #[derive(Debug)]
 pub struct TooMany {
     pub count: i32,
@@ -274,22 +274,22 @@ pub enum StoreWrite {
     Failed(Failed),
 }
 
-/// Kotlin `StoreWrite.Written`.
+/// A completed write: the new version of each written entry, and its tombstone if one was left.
 // Preserve version insertion order because it appears in logged results, although the writer only looks up
-// names. Equality ignores order, as in the JVM server.
+// names. Equality ignores order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
     pub versions: IndexMap<EntryName, EntryVersion>,
     pub tombstone: Option<Tombstone>,
 }
 
-/// Kotlin `StoreWrite.Refused`.
+/// The store refused the write, with its reason.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Refused {
     pub reason: String,
 }
 
-/// Kotlin `StoreWrite.Failed`.
+/// The write failed.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Failed {
     pub cause: String,

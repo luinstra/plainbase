@@ -14,7 +14,7 @@ use plainbase_cli::cli::{CommandOutput, CommandOutputError, RootCommand, WriteIn
 use plainbase_config::{
     ConfigLoader, InvocationInputs, ManagedRootsFile, PlainbaseConfig, RootsOrigin,
 };
-use plainbase_domain::{kt, root::RootName};
+use plainbase_domain::{compat, root::RootName};
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use tempfile::TempDir;
 use tracing::Level;
@@ -458,7 +458,7 @@ fn t_cli_4_a_nesting_add_is_refused_and_nothing_lands_in_data_dir_but_the_lock_i
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .filter(|name| {
-            let name = kt::decode_to_string(name.as_encoded_bytes());
+            let name = compat::decode_to_string(name.as_encoded_bytes());
             name.ends_with(".tmp") || name.contains(".toml.")
         })
         .collect();
@@ -661,7 +661,7 @@ fn c04_06_removing_the_last_managed_root_refuses_while_a_regular_backup_preserve
                 .collect();
             format!("success:{:?}:{names:?}", loaded.roots.origin)
         }
-        Err(failure) => format!("failure:{}", kt::error_chain(failure.as_ref())),
+        Err(failure) => format!("failure:{}", compat::error_chain(failure.as_ref())),
     };
     let live_bytes_after = live_after
         .as_ref()
@@ -672,7 +672,9 @@ fn c04_06_removing_the_last_managed_root_refuses_while_a_regular_backup_preserve
     );
     assert_eq!(stdout, "");
     assert_eq!(
-        kt::lines(&stderr).filter(|line| !line.is_empty()).last(),
+        compat::lines(&stderr)
+            .filter(|line| !line.is_empty())
+            .last(),
         Some(
             "root remove: Resolve the old roots.conf.bak backup before removing the last managed root."
         )

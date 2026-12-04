@@ -1,12 +1,10 @@
-//! Ports of `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrActualCompletionTest.kt`, of the racing
-//! close-flush test in `GitBundleDrShipTest.kt` and of `GitPlumbingNoPorcelainTest.kt`, over a real git, the hybrid
-//! object fixture and the production source tree.
+//! The bundle DR's actual completion at close, the racing close flush, and the no-porcelain rule, over a real git, the
+//! hybrid object fixture and the production source tree.
 //!
-//! The JVM suite interrupted a direct ship and held its executor's helper observer. Nothing in the Rust server
-//! interrupts threads, so here a scheduled ship runs through a git stand-in whose first `bundle create` writes the
-//! bundle and then sleeps; the DR's real close stops it once the worker's shortened first grace runs out, and
-//! a test subscriber holds the ship where the executor logs its completion-pending warning, after the kill and before
-//! reaping returns.
+//! Nothing in the server interrupts threads, so a scheduled ship runs through a git stand-in whose first
+//! `bundle create` writes the bundle and then sleeps; the DR's real close stops it once the worker's shortened first
+//! grace runs out, and a test subscriber holds the ship where the executor logs its completion-pending warning, after
+//! the kill and before reaping returns.
 
 #[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
 pub mod fake_object_store;
@@ -302,12 +300,11 @@ fn start_close(
     (thread, closed)
 }
 
-// The JVM test interrupted a caller running the ship directly and held the executor's stdout drain helper after it
-// completed. Here the per-save hook dispatches the scheduled ship, the stand-in's first `bundle create` writes the
-// bundle and sleeps, and the real close requests the stop after the shortened grace; the executor kills the group and logs
-// the completion-pending warning before reaping, where the test subscriber holds the ship thread. Beyond the JVM test,
-// close's final flush then ships once through the stand-in's second `bundle create`. The restored interrupt flag has no
-// counterpart, and the executor drains its pipes on the calling thread, so there are no helper threads to observe.
+// The per-save hook dispatches the scheduled ship, the stand-in's first `bundle create` writes the bundle and sleeps,
+// and the real close requests the stop after the shortened grace; the executor kills the group and logs the
+// completion-pending warning before reaping, where the test subscriber holds the ship thread. Close's final flush then
+// ships once through the stand-in's second `bundle create`. The executor drains its pipes on the calling thread, so
+// there are no helper threads to observe.
 #[test]
 fn g4_interrupted_real_ship_retains_both_shared_locks_and_history_bundle_until_helper_confirmation()
 {
@@ -548,11 +545,9 @@ impl ShipDispatcher for HeldWorker {
     }
 }
 
-// Partial. The JVM test's ship executor had no job; here the worker runs one and then stays alive, apart from the ship
-// lock, until close's first grace warning, so the upload's checks observe the final flush waiting for the worker's
-// end. The final flush's upload fails, which only warns, so the alarm's failure stays close's primary. The JVM test's
-// `Error` primary, its identity checks and its second pass, where both failures were one object, are not applicable:
-// a final flush failure never enters close's result, and a Rust failure has no identity to compare.
+// The worker runs one job and then stays alive, apart from the ship lock, until close's first grace warning, so the
+// upload's checks observe the final flush waiting for the worker's end. The final flush's upload fails, which only
+// warns, so the alarm's failure stays close's primary: a final flush failure never enters close's result.
 #[test]
 fn g4_final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression() {
     let hybrid = HybridFixture::default();
@@ -747,10 +742,10 @@ fn porcelain_invocations(text: &str) -> Vec<String> {
         .collect()
 }
 
-// The JVM test scanned each file's lines; here the whole production text is scanned, because rustfmt puts a long
-// array's first element on its own line. A file's test module and comments are not production code.
+// The whole production text is scanned, not line by line, because rustfmt puts a long array's first element on its
+// own line. A file's test module and comments are not production code.
 #[test]
-fn git_plumbing_kt_git_bundle_dr_kt_and_git_cli_history_provider_kt_never_invoke_porcelain_git_add_or_git_commit()
+fn git_plumbing_git_bundle_dr_and_git_cli_history_provider_never_invoke_porcelain_git_add_or_git_commit()
  {
     let mut controls: Vec<(usize, &str, String)> = Vec::new();
     for line in PORCELAIN_CONTROLS.split('\n') {

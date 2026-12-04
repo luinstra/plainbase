@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.frameworks.scheduling`.
+//! Timer-thread scheduling behind the domain alarm port.
 
 mod executor_alarm;
 

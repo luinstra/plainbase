@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/Application.kt`.
+//! Boots, serves and tears down one configured server application.
 
 use std::error::Error;
 use std::fmt;
@@ -14,11 +14,11 @@ use plainbase_config::{
     AuthMode, ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
     StorageBackend, TransportSecurityPolicy,
 };
+use plainbase_domain::compat;
+use plainbase_domain::compat::Clock as _;
 use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchCoverage, WatchHandle};
 use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
 use plainbase_domain::history::{HistoryProvider, HistoryProviders};
-use plainbase_domain::kt;
-use plainbase_domain::kt::Clock as _;
 use plainbase_domain::repository::NoRetirements;
 use plainbase_domain::root::{
     BindingStatus, BootRefusal, DetachedRoots, Kind, ObservationEpoch, Root, RootAvailability,
@@ -112,7 +112,7 @@ pub fn run_server(
             .history
             .by_root
             .get(primary)
-            .ok_or_else(|| format!("Key {primary} is missing in the map."))?;
+            .ok_or_else(|| format!("no history provider for root '{primary}'"))?;
         if let Some(warning) = object_mode_git_disabled_warning(config, history.provider().as_ref())
         {
             tracing::warn!("{warning}");
@@ -168,7 +168,7 @@ pub fn run_server(
         // The ID map guard needs only app state and runs before touching the bucket or mirror.
         hydrate_object_mode(config, &boot, &content, output, &control, resources)?;
 
-        let now = kt::SystemClock.now();
+        let now = compat::SystemClock.now();
         repositories.sessions.prune(now)?;
         repositories.setup_tokens.prune(now)?;
         let proxy_csrf = proxy_csrf_for_serving(&repositories)?;
@@ -325,7 +325,7 @@ fn start_content_watcher(
     let availability = Arc::clone(&index.availability);
     let name = root.name.clone();
     callbacks.on_failure = Box::new(move |error| {
-        tracing::error!(error = %kt::error_chain(&error), "the watcher for root '{name}' died; marking it unavailable");
+        tracing::error!(error = %compat::error_chain(&error), "the watcher for root '{name}' died; marking it unavailable");
         availability.mark_unavailable(&name, UnavailableCause::WatcherFailed);
         Ok(())
     });
@@ -474,7 +474,7 @@ pub fn start_discussion_watcher(
             match sink() {
                 Ok(sink) => Arc::from(sink),
                 Err(error) => {
-                    tracing::warn!(error = %kt::error_chain(error.as_ref()), "discussion watcher sink could not be created for {}", path.display());
+                    tracing::warn!(error = %compat::error_chain(error.as_ref()), "discussion watcher sink could not be created for {}", path.display());
                     Arc::new(NoOpDiscussionSink)
                 }
             }
@@ -655,7 +655,7 @@ fn resolve_bind_address(config: &PlainbaseConfig) -> io::Result<SocketAddr> {
             address.parse::<Ipv6Addr>().is_ok()
         })
         .unwrap_or(host);
-    // The JVM prefers IPv4 by default and preserves resolver order within each family.
+    // Prefer IPv4, as Plainbase 0.7 did, keeping resolver order within each family.
     (host, port)
         .to_socket_addrs()?
         .min_by_key(SocketAddr::is_ipv6)
@@ -802,7 +802,7 @@ fn boot_operation_refusal(
     diagnostic: &str,
     error: BoxError,
 ) -> BoxError {
-    tracing::error!(error = %kt::error_chain(error.as_ref()), "{diagnostic}");
+    tracing::error!(error = %compat::error_chain(error.as_ref()), "{diagnostic}");
     refuse_serve(output, &error.to_string()).into()
 }
 
@@ -944,9 +944,9 @@ pub fn consume_root_boot_gate(
                 inputs
                     .availability
                     .mark_unavailable(&root, UnavailableCause::MissingAtBoot);
-                // Match the JVM's replacement of malformed path bytes in operator diagnostics.
+                // Operator diagnostics replace malformed path bytes with U+FFFD, once per malformed sequence.
                 let path =
-                    path.map(|path| kt::decode_to_string(path.as_os_str().as_encoded_bytes()));
+                    path.map(|path| compat::decode_to_string(path.as_os_str().as_encoded_bytes()));
                 let path = path.as_deref().unwrap_or("null");
                 tracing::warn!(
                     "root '{root}' is not available at {path}: it will serve 503 until the path is \
@@ -1033,7 +1033,7 @@ impl fmt::Display for RootGateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Availability(failure) => fmt::Display::fmt(failure, f),
-            Self::MissingProbe(root) => write!(f, "Key {root} is missing in the map."),
+            Self::MissingProbe(root) => write!(f, "no availability probe for root '{root}'"),
         }
     }
 }
@@ -1164,7 +1164,7 @@ pub fn detached_roots_refusal(
 
 fn sorted_names(roots: &IndexSet<RootName>) -> String {
     let mut names: Vec<_> = roots.iter().map(RootName::value).collect();
-    names.sort_unstable_by(|a, b| kt::cmp_utf16(a, b));
+    names.sort_unstable_by(|a, b| compat::cmp_utf16(a, b));
     names.join(", ")
 }
 
@@ -1205,8 +1205,8 @@ mod rust_only {
     use plainbase_git::Restored;
     use plainbase_http::{EngineFailureOwner, HttpServerControl};
     use plainbase_lifecycle::StopCause;
-    use plainbase_store::sqldelight::{
-        DatabaseFactory, SqlDelightIdMapRepository, SqlDelightRetirementRepository,
+    use plainbase_store::app_db::{
+        DatabaseFactory, SqliteIdMapRepository, SqliteRetirementRepository,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
     use tokio::sync::mpsc;
@@ -1446,7 +1446,7 @@ mod rust_only {
         };
         let page = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?;
         assert_eq!(
-            SqlDelightIdMapRepository::new(Arc::clone(&db)).bind(
+            SqliteIdMapRepository::new(Arc::clone(&db)).bind(
                 &path,
                 page,
                 true,
@@ -1512,7 +1512,7 @@ mod rust_only {
         ));
         assert!(rendered(&outcome)?.contains("content watching requires an explicit DATA_DIR"));
         let db = DatabaseFactory::create_driver(&config.app_database_path())?;
-        let observations = SqlDelightRetirementRepository::new(Arc::new(db)).observations()?;
+        let observations = SqliteRetirementRepository::new(Arc::new(db)).observations()?;
         assert!(
             !observations.contains_key(&RootName::PRIMARY),
             "{observations:?}"
@@ -2174,11 +2174,11 @@ mod tests {
 
     use indexmap::{IndexMap, IndexSet};
     use plainbase_config::{ConfigLoader, RootsConfig, RootsOrigin, StorageConfig};
+    use plainbase_domain::compat;
     use plainbase_domain::content::TreePath;
     use plainbase_domain::history::{
         Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError,
     };
-    use plainbase_domain::kt;
     use plainbase_domain::root::{HistoryMode, Root, RootBackend};
     use plainbase_git::NoOpHistoryProvider;
     use tracing::Level;
@@ -2382,7 +2382,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/root_boot_preparation/object-env.tsv"
         ));
-        let storage: Vec<(&str, &str)> = kt::lines(fixture)
+        let storage: Vec<(&str, &str)> = compat::lines(fixture)
             .filter_map(|line| line.split_once('\t'))
             .collect();
         assert_eq!(storage.len(), 5);
@@ -2441,7 +2441,7 @@ mod tests {
         assert_eq!(ship_calls.load(Ordering::SeqCst), 0);
     }
 
-    // Not in the Kotlin suite: the loop's two failures that are not verdicts.
+    // The loop's two failures that are not verdicts.
 
     #[test]
     fn a_failed_availability_check_stops_the_loop_as_an_error_and_never_becomes_a_verdict() {
@@ -2489,7 +2489,7 @@ mod tests {
     }
 
     #[test]
-    fn a_root_without_a_probe_stops_the_loop_with_the_missing_key_message() {
+    fn a_root_without_a_probe_stops_the_loop_naming_the_root() {
         let registry = RootRegistry::of(vec![
             local_root(
                 RootName::PRIMARY,
@@ -2505,7 +2505,10 @@ mod tests {
         let failure = root_gate_verdicts(&registry, &probes).unwrap_err();
 
         assert!(matches!(&failure, RootGateError::MissingProbe(root) if *root == extra()));
-        assert_eq!(failure.to_string(), "Key extra is missing in the map.");
+        assert_eq!(
+            failure.to_string(),
+            "no availability probe for root 'extra'"
+        );
         assert_eq!(*lock(&calls), ["docs:available", "docs:gate"]);
     }
 

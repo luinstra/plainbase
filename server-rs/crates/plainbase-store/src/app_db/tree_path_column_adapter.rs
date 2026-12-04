@@ -1,13 +1,13 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/TreePathColumnAdapter.kt`.
+//! The TreePath column mapping: the canonical NFC path as TEXT.
 
 use plainbase_domain::content::{TreePath, TreePathError};
 
 /// Repository TEXT stores the canonical NFC, slash-joined TreePath value. Decoding reruns validation
-/// so a corrupt row cannot leak an invalid path into the domain. No reflection is needed.
+/// so a corrupt row cannot leak an invalid path into the domain.
 pub struct TreePathColumnAdapter;
 
 impl TreePathColumnAdapter {
-    // TreePath applies the domain's JVM-compatible NFC normalization on decode.
+    // TreePath applies the domain's NFC normalization on decode.
     // The checkpoint repository handles corrupt paths with a warning and empty checkpoint.
     // An uncaught request-path decode failure becomes REST internal_error or MCP internal;
     // keep the typed error for callers to handle. Other callers' handling has not been verified.

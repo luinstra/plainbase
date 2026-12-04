@@ -9,7 +9,7 @@ use http::header::InvalidHeaderValue;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use http_body_util::BodyExt;
 use plainbase_domain::{
-    kt, page::PageId, principal::Principal, root::RootName, service::DenyReason,
+    compat, page::PageId, principal::Principal, root::RootName, service::DenyReason,
     service::ServiceError,
 };
 use plainbase_protocol::{
@@ -105,7 +105,7 @@ impl AuthRequestError {
                 &self.to_string(),
             ),
             Self::Body(RequestBodyError::Short(error)) => {
-                tracing::debug!(error = %kt::error_chain(&error), "rejected short request body {uri}");
+                tracing::debug!(error = %compat::error_chain(&error), "rejected short request body {uri}");
                 respond_head_aware(method, error.into_response())
             }
             Self::Body(RequestBodyError::Read(error)) => {
@@ -156,13 +156,13 @@ pub fn id_parameter<'a>(
             Some((key, value)) => (key, Some(value)),
             None => (field, None),
         };
-        let raw_key = kt::trim(raw_key);
+        let raw_key = compat::trim(raw_key);
         if raw_key.is_empty() {
             continue;
         }
         let key = decode_query_component(raw_key, false)?;
         let value = raw_value
-            .map(|value| decode_query_component(kt::trim(value), true))
+            .map(|value| decode_query_component(compat::trim(value), true))
             .transpose()?;
         if !key.eq_ignore_ascii_case("id") {
             continue;
@@ -400,7 +400,7 @@ pub fn refuse_if_insecure_context(
     let forwarded_proto_values: Vec<_> = headers
         .get_all("x-forwarded-proto")
         .iter()
-        .map(|value| kt::decode_to_string(value.as_bytes()))
+        .map(|value| compat::decode_to_string(value.as_bytes()))
         .collect();
     (!is_secure_context(socket_peer, &forwarded_proto_values, trusted_proxy_cidrs))
         .then(|| respond_transport_insecure(method))
@@ -409,7 +409,7 @@ pub fn refuse_if_insecure_context(
 /// Refuse the first required blank field that the auth DTO decoder accepts as a string.
 #[must_use]
 pub fn refuse_if_blank(method: &Method, fields: &[(&str, &str)]) -> Option<Response> {
-    let (field, _) = fields.iter().find(|(_, value)| kt::is_blank(value))?;
+    let (field, _) = fields.iter().find(|(_, value)| compat::is_blank(value))?;
     Some(respond_error(
         method,
         StatusCode::BAD_REQUEST,
@@ -456,7 +456,7 @@ pub(super) fn respond_unhandled_route_error(
     uri: &Uri,
     error: &dyn Error,
 ) -> Response {
-    tracing::error!(error = %kt::error_chain(error), "unhandled error serving {uri}");
+    tracing::error!(error = %compat::error_chain(error), "unhandled error serving {uri}");
     respond_error(
         method,
         StatusCode::INTERNAL_SERVER_ERROR,

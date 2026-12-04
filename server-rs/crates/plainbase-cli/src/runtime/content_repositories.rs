@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/ContentRepositories.kt`.
+//! Content repositories shared over a caller-owned app database.
 
 use std::fmt;
 use std::sync::Arc;
@@ -7,10 +7,9 @@ use plainbase_domain::repository::{
     DirtyPageRepository, IdMapRepository, PageCheckpointRepository, RetirementRepository,
     RootTopologyRepository, UrlAliasRepository,
 };
-use plainbase_store::sqldelight::{
-    AppDb, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-    SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightRootTopologyRepository, SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, SqliteDirtyPageRepository, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteRetirementRepository, SqliteRootTopologyRepository, SqliteUrlAliasRepository,
 };
 
 /// Shared content repositories over a caller-owned database.
@@ -33,12 +32,12 @@ impl fmt::Debug for ContentRepositories {
 impl ContentRepositories {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self {
-            id_map: Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&db))),
-            aliases: Arc::new(SqlDelightUrlAliasRepository::new(Arc::clone(&db))),
-            checkpoints: Arc::new(SqlDelightPageCheckpointRepository::new(Arc::clone(&db))),
-            dirty_pages: Arc::new(SqlDelightDirtyPageRepository::new(Arc::clone(&db))),
-            retirements: Arc::new(SqlDelightRetirementRepository::new(Arc::clone(&db))),
-            topology: Arc::new(SqlDelightRootTopologyRepository::new(db)),
+            id_map: Arc::new(SqliteIdMapRepository::new(Arc::clone(&db))),
+            aliases: Arc::new(SqliteUrlAliasRepository::new(Arc::clone(&db))),
+            checkpoints: Arc::new(SqlitePageCheckpointRepository::new(Arc::clone(&db))),
+            dirty_pages: Arc::new(SqliteDirtyPageRepository::new(Arc::clone(&db))),
+            retirements: Arc::new(SqliteRetirementRepository::new(Arc::clone(&db))),
+            topology: Arc::new(SqliteRootTopologyRepository::new(db)),
         }
     }
 }
@@ -121,7 +120,7 @@ mod tests {
             )
             .unwrap();
         let through_group = repositories.dirty_pages.get(&rooted_id).unwrap().unwrap();
-        let adapter = SqlDelightDirtyPageRepository::new(Arc::clone(&db));
+        let adapter = SqliteDirtyPageRepository::new(Arc::clone(&db));
         assert_eq!(adapter.get(&rooted_id).unwrap(), Some(expected.clone()));
         assert_eq!(through_group, expected);
         assert_eq!(through_group.path, expected.path);
@@ -135,7 +134,7 @@ mod tests {
         // Dropping the group only releases its references; the caller's database remains usable.
         assert_eq!(Arc::strong_count(&db), 1);
         assert_eq!(
-            SqlDelightDirtyPageRepository::new(Arc::clone(&db))
+            SqliteDirtyPageRepository::new(Arc::clone(&db))
                 .get(&rooted_id)
                 .unwrap(),
             Some(expected)

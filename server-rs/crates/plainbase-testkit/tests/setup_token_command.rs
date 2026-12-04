@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use plainbase_cli::cli::{AdminCommand, CommandOutput};
 use plainbase_config::{AuthMode, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::service::BootstrapOutcome;
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 #[path = "support/command.rs"]
 pub mod command;
@@ -65,8 +65,8 @@ fn consume_printed_token(
     config: &PlainbaseConfig,
     stdout: &str,
 ) -> Result<BootstrapOutcome, CommandFixtureError> {
-    let token = kt::lines(stdout)
-        .find(|line| !kt::is_blank(line))
+    let token = compat::lines(stdout)
+        .find(|line| !compat::is_blank(line))
         .ok_or("expected a setup token on stdout")?;
     // Reopen the same on-disk database so consumption proves the command persisted the token.
     let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
@@ -84,7 +84,10 @@ fn setup_token_mints_on_an_empty_builtin_db_and_the_printed_token_consumes_succe
         let cfg = config(data, AuthMode::Builtin);
         let (code, stdout) = capture(|output| run(&["setup-token"], &cfg, output))?;
         assert_eq!(code, 0);
-        let instructions = kt::lines(&stdout).skip(1).collect::<Vec<_>>().join("\n");
+        let instructions = compat::lines(&stdout)
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(instructions.contains("Set up an account"));
         assert!(stdout.contains("POST /api/v1/setup/consume"));
         assert!(matches!(

@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::IndexSet;
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{ContentStore, TreePath, TreePathError};
 use plainbase_domain::history::HistoryProvider;
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{
     IdMapRepository, PageCheckpointRepository, RetirementRepository, StoreError,
@@ -26,8 +26,8 @@ use plainbase_git::NoOpHistoryProvider;
 use plainbase_objectstore::{
     MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo, ObjectStoreClient,
 };
-use plainbase_store::sqldelight::{
-    SqlDelightIdMapRepository, SqlDelightRetirementRepository, SqlDelightRootTopologyRepository,
+use plainbase_store::app_db::{
+    SqliteIdMapRepository, SqliteRetirementRepository, SqliteRootTopologyRepository,
 };
 use tempfile::TempDir;
 
@@ -62,7 +62,7 @@ impl Error for ObjectWorldNotBooted {}
 impl ObjectAbsenceWorld {
     pub fn new() -> FixtureResult<Self> {
         let mut temp = tempfile::Builder::new();
-        // Match the JVM's owner-only temporary directory on POSIX filesystems.
+        // Owner-only temporary directory on POSIX filesystems.
         #[cfg(unix)]
         temp.permissions(std::fs::Permissions::from_mode(0o700));
         let data_dir = temp.prefix("pb-object-absence").tempdir()?;
@@ -88,15 +88,15 @@ impl ObjectAbsenceWorld {
         &self.mirror_root
     }
 
-    pub fn id_map(&self) -> &Arc<SqlDelightIdMapRepository> {
+    pub fn id_map(&self) -> &Arc<SqliteIdMapRepository> {
         &self.absence.id_map
     }
 
-    pub fn retirements(&self) -> &Arc<SqlDelightRetirementRepository> {
+    pub fn retirements(&self) -> &Arc<SqliteRetirementRepository> {
         &self.absence.retirements
     }
 
-    pub fn topology(&self) -> Arc<SqlDelightRootTopologyRepository> {
+    pub fn topology(&self) -> Arc<SqliteRootTopologyRepository> {
         self.absence.topology()
     }
 
@@ -197,15 +197,15 @@ impl ObjectAbsenceWorld {
     pub fn close(self) -> FixtureResult<()> {
         drop(self.store);
         self.absence.close()?;
-        // The JVM fixture attempts directory removal and ignores a false deletion result.
+        // Attempt directory removal and ignore a failed deletion.
         let _ = self.data_dir.close();
         Ok(())
     }
 }
 
 fn rows_of_main(
-    id_map: &SqlDelightIdMapRepository,
-    retirements: &SqlDelightRetirementRepository,
+    id_map: &SqliteIdMapRepository,
+    retirements: &SqliteRetirementRepository,
 ) -> Result<RowsAtStart, StoreError> {
     // Read the epoch first so a bind between the reads invalidates this stamp at proof apply.
     let binding_epoch = retirements.binding_epoch(&RootName::PRIMARY)?;

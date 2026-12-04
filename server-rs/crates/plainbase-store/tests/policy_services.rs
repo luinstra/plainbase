@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::discussion::IdentityDigest;
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Agent, EditGrant, Human, Principal, SubjectKey};
 use plainbase_domain::repository::{
@@ -21,9 +21,8 @@ use plainbase_domain::service::{
     PolicyService, ReliedOn, RootedResource, ServiceError, WriteClass,
 };
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{
-    AppDb, SQL_SOURCES, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-    SqlDelightRoleRepository,
+use plainbase_store::app_db::{
+    AppDb, SQL_SOURCES, SqliteApiTokenRepository, SqliteAuditRepository, SqliteRoleRepository,
 };
 use rusqlite::Connection;
 use time::OffsetDateTime;
@@ -53,9 +52,9 @@ impl Drop for TempDir {
 }
 
 struct World {
-    roles: Arc<SqlDelightRoleRepository>,
-    tokens: Arc<SqlDelightApiTokenRepository>,
-    audit: Arc<SqlDelightAuditRepository>,
+    roles: Arc<SqliteRoleRepository>,
+    tokens: Arc<SqliteApiTokenRepository>,
+    audit: Arc<SqliteAuditRepository>,
     clock: Arc<MutableClock>,
     // Close the repositories' pooled connections before removing their directory.
     _dir: TempDir,
@@ -96,9 +95,9 @@ impl World {
         })
         .unwrap();
         Self {
-            roles: Arc::new(SqlDelightRoleRepository::new(Arc::clone(&db))),
-            tokens: Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(&db))),
-            audit: Arc::new(SqlDelightAuditRepository::new(db)),
+            roles: Arc::new(SqliteRoleRepository::new(Arc::clone(&db))),
+            tokens: Arc::new(SqliteApiTokenRepository::new(Arc::clone(&db))),
+            audit: Arc::new(SqliteAuditRepository::new(db)),
             clock: Arc::new(MutableClock(Mutex::new(now()))),
             _dir: dir,
         }
@@ -255,7 +254,7 @@ fn access_denied<G>(result: Result<G, ServiceError>) -> AccessDenied {
 // A stale read still sees an active token, but a concurrent revoke or expiry wins the conditional write.
 // Authentication must trust that write, not the earlier read.
 struct RaceLosingRepo {
-    delegate: Arc<SqlDelightApiTokenRepository>,
+    delegate: Arc<SqliteApiTokenRepository>,
     touch_calls: AtomicUsize,
 }
 

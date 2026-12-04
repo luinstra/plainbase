@@ -13,8 +13,8 @@ use std::path::Path;
 use axum::{Router, body::Body, response::Response};
 use http::{Method, Request, StatusCode, header};
 use plainbase_domain::{
+    compat::{Clock, SystemClock},
     content::TreePath,
-    kt::{Clock, SystemClock},
     page::{IndexedPage, PageId, ProposalId},
     principal::{Agent, Human, Principal},
     repository::{

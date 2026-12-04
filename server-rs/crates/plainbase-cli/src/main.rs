@@ -14,7 +14,7 @@ use plainbase_cli::cli::{
 };
 use plainbase_cli::{bootstrap, report_and_exit, run_server_process};
 use plainbase_config::{ConfigLoader, InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 
 fn main() {
     exit_at_process_boundary(|| {

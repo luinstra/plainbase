@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightApiTokenRepository.kt`.
+//! Agent API token rows in the app database.
 
 use std::sync::Arc;
 
@@ -10,30 +10,30 @@ use rusqlite::Connection;
 use rusqlite::named_params;
 use time::OffsetDateTime;
 
-use crate::sqldelight::{AppDb, query};
+use crate::app_db::{AppDb, query};
 
 /// Primitive SQL columns need no custom domain adapters. Enum names and epoch milliseconds are mapped
 /// only at this SQL boundary so domain rows retain their enum and Instant types.
-pub struct SqlDelightApiTokenRepository {
+pub struct SqliteApiTokenRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightApiTokenRepository {
+impl std::fmt::Debug for SqliteApiTokenRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightApiTokenRepository")
+        f.debug_struct("SqliteApiTokenRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightApiTokenRepository {
+impl SqliteApiTokenRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
 }
 
 // Callers handle SQL and decode failures as REST internal_error, MCP internal or an unexpected
-// admin-command failure, as the JVM server does.
-impl ApiTokenRepository for SqlDelightApiTokenRepository {
+// admin-command failure.
+impl ApiTokenRepository for SqliteApiTokenRepository {
     fn insert(&self, row: ApiTokenRow) -> Result<(), StoreError> {
         self.db.autocommit(|c| {
             c.prepare_cached(query("ApiTokens", "insert")?)
@@ -63,12 +63,12 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
                 .map_err(store_error)?
                 .map(|row| {
                     Ok(ApiTokenRow {
-                        id: xerial_required_text(c, row, "id")?,
-                        secret_hash: xerial_required_bytes(c, row, "secret_hash")?,
-                        agent_label: xerial_required_text(c, row, "agent_label")?,
-                        issuer: xerial_required_text(c, row, "issuer")?,
-                        external_id: xerial_required_text(c, row, "external_id")?,
-                        mode: stored_agent_mode(&xerial_required_text(c, row, "mode")?)?,
+                        id: required_coerced_text(c, row, "id")?,
+                        secret_hash: required_coerced_bytes(c, row, "secret_hash")?,
+                        agent_label: required_coerced_text(c, row, "agent_label")?,
+                        issuer: required_coerced_text(c, row, "issuer")?,
+                        external_id: required_coerced_text(c, row, "external_id")?,
+                        mode: stored_agent_mode(&required_coerced_text(c, row, "mode")?)?,
                         created_at: required_stored_instant(c, row, "created_at")?,
                         last_used_at: optional_stored_instant(c, row, "last_used_at")?,
                         expires_at: optional_stored_instant(c, row, "expires_at")?,
@@ -89,7 +89,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
                 .map_err(store_error)?;
             rows.next()
                 .map_err(store_error)?
-                .map(|row| stored_agent_mode(&xerial_required_text(c, row, "mode")?))
+                .map(|row| stored_agent_mode(&required_coerced_text(c, row, "mode")?))
                 .transpose()
         })
     }
@@ -104,7 +104,7 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
                 .map_err(store_error)?;
             rows.next()
                 .map_err(store_error)?
-                .map(|row| xerial_required_text(c, row, "agent_label"))
+                .map(|row| required_coerced_text(c, row, "agent_label"))
                 .transpose()
         })
     }
@@ -141,11 +141,11 @@ impl ApiTokenRepository for SqlDelightApiTokenRepository {
             let mut result = Vec::new();
             while let Some(row) = rows.next().map_err(store_error)? {
                 result.push(ApiTokenMeta {
-                    id: xerial_required_text(c, row, "id")?,
-                    agent_label: xerial_required_text(c, row, "agent_label")?,
-                    issuer: xerial_required_text(c, row, "issuer")?,
-                    external_id: xerial_required_text(c, row, "external_id")?,
-                    mode: stored_agent_mode(&xerial_required_text(c, row, "mode")?)?,
+                    id: required_coerced_text(c, row, "id")?,
+                    agent_label: required_coerced_text(c, row, "agent_label")?,
+                    issuer: required_coerced_text(c, row, "issuer")?,
+                    external_id: required_coerced_text(c, row, "external_id")?,
+                    mode: stored_agent_mode(&required_coerced_text(c, row, "mode")?)?,
                     created_at: required_stored_instant(c, row, "created_at")?,
                     last_used_at: optional_stored_instant(c, row, "last_used_at")?,
                     expires_at: optional_stored_instant(c, row, "expires_at")?,
@@ -166,8 +166,8 @@ fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
 }
 
 pub(crate) use super::rows::{
-    epoch_milliseconds, optional_stored_instant, required_stored_instant, store_error,
-    xerial_required_bytes, xerial_required_text, xerial_text,
+    coerced_text, epoch_milliseconds, optional_stored_instant, required_coerced_bytes,
+    required_coerced_text, required_stored_instant, store_error,
 };
 
 #[cfg(test)]
@@ -175,7 +175,7 @@ pub(crate) use super::rows::instant_from_epoch_milliseconds;
 
 #[cfg(test)]
 pub(crate) fn tokens_audit_test_db() -> Arc<AppDb> {
-    use crate::sqldelight::SQL_SOURCES;
+    use crate::app_db::SQL_SOURCES;
 
     Arc::new(AppDb::new(
         || {
@@ -217,8 +217,8 @@ mod tests {
         }
     }
 
-    fn repo() -> SqlDelightApiTokenRepository {
-        SqlDelightApiTokenRepository::new(tokens_audit_test_db())
+    fn repo() -> SqliteApiTokenRepository {
+        SqliteApiTokenRepository::new(tokens_audit_test_db())
     }
 
     #[test]
@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn duplicate_ids_and_invalid_stored_modes_return_store_errors() {
         let db = tokens_audit_test_db();
-        let repo = SqlDelightApiTokenRepository::new(Arc::clone(&db));
+        let repo = SqliteApiTokenRepository::new(Arc::clone(&db));
         repo.insert(row("abc")).unwrap();
         assert!(repo.insert(row("abc")).is_err());
         db.autocommit::<_, StoreError>(|c| {
@@ -438,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn wrong_storage_classes_are_coerced_like_xerial_at_every_token_read_site() {
+    fn wrong_storage_classes_are_coerced_at_every_token_read_site() {
         let db = tokens_audit_test_db();
         db.autocommit::<_, StoreError>(|c| {
             c.execute_batch(include_str!(concat!(
@@ -448,7 +448,7 @@ mod tests {
             .map_err(store_error)
         })
         .unwrap();
-        let repo = SqlDelightApiTokenRepository::new(db);
+        let repo = SqliteApiTokenRepository::new(db);
         let found = repo.find_by_id("coerced").unwrap().unwrap();
         assert_eq!(found.secret_hash, b"01234567890123456789012345678901");
         assert_eq!(found.agent_label, "ci-bot");

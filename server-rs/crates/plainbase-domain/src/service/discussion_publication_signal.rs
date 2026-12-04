@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionPublicationSignal.kt`.
+//! Forwards index publication and page reindex signals to the anchor pre-compute.
 
 use std::error::Error;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -12,8 +12,8 @@ use crate::service::{AnchorPrecompute, PageReindexListener, PublicationListener}
 /// One instance can bridge both index listener contracts before its pre-compute is attached.
 ///
 /// Every call only forwards to the attached pre-compute, which only queues work and arms its alarm: nothing here calls
-/// back into the `IndexBuilder` whose monitor is held while `published` and `reindexed` run. Kotlin's `null` before
-/// `attach` is the derived `Default`.
+/// back into the `IndexBuilder` whose monitor is held while `published` and `reindexed` run. The derived `Default` has
+/// nothing attached, so calls before `attach` do nothing.
 #[derive(Default, Debug)]
 pub struct DiscussionPublicationSignal {
     // Read the target once per call. Hold the lock only to clone or replace the `Arc`, never while forwarding,
@@ -64,7 +64,6 @@ impl PageReindexListener for DiscussionPublicationSignal {
     }
 }
 
-// The JVM suite exercises this signal through real discussion adapters and composition-root tests.
 // These tests use a real `AnchorPrecompute` with an alarm that only records forwarded scheduling.
 #[cfg(test)]
 mod tests {
@@ -74,9 +73,9 @@ mod tests {
     use indexmap::IndexMap;
 
     use super::*;
+    use crate::compat::SystemClock;
     use crate::content::{ContentPathPolicy, TreePath};
     use crate::discussion::{DiscussionRows, DiscussionStore};
-    use crate::kt::SystemClock;
     use crate::page::{Frontmatter, PageId, RootSection};
     use crate::root::RootAvailability;
     use crate::service::absence_classifier::tests::MemIdMap;

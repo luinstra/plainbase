@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ConfigInputCatalog.kt`.
+//! The closed catalog of configuration inputs: settings, root fields and their metadata.
 
 use indexmap::IndexMap;
 use plainbase_domain::root::RootName;
@@ -312,7 +312,7 @@ pub(crate) mod oracle {
     }
 
     pub fn rows(kind: &str) -> Vec<(Option<String>, String)> {
-        // Frozen output of CfgTypesOracle.java, Kotlin 2.4.20 on JDK 25.0.2.
+        // Recorded from Plainbase 0.7 by `tests/fixtures/CfgTypesOracle.java`.
         include_str!("../tests/fixtures/cfg-types-jvm.tsv")
             .split_terminator('\n')
             .filter_map(|line| {
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_catalog_metadata_matches_the_jvm_dump_in_declaration_order() {
+    fn fixed_catalog_metadata_matches_the_oracle_dump_in_declaration_order() {
         let rows = oracle::rows("setting");
         assert_eq!(rows.len(), Setting::ENTRIES.len());
         for (setting, (label, expected)) in Setting::ENTRIES.iter().zip(rows) {

@@ -13,7 +13,7 @@ use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use http::{Request, StatusCode};
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, RetirementRepository, StoreError};
 use plainbase_domain::root::{AbsenceProof, AcceptedSource, BindingRef, RootName, RootedPageId};
@@ -50,14 +50,14 @@ fn rescan_request() -> Result<Request<Body>, http::Error> {
 }
 
 async fn body_text(response: Response) -> Result<String, BoxError> {
-    Ok(kt::decode_to_string(
+    Ok(compat::decode_to_string(
         &to_bytes(response.into_body(), usize::MAX).await?,
     ))
 }
 
 fn page_count(body: &str) -> Result<i32, BoxError> {
     let count = primitive_content(body.as_bytes(), &[], "pages")?;
-    kt::to_int_or_null(&count).ok_or_else(|| format!("invalid reindex pages: {count}").into())
+    compat::to_int_or_null(&count).ok_or_else(|| format!("invalid reindex pages: {count}").into())
 }
 
 #[test]

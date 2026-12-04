@@ -1,8 +1,6 @@
-//! The discussion commit of the git history provider on an unborn HEAD, and a HEAD read that fails on a born one: the
-//! unborn tests of `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionCommitTest.kt` and the commit tests of
-//! the native suite `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/DiscussionGitCommitNativeTest.kt`, run as
-//! ordinary tests over a real `git`, with git shims standing in for a failing or refused step. Stored commits, refs,
-//! trees and blobs are read back through the raw-git oracle.
+//! The discussion commit of the git history provider on an unborn HEAD, and a HEAD read that fails on a born one,
+//! over a real `git`, with git shims standing in for a failing or refused step. Stored commits, refs, trees and blobs
+//! are read back through the raw-git oracle.
 
 #[path = "support/discussion.rs"]
 pub mod discussion;
@@ -20,9 +18,9 @@ use std::path::{Path, PathBuf};
 use discussion::{head, install_shim, shim_executor};
 use git_oracle::GitOracle;
 use git_repo::{GitRepo, test_identity};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{CommitOutcome, HistoryChange, HistoryError};
-use plainbase_domain::kt;
 use plainbase_git::{GitError, GitExecutor};
 use provider::provider_over;
 
@@ -62,8 +60,8 @@ fn failed_combined_head_read_shim(repo: &GitRepo, update_ref_tally: &Path) -> Pa
     )
 }
 
-/// A command failure as the port carries it, whose source is the adapter's failed git step: Kotlin's
-/// `GitCommandException`, the unknown-revision failure included.
+/// A command failure as the port carries it, whose source is the adapter's failed git step, the unknown-revision
+/// failure included.
 fn is_git_command_failure(failure: &HistoryError) -> bool {
     matches!(failure, HistoryError::Command(_))
         && matches!(
@@ -175,7 +173,7 @@ fn a_delete_on_an_unborn_head_creates_a_root_audit_commit() {
     let commit = GitOracle::open(repo.root()).commit(&sha);
     // The subject line, as `git show -s --format=%s` prints it for a one-line message.
     assert_eq!(
-        kt::trim(&kt::decode_to_string(&commit.message)),
+        compat::trim(&compat::decode_to_string(&commit.message)),
         "discussion: purge id"
     );
     assert_eq!(commit.parents.len(), 0);

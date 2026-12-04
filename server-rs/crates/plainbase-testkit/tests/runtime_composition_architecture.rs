@@ -6,7 +6,7 @@ pub mod source_scan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use regex::Regex;
 
 const REINDEX: &str = "plainbase-cli/src/cli/reindex_command.rs";
@@ -44,13 +44,13 @@ fn source(path: &str) -> &str {
     let code = PRODUCTION
         .get(path)
         .unwrap_or_else(|| panic!("missing production file {path}"));
-    assert!(!kt::is_blank(code), "empty production file {path}");
+    assert!(!compat::is_blank(code), "empty production file {path}");
     code
 }
 
 fn constructors(name: &str) -> Regex {
     let entry = match name {
-        "SqlDelightIdMapRepository" | "SqlDelightRetirementRepository" => "(?:new|with_clock)",
+        "SqliteIdMapRepository" | "SqliteRetirementRepository" => "(?:new|with_clock)",
         _ => "new",
     };
     Regex::new(&format!(r"\b{name}\s*::\s*{entry}\s*\(")).unwrap()
@@ -153,7 +153,6 @@ fn the_shared_index_runtime_owns_the_sole_production_index_builder_construction(
     );
 
     let factory = source(INDEX_FACTORY);
-    assert_eq!(count(factory, r"\b(?:koin|Koin)\b"), 0);
     // Typed collection `.get()` calls are ordinary data reads. Guard unqualified or generic
     // service lookups, and the two dedicated container lookup names in either spelling.
     assert_eq!(
@@ -270,10 +269,10 @@ mod rust_only {
 
     #[test]
     fn matchers_distinguish_adapter_constructors_and_inline_csrf_keys() {
-        let adapter = constructors("SqlDelightIdMapRepository");
-        assert!(adapter.is_match("SqlDelightIdMapRepository :: new (db)"));
-        assert!(adapter.is_match("SqlDelightIdMapRepository::with_clock(db, clock)"));
-        assert!(!adapter.is_match("SqlDelightIdMapRepository::find_by_id(&repo, id)"));
+        let adapter = constructors("SqliteIdMapRepository");
+        assert!(adapter.is_match("SqliteIdMapRepository :: new (db)"));
+        assert!(adapter.is_match("SqliteIdMapRepository::with_clock(db, clock)"));
+        assert!(!adapter.is_match("SqliteIdMapRepository::find_by_id(&repo, id)"));
 
         let serving = Regex::new(SERVING_CONSTRUCTION).unwrap();
         assert!(serving.is_match("let serving: ServingRuntime = ServingRuntime {"));

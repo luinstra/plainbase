@@ -12,7 +12,7 @@ use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, StoreError};
 use plainbase_domain::root::{RootName, RootRegistry, RootedPath};
 use plainbase_domain::service::{IdResolution, PageRootResolver};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 use plainbase_testkit::{allow_all_policies, local_root};
 
 #[path = "support/command.rs"]
@@ -79,7 +79,7 @@ fn force_retire_reaps_a_live_binding_into_retired_binding_in_image()
         );
 
         let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-        let repo = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let repo = SqliteIdMapRepository::new(Arc::clone(&db));
         assert!(repo.roots_holding_id(id)?.is_empty());
         assert_eq!(
             repo.retired_at(&path.root, id)?
@@ -109,7 +109,7 @@ fn force_retire_un_wedges_the_id_a_fresh_resolver_over_the_same_file_reads_it_as
         );
 
         let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-        let repo = Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&db)));
+        let repo = Arc::new(SqliteIdMapRepository::new(Arc::clone(&db)));
         let registry = Arc::new(RootRegistry::of(config.roots.list().to_vec())?);
         let policies = allow_all_policies(registry.roots().iter().map(|root| root.name.clone()));
         let resolver = PageRootResolver::new(repo.clone(), registry, policies);
@@ -150,7 +150,7 @@ fn force_retire_refuses_a_same_id_re_bind_before_the_binding_lookup_in_image()
         );
 
         let db = Arc::new(DatabaseFactory::create_driver(&config.app_database_path())?);
-        let repo = SqlDelightIdMapRepository::new(Arc::clone(&db));
+        let repo = SqliteIdMapRepository::new(Arc::clone(&db));
         assert!(repo.binding_in_root(&path.root, id)?.is_some());
         db.close()?;
         Ok(())

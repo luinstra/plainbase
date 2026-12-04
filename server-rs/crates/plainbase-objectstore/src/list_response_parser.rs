@@ -1,6 +1,6 @@
 //! Extracts objects and continuation tokens from S3 ListObjectsV2 responses.
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use roxmltree::{Document, Node};
 
 use crate::ObjectStoreException;
@@ -94,7 +94,11 @@ impl ListResponseParser {
         let next_continuation_token = optional_text(top_level(), "NextContinuationToken")?;
         // Without a nonblank token a paging loop would refetch page one forever.
         // Blank tokens use the compatibility whitespace set, which includes U+001C through U+001F.
-        if is_truncated && next_continuation_token.as_deref().is_none_or(kt::is_blank) {
+        if is_truncated
+            && next_continuation_token
+                .as_deref()
+                .is_none_or(compat::is_blank)
+        {
             return Err(refuse("truncated page carries no continuation token"));
         }
         Ok(Listing {
@@ -244,12 +248,12 @@ fn size_of(block: Node<'_, '_>) -> Option<i64> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    kt::to_long_or_null(digits)
+    compat::to_long_or_null(digits)
 }
 
 fn cap(value: &str) -> String {
     // Bound hostile wire text to complete scalars within an 80 UTF-16-unit limit.
-    if kt::utf16_len(value) <= 80 {
+    if compat::utf16_len(value) <= 80 {
         return value.to_owned();
     }
     let mut units = 0;
@@ -292,7 +296,7 @@ mod tests {
     }
 
     fn rows() -> impl Iterator<Item = Vec<&'static str>> {
-        kt::lines(CASES)
+        compat::lines(CASES)
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .map(|line| line.split('\t').collect())
     }
@@ -392,7 +396,7 @@ mod tests {
             .message()
             .strip_prefix("ListObjectsV2 response refused: ")
             .unwrap();
-        assert!(kt::utf16_len(reason) <= 83);
+        assert!(compat::utf16_len(reason) <= 83);
         assert!(reason.ends_with("..."));
         assert!(!reason.contains(&"z".repeat(81)));
     }
@@ -514,7 +518,7 @@ mod tests {
             "/tests/fixtures/list-response/caps.tsv"
         ));
         let mut count = 0;
-        for row in kt::lines(corpus).filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        for row in compat::lines(corpus).filter(|line| !line.is_empty() && !line.starts_with('#')) {
             count += 1;
             let (input, expected) = row.split_once('\t').unwrap();
             assert_eq!(cap(&unhex(input)), unhex(expected));

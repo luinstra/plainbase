@@ -82,8 +82,7 @@ impl LoginService {
         {
             return Ok(LoginOutcome::InvalidCredentials);
         }
-        // Only uow repositories join this transaction; held repositories do not. The JVM server instead joins
-        // repositories through the driver's thread-local connection.
+        // Only uow repositories join this transaction; held repositories do not.
         self.transactions.in_transaction(|uow| {
             // Re-read inside the transaction: a disable that commits before this read aborts the login (no session
             // minted); one that commits after the insert is covered by its revoke-all. A user vanished mid-login is
@@ -138,7 +137,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::kt::{Clock, SystemClock};
+    use crate::compat::{Clock, SystemClock};
     use crate::principal::CredentialError;
     use crate::repository::{UserInsertError, UserRow};
     use crate::service::ServiceError;
@@ -164,8 +163,8 @@ mod tests {
         }
     }
 
-    /// The MockK hasher: `verify` is true only for the encoded hash it accepts, and every call is logged by its encoded
-    /// argument, so a test can count the dummy verify. A MockK mock without a `hash` answer throws, so `hash` panics.
+    /// A scripted hasher: `verify` is true only for the encoded hash it accepts, and every call is logged by its
+    /// encoded argument, so a test can count the dummy verify. Login never hashes, so `hash` panics.
     struct ScriptedHasher {
         accepts: Option<&'static str>,
         verified: Mutex<Vec<String>>,
@@ -194,8 +193,8 @@ mod tests {
         }
     }
 
-    /// A store holding `row`, the mocked `find_by_username` answer. The Kotlin tests mock the repository; here the
-    /// held repository and the transaction's re-read both read the store unless a test injects the re-read.
+    /// A store holding `row`, the `find_by_username` answer. The held repository and the transaction's re-read both
+    /// read the store unless a test injects the re-read.
     fn store_with(row: UserRow) -> Result<Arc<FakeStore>, UserInsertError> {
         let store = FakeStore::new();
         let users: &dyn UserRepository = &*store;
@@ -203,7 +202,7 @@ mod tests {
         Ok(store)
     }
 
-    /// A re-read that answers `row` for `u1`, as the MockK `findById("u1")` stub does.
+    /// A re-read that answers `row` and asserts it is asked for `u1`.
     fn re_read(row: Option<UserRow>) -> FindById {
         Arc::new(move |_, id| {
             assert_eq!(id, "u1");
@@ -305,7 +304,7 @@ mod tests {
             LoginOutcome::InvalidCredentials
         ));
         assert!(store.session_user_ids().is_empty()); // no session created
-        // The MockK repository has no find_by_id answer, so the Kotlin test also proves no re-read ran.
+        // No transaction began, so no re-read ran.
         assert_eq!(store.begins(), 0);
         assert_eq!(hasher.verified(), [REAL]);
         Ok(())
@@ -433,13 +432,13 @@ mod tests {
         }
     }
 
-    /// A login over the store whose verify parks in `blocking`, as the Kotlin test wires it.
+    /// A login over the store whose verify parks in `blocking`.
     fn parked_login(
         store: &Arc<FakeStore>,
         blocking: &Arc<BlockingVerifyHasher>,
         sessions: &Arc<SessionService>,
     ) -> LoginService {
-        // Kotlin `dummyPasswordHash(argon2)`.
+        // The production dummy hash input, as `plainbase_security::dummy_password_hash` hashes it.
         let dummy = FakeArgon2::over(store)
             .hash(&units("plainbase-anti-enumeration-dummy"))
             .unwrap();
@@ -472,7 +471,7 @@ mod tests {
             let login_thread = scope.spawn(|| login.login("alice", &units("pw")));
             blocking.entered.wait(); // the login is now parked inside verify, user still enabled
             // Commit the disable and revoke entirely INSIDE the verify window (the adversary
-            // GuardedAdminFacade.disableUser shape: set_disabled and revoke_all_for_user, atomic).
+            // GuardedAdminFacade::disable_user shape: set_disabled and revoke_all_for_user, atomic).
             let adversary = transactions.in_transaction(|uow| {
                 uow.users()
                     .set_disabled(&user_id, true, SystemClock.now())?;

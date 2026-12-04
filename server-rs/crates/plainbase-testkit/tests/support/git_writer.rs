@@ -1,7 +1,6 @@
-//! Port of the harness in `server/src/test/kotlin/com/plainbase/frameworks/git/DiscussionWriterGitTest.kt`:
-//! `withGitWriterHarness`, `GitWriterHarness`, `GitWriterIds`, `GitWriterIndex`, `installWriterGitShim` and the shared
-//! fixture values. The real discussion writer and write pipeline run over `IndexHarness` and the real git provider, and
-//! share one content write monitor.
+//! The git writer harness: `GitWriterHarness`, `GitWriterIds`, `GitWriterIndex`, `install_writer_git_shim` and the
+//! shared fixture values. The real discussion writer and write pipeline run over `IndexHarness` and the real git
+//! provider, and share one content write monitor.
 //!
 //! Declare `git_repo` and `provider` from `plainbase-git/tests/support/` once at the test crate root with `#[path]`,
 //! then this file beside them as `git_writer`.
@@ -16,6 +15,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{self, Clock};
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorSelection, Author, AuthorKind, CommentId, DiscussionAssembly,
@@ -25,7 +25,6 @@ use plainbase_domain::discussion::{
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::{self, Clock};
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::root::RootName;
@@ -78,12 +77,12 @@ pub fn writer_clock() -> Arc<dyn Clock> {
     Arc::new(WriterClock)
 }
 
-/// The fixture discussion id for `number`, zero-padded in decimal as the JVM fixture writes it.
+/// The fixture discussion id for `number`, zero-padded in decimal.
 pub fn discussion_id(number: u32) -> DiscussionId {
     DiscussionId::require(&id_value(number)).expect("a fixed valid UUIDv7")
 }
 
-/// The fixture comment id for `number`, zero-padded in decimal as the JVM fixture writes it.
+/// The fixture comment id for `number`, zero-padded in decimal.
 pub fn comment_id(number: u32) -> CommentId {
     CommentId::require(&id_value(number)).expect("a fixed valid UUIDv7")
 }
@@ -139,7 +138,7 @@ pub fn expect_done(action: &str, outcome: Result<DiscussionWriteOutcome, Service
         Ok(DiscussionWriteOutcome::Refused(refusal)) => {
             panic!("{action} was refused: {refusal:?}")
         }
-        Err(failure) => panic!("{action} failed: {}", kt::error_chain(&failure)),
+        Err(failure) => panic!("{action} failed: {}", compat::error_chain(&failure)),
     }
 }
 
@@ -148,7 +147,7 @@ pub fn expect_refused(outcome: Result<DiscussionWriteOutcome, ServiceError>) -> 
     match outcome {
         Ok(DiscussionWriteOutcome::Refused(refusal)) => refusal,
         Ok(done) => panic!("expected a refusal, got {done:?}"),
-        Err(failure) => panic!("expected a refusal, got {}", kt::error_chain(&failure)),
+        Err(failure) => panic!("expected a refusal, got {}", compat::error_chain(&failure)),
     }
 }
 
@@ -202,7 +201,7 @@ impl GitWriterHarness {
             let tree = raw_git(repo.root(), &["ls-tree", "-r", "--name-only", "HEAD"]);
             assert!(tree.status.success(), "git ls-tree HEAD failed: {tree:?}");
             assert_eq!(
-                kt::decode_to_string(&tree.stdout),
+                compat::decode_to_string(&tree.stdout),
                 paths.join("\n") + "\n",
                 "the seed commit must contain every fixture page"
             );
@@ -411,7 +410,7 @@ pub fn raw_git(root: &Path, args: &[&str]) -> Output {
 pub fn porcelain_status(root: &Path) -> String {
     let output = raw_git(root, &["status", "--porcelain"]);
     assert!(output.status.success(), "git status failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 /// Always answers [`discussion_id`]`(1)` for a discussion, and comment ids counting up from 101.

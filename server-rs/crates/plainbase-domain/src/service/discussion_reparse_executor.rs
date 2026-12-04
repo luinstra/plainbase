@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionReparseExecutor.kt`.
+//! Schedules discussion re-parses from watcher signals and recovers unsynced roots with backoff.
 
 use std::error::Error;
 use std::panic::{self, AssertUnwindSafe};
@@ -9,8 +9,8 @@ use std::time::Instant;
 use indexmap::{IndexMap, IndexSet};
 
 use super::rebuild_scheduler::panic_message;
+use crate::compat::error_chain;
 use crate::discussion::{DiscussionId, DiscussionWatchSink, RowWriteError};
-use crate::kt::error_chain;
 use crate::root::{RootAvailability, RootName};
 use crate::service::{
     Alarm, AlarmAction, DiscussionReparser, DiscussionSyncState, DiscussionSyncStateError,
@@ -20,9 +20,8 @@ use crate::service::{
 /// A hook a recovery runs just before or just after it clears a root's unsynced state, on the recovery's thread.
 pub type ClearHook = Box<dyn Fn(&RootName) + Send + Sync>;
 
-/// What [`DiscussionReparseExecutor::new`] wires together: Kotlin's constructor parameters and the Rust-only monotonic
-/// clock seam. Kotlin has five with default arguments; [`new`](Self::new) fills them, and a caller overrides one with
-/// struct update syntax.
+/// What [`DiscussionReparseExecutor::new`] wires together, including the monotonic clock seam. [`new`](Self::new)
+/// fills the delays, hooks and clock with defaults; a caller overrides one with struct update syntax.
 pub struct DiscussionReparseExecutorPorts {
     pub reparser: Arc<DiscussionReparser>,
     pub sync: Arc<DiscussionSyncState>,
@@ -33,7 +32,7 @@ pub struct DiscussionReparseExecutorPorts {
     pub recovery_max_millis: i64,
     pub before_clear: ClearHook,
     pub after_clear: ClearHook,
-    /// Rust-only seam for Kotlin System.nanoTime; signed nanoseconds retain wrapping arithmetic.
+    /// The monotonic clock in signed nanoseconds, so deadline arithmetic wraps.
     /// Also read under the executor's non-reentrant lock: must not block or re-enter the executor.
     pub nano_time: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -49,8 +48,8 @@ impl std::fmt::Debug for DiscussionReparseExecutorPorts {
 }
 
 impl DiscussionReparseExecutorPorts {
-    /// Kotlin's defaults: a 3 s delayed check, recovery backoff from 1 s to 5 min, and hooks that do nothing.
-    /// The Rust clock seam defaults to the existing real monotonic `nano_time` function.
+    /// The defaults: a 3 s delayed check, recovery backoff from 1 s to 5 min, hooks that do nothing, and the real
+    /// monotonic `nano_time` clock.
     pub fn new(
         reparser: Arc<DiscussionReparser>,
         sync: Arc<DiscussionSyncState>,
@@ -95,7 +94,7 @@ impl std::fmt::Debug for DiscussionReparseExecutor {
     }
 }
 
-/// Everything Kotlin guards with `synchronized(lock)`.
+/// Everything guarded by the executor's state lock.
 struct State {
     // Inner insertion order is the drain re-parse order; `shift_remove` preserves it. The outer map is only probed.
     pending_ones: IndexMap<RootName, IndexMap<DiscussionId, i64>>,
@@ -113,7 +112,7 @@ struct State {
     recovery: IndexMap<RootName, RecoverySlot>,
 }
 
-/// Kotlin's `RootTaskState`; the derived default is its initial value.
+/// One root's collection re-parse task; the derived default is its initial value.
 #[derive(Default)]
 struct RootTaskState {
     pending: bool,
@@ -122,7 +121,7 @@ struct RootTaskState {
     token: i64,
 }
 
-/// Kotlin's `RecoverySlot`; the derived default is its initial value.
+/// One root's recovery; the derived default is its initial value.
 #[derive(Default)]
 struct RecoverySlot {
     state: RecoveryState,
@@ -140,7 +139,7 @@ enum RecoveryState {
     Running,
 }
 
-/// Fallbacks for failures without a message, as in the JVM server. Only a panic without a text payload needs one
+/// Fallbacks for failures without a message. Only a panic without a text payload needs one
 /// here; `RootUnavailable` always carries a message, so its fallback is unreachable.
 const ONE_FAILED: &str = "discussion re-parse failed";
 const ROOT_FAILED: &str = "discussion collection re-parse failed";
@@ -186,7 +185,7 @@ impl DiscussionReparseExecutor {
         if self.is_closed() {
             return;
         }
-        // Kotlin attaches a bound reference, which holds the executor; a `Weak` avoids the cycle through the sync state.
+        // A `Weak` avoids a reference cycle through the sync state.
         // The callback only schedules: it takes this executor's lock briefly and calls `Alarm::after`.
         let this = Weak::clone(&self.this);
         self.ports.sync.attach(move |root| {
@@ -238,7 +237,7 @@ impl DiscussionReparseExecutor {
         {
             return;
         }
-        // `Alarm::close` defaults to doing nothing and runs without the lock, as in the JVM server.
+        // `Alarm::close` defaults to doing nothing and runs without the lock.
         // Both returned failures and panics are contained and logged at warn.
         let closing = panic::catch_unwind(AssertUnwindSafe(|| self.ports.alarm.close()))
             .unwrap_or_else(|payload| Err(panic_message(payload)));
@@ -269,7 +268,7 @@ impl DiscussionReparseExecutor {
                 }
                 return;
             }
-            // Kotlin evaluates `putIfAbsent`'s value, and so takes a token, even when the id is already queued.
+            // A token is taken even when the id is already queued.
             let token = self.next_token();
             // New roots append at the end; an already queued id keeps its place.
             let pending = state.pending_ones.entry(root.clone()).or_default();
@@ -294,7 +293,7 @@ impl DiscussionReparseExecutor {
     }
 
     fn enqueue_check(&self, root: &RootName, id: &DiscussionId) {
-        // Millisecond-to-nanosecond conversion saturates; deadline addition wraps, as in the JVM server.
+        // Millisecond-to-nanosecond conversion saturates; deadline addition wraps.
         let due_at = (self.ports.nano_time)().wrapping_add(
             self.ports
                 .check_delay_millis
@@ -314,7 +313,7 @@ impl DiscussionReparseExecutor {
                 let pending = state.pending_checks.entry(root.clone()).or_default();
                 pending.insert(id.clone(), due_at);
                 if pending.len() > Self::MAX_PENDING_ONES {
-                    // Compare signed deadlines, as in the JVM server, rather than wrap-aware differences as `is_due` does.
+                    // Compare signed deadlines rather than wrap-aware differences as `is_due` does.
                     // The map holds over 1,024 entries, so the fallback is unreachable.
                     let latest = pending.values().copied().max().unwrap_or(due_at);
                     state.pending_checks.shift_remove(root);
@@ -357,7 +356,7 @@ impl DiscussionReparseExecutor {
         let drained = root.clone();
         let action = self.action(move |this| this.run_ones(&drained, token));
         // A scheduling failure releases the drain token so a later event can retry, then logs the failure.
-        // Panics are contained like ordinary JVM exceptions; fatal JVM errors have no separate equivalent here.
+        // Panics are contained like ordinary failures.
         if let Err(failure) = self.schedule_on(0, action) {
             {
                 let mut state = self.lock();
@@ -443,8 +442,7 @@ impl DiscussionReparseExecutor {
 
     fn drain_batch(&self, root: &RootName, batch: &[QueuedOne]) -> bool {
         for index in 0..batch.len() {
-            // Kotlin's close interrupt stopped this work at its next permit wait, which can be inside the current
-            // discussion; a Rust close stops it between discussions.
+            // A close stops this work between discussions, never inside one.
             if self.is_closed() {
                 return false;
             }
@@ -594,8 +592,7 @@ impl DiscussionReparseExecutor {
             self.enqueue_root(root);
         } else {
             for id in &due_ids {
-                // Kotlin's close interrupt stopped this work at its next permit wait, which can be inside the current
-                // discussion; a Rust close stops it between discussions.
+                // A close stops this work between discussions, never inside one.
                 if self.is_closed() {
                     break;
                 }
@@ -608,7 +605,7 @@ impl DiscussionReparseExecutor {
         if state.check_tasks.contains_key(root) {
             return None;
         }
-        // Compare signed deadlines, as the JVM server does, rather than wrap-aware differences.
+        // Compare signed deadlines rather than wrap-aware differences.
         let due_at = state.pending_root_checks.get(root).copied().or_else(|| {
             state
                 .pending_checks
@@ -617,7 +614,7 @@ impl DiscussionReparseExecutor {
         })?;
         let token = self.next_token();
         state.check_tasks.insert(root.clone(), token);
-        // Deadline subtraction wraps, as in the JVM server.
+        // Deadline subtraction wraps.
         let remaining = due_at.wrapping_sub((self.ports.nano_time)()).max(0);
         let delay_millis = if remaining == 0 {
             0
@@ -690,7 +687,7 @@ impl DiscussionReparseExecutor {
                             self.reset_backoff(root);
                         }
                     }
-                    // A refusal from `enter` is Kotlin's IllegalArgumentException inside the try, so it is caught below.
+                    // A refusal from `enter` is an ordinary failure of this body, so it is caught below.
                     ReparseRootResult::Failed { cause } => {
                         self.ports.sync.enter(root, &cause).map_err(refused)?;
                     }
@@ -752,7 +749,7 @@ impl DiscussionReparseExecutor {
         let recovered = root.clone();
         let action = self.action(move |this| this.run_recovery(&recovered, token));
         // Keep and log scheduling failures, including panics, then return the slot to idle so a later `enter` retries.
-        // Panics are contained like ordinary JVM exceptions; fatal JVM errors have no separate equivalent here.
+        // Panics are contained like ordinary failures.
         let scheduled = match self.schedule_on(delay, action) {
             Ok(()) => true,
             Err(failure) => {
@@ -825,8 +822,7 @@ impl DiscussionReparseExecutor {
         // Contain panics as ordinary failures so they cannot strand the recovery-slot liveness flag.
         let outcome = contained(RECOVERY_FAILED, || self.recover(root, &mut cleared));
         // Both unavailable roots and other failures mark the root unsynced with the failure message.
-        // Reset recovery on every path before resuming a panic from failure reporting. The JVM server resets after
-        // reporting; its production callback returns immediately for a running slot, so it cannot skip that reset.
+        // Reset recovery on every path before resuming a panic from failure reporting.
         let arms = panic::catch_unwind(AssertUnwindSafe(|| {
             if let Err(failure) = outcome {
                 self.enter(root, &failure.to_string());
@@ -840,7 +836,7 @@ impl DiscussionReparseExecutor {
         }
     }
 
-    /// The try body of Kotlin's `runRecovery`. `cleared` outlives a failure, as Kotlin's `var` does.
+    /// The body of a recovery run. `cleared` is set through the reference so it outlives a failure.
     fn recover(&self, root: &RootName, cleared: &mut bool) -> Result<(), ServiceError> {
         if !self.is_available(root) {
             return Ok(());
@@ -887,11 +883,9 @@ impl DiscussionReparseExecutor {
         if matches!(state, RootSync::Synced { .. }) || cleared {
             slot.failures = 0;
         } else {
-            // The failure counter wraps on overflow, as in the JVM server.
+            // The failure counter wraps on overflow.
             slot.failures = slot.failures.wrapping_add(1);
         }
-        // Kotlin's `cancelled` parameter is set only by its interrupt arm; no Rust thread can be
-        // interrupted, so it is dropped.
         !self.is_closed() && self.is_available(root) && matches!(state, RootSync::Unsynced { .. })
     }
 
@@ -904,7 +898,7 @@ impl DiscussionReparseExecutor {
     fn recovery_delay(&self, failures: i32) -> i64 {
         let max = self.ports.recovery_max_millis;
         let mut delay = self.ports.recovery_base_millis.max(1);
-        // Backoff multiplication wraps; a negative repetition count performs no iterations, as in the JVM server.
+        // Backoff multiplication wraps; a negative repetition count performs no iterations.
         for _ in 0..failures.min(30) {
             delay = delay.wrapping_mul(2).min(max);
         }
@@ -921,7 +915,7 @@ impl DiscussionReparseExecutor {
         })
     }
 
-    /// `alarm.after`, with a panic treated like the failure Kotlin's `catch (Throwable)` takes.
+    /// `alarm.after`, with a panic treated like any other scheduling failure.
     fn schedule_on(
         &self,
         delay_millis: i64,
@@ -949,9 +943,10 @@ impl DiscussionReparseExecutor {
             .unwrap_or_else(|refused| panic!("{refused}"))
     }
 
-    /// `sync.enter` in a catch arm. Its callback is this executor's `schedule_recovery`, so it runs without the lock.
+    /// `sync.enter` after a contained failure. Its callback is this executor's `schedule_recovery`, so it runs
+    /// without the lock.
     fn enter(&self, root: &RootName, cause: &str) {
-        // Every work item reaching these catch arms already has a root in this immutable scope.
+        // Every work item reaching this point already has a root in this immutable scope.
         if let Err(refused) = self.ports.sync.enter(root, cause) {
             panic!("{refused}");
         }
@@ -965,9 +960,9 @@ impl DiscussionReparseExecutor {
         self.closed.load(Ordering::SeqCst)
     }
 
-    /// Kotlin's `nextToken.incrementAndGet()`.
+    /// The next token: the counter incremented, then read.
     fn next_token(&self) -> i64 {
-        // Tokens wrap on overflow, as in the JVM server.
+        // Tokens wrap on overflow.
         self.next_token
             .fetch_add(1, Ordering::SeqCst)
             .wrapping_add(1)
@@ -981,7 +976,7 @@ impl DiscussionReparseExecutor {
     }
 }
 
-/// Kotlin's anonymous sink. It holds the executor, as the inner object holds `this`.
+/// The watch sink for one root. It holds the executor.
 // Its root was checked against the immutable scope at construction.
 struct ReparseSink {
     executor: Arc<DiscussionReparseExecutor>,
@@ -1006,8 +1001,8 @@ fn succeeded(outcome: &ReparseOutcome) -> bool {
     matches!(outcome, ReparseOutcome::Applied { state, .. } if state != "failed")
 }
 
-/// A Kotlin try body whose catch-all is `catch (Exception)`. A panic stands for a RuntimeException: it becomes `Internal`
-/// with the panic's text, or with `fallback` when it carries none, as Kotlin stores `failure.message ?: fallback`.
+/// Runs `body`, containing a panic as an ordinary failure: it becomes `Internal` with the panic's text, or with
+/// `fallback` when it carries none.
 fn contained<T>(
     fallback: &str,
     body: impl FnOnce() -> Result<T, ServiceError>,
@@ -1019,18 +1014,18 @@ fn contained<T>(
     })
 }
 
-/// A scope refusal inside a try body: Kotlin's IllegalArgumentException, which the body's `catch (Exception)` takes.
+/// A scope refusal inside a contained body: an ordinary failure, caught with the rest.
 fn refused(refusal: DiscussionSyncStateError) -> ServiceError {
     ServiceError::Internal(Box::new(refusal))
 }
 
-/// Kotlin's `isDue`: compared by difference, so it holds across a wrap of the clock.
+/// Whether `due_at` has passed: compared by difference, so it holds across a wrap of the clock.
 fn is_due(due_at: i64, now: i64) -> bool {
     // Wrapping subtraction keeps the due check valid across clock overflow.
     due_at.wrapping_sub(now) <= 0
 }
 
-/// Kotlin's `System.nanoTime()`: monotonic nanoseconds from an arbitrary origin, here the first call.
+/// Monotonic nanoseconds from an arbitrary origin, here the first call.
 fn nano_time() -> i64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
     let elapsed = ORIGIN.get_or_init(Instant::now).elapsed().as_nanos();
@@ -1038,8 +1033,7 @@ fn nano_time() -> i64 {
     i64::try_from(elapsed).unwrap_or(i64::MAX)
 }
 
-// These tests exercise re-parse flows with in-crate fakes instead of the JVM tests' real discussion adapters.
-// They also cover each liveness reset; comments name the matching JVM test flows.
+// These tests exercise re-parse flows with in-crate fakes, and cover each liveness reset.
 #[cfg(test)]
 mod tests {
     use std::ops::ControlFlow;
@@ -1116,7 +1110,7 @@ mod tests {
         action: AlarmAction,
     }
 
-    /// Rust fake of Kotlin's `ManualDiscussionAlarm`, using shared logical time instead of System.nanoTime and sleep.
+    /// A manual alarm on shared logical time instead of the real clock and sleep.
     /// Running a queued action advances to its due time with this fake's lock released.
     /// `script` sees each call's delay and index and picks what the call does.
     struct TestAlarm {
@@ -1159,7 +1153,7 @@ mod tests {
                 .collect()
         }
 
-        /// Kotlin's `pendingImmediateCount`.
+        /// How many queued actions are immediate (delay 0).
         fn immediate(&self) -> usize {
             self.queued_delays()
                 .into_iter()
@@ -1382,7 +1376,7 @@ mod tests {
         }
     }
 
-    /// Stands in for `JdbcDiscussionRows`: `write` holds a lock, `apply` records the state each update writes,
+    /// Stands in for `SqliteDiscussionRows`: `write` holds a lock, `apply` records the state each update writes,
     /// no row is stored, and `ids` lists `saved` on its first page. With `fail_write`, every write fails as a SQL failure
     /// does. An optional sync observer records a clear inside the write lock.
     #[derive(Default)]
@@ -1525,7 +1519,7 @@ mod tests {
         }
     }
 
-    /// Kotlin's `CountDownLatch(1)`.
+    /// A one-shot latch.
     #[derive(Default)]
     struct Latch {
         open: Mutex<bool>,
@@ -1566,7 +1560,7 @@ mod tests {
         fn with(store: Store, alarm: TestAlarm, rows: Rows) -> Self {
             Self {
                 sync: Arc::new(DiscussionSyncState::new([root()])),
-                availability: Arc::new(RootAvailability::new(Arc::new(crate::kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(crate::compat::SystemClock))),
                 now: Arc::clone(&alarm.now),
                 alarm: Arc::new(alarm),
                 store: Arc::new(store),
@@ -1574,8 +1568,8 @@ mod tests {
             }
         }
 
-        /// The ports with Kotlin's defaults. The reparser takes only the full-read permit, never a full read through the
-        /// limiter, so the limiter's own store is never called.
+        /// The ports with the default delays. The reparser takes only the full-read permit, never a full read through
+        /// the limiter, so the limiter's own store is never called.
         fn ports(&self) -> DiscussionReparseExecutorPorts {
             let reparser = DiscussionReparser::new(
                 IndexSet::from([root()]),
@@ -1598,7 +1592,7 @@ mod tests {
             DiscussionReparseExecutor::new(self.ports())
         }
 
-        /// Kotlin's `recoveryBaseMillis = 50`.
+        /// Recovery backoff from 50 ms.
         fn recovering(&self) -> Arc<DiscussionReparseExecutor> {
             DiscussionReparseExecutor::new(DiscussionReparseExecutorPorts {
                 recovery_base_millis: 50,
@@ -1606,7 +1600,7 @@ mod tests {
             })
         }
 
-        /// Kotlin's `checkDelayMillis = delay`.
+        /// The delayed check after `delay` ms.
         fn checking(&self, delay: i64) -> Arc<DiscussionReparseExecutor> {
             DiscussionReparseExecutor::new(DiscussionReparseExecutorPorts {
                 check_delay_millis: delay,
@@ -1614,7 +1608,7 @@ mod tests {
             })
         }
 
-        /// `DiscussionWorld.executor()`: checks after 50 ms and recovery from 50 ms.
+        /// Checks after 50 ms and recovery from 50 ms.
         fn world_executor(&self) -> Arc<DiscussionReparseExecutor> {
             DiscussionReparseExecutor::new(DiscussionReparseExecutorPorts {
                 check_delay_millis: 50,
@@ -1920,7 +1914,7 @@ mod tests {
         TestAlarm::scripted(|_, call| if call == 0 { Plan::Panic } else { Plan::Queue })
     }
 
-    // ---- flows of DiscussionReparseInterleavingTest and DiscussionUnsyncedTest ----
+    // ---- interleaving and unsynced flows ----
 
     // "root rescans are single flight with one dirty rerun"
     #[test]
@@ -2001,7 +1995,7 @@ mod tests {
             executor.discussion_changed(&root(), &id).unwrap();
         }
 
-        // Shared logical time pins the same exact 50 ms delay Kotlin counts. Every other schedule is immediate.
+        // Shared logical time pins the exact 50 ms delay. Every other schedule is immediate.
         assert_eq!(check_delays(&world.alarm.delays(), 50), 1);
         world.alarm.run_all(None);
         assert!(world.store.reads().len() < DiscussionReparseExecutor::MAX_PENDING_ONES);
@@ -2485,8 +2479,8 @@ mod tests {
         assert!(world.unsynced());
     }
 
-    // DiscussionUnsyncedTest "enters during a pending timer start one recovery". The callback `enter` runs only schedules:
-    // nothing is walked until the alarm fires.
+    // "enters during a pending timer start one recovery". The callback `enter` runs only schedules: nothing is
+    // walked until the alarm fires.
     #[test]
     fn enters_during_a_pending_timer_start_one_recovery() {
         let world = World::new(Store::new());
@@ -2503,7 +2497,7 @@ mod tests {
         assert!(!world.unsynced());
     }
 
-    // DiscussionUnsyncedTest "a successful apply resets the recovery backoff"
+    // "a successful apply resets the recovery backoff"
     #[test]
     fn a_successful_apply_resets_the_recovery_backoff() {
         let id = discussion_id(1);
@@ -2633,9 +2627,8 @@ mod tests {
         }
     }
 
-    // Kotlin calls `finishRecovery` after the try, not in a `finally`, so a throwing catch arm would leave the
-    // slot running. The port returns the slot to idle on every path: here a replaced sync callback panics inside the arm,
-    // and the slot is still reset and rescheduled before the panic leaves the run.
+    // The slot returns to idle on every path: here a replaced sync callback panics while reporting the failure, and
+    // the slot is still reset and rescheduled before the panic leaves the run.
     #[test]
     fn a_panicking_unsynced_callback_still_resets_the_recovery_slot_and_then_leaves_the_run() {
         let world = World::new(Store::new().visiting(|_, _| Err(vanished().into())));
@@ -2653,8 +2646,7 @@ mod tests {
         assert_eq!(world.alarm.delays(), [50, 100]);
     }
 
-    // Rust-only: a panic escapes the reparser and the executor contains it, resetting `running` for the next rescan.
-    // Kotlin's reparser contains ordinary failures.
+    // A panic escapes the reparser and the executor contains it, resetting `running` for the next rescan.
     #[test]
     fn a_panic_in_a_root_rescan_unsyncs_the_root_and_releases_running() {
         let store = Store::new().visiting(|visit, _| {
@@ -2677,8 +2669,8 @@ mod tests {
         assert_eq!(world.store.visits(), 2);
     }
 
-    // Kotlin's `finally` also runs when a catch arm throws. The sync state's callback panics inside the body and
-    // again inside the arm: `running` is still reset, and the panic then leaves the run.
+    // The sync state's callback panics inside the body and again while reporting the failure: `running` is still
+    // reset, and the panic then leaves the run.
     #[test]
     fn a_panicking_unsynced_callback_still_releases_running_and_then_leaves_the_rescan() {
         let store = Store::new().visiting(|_, _| Ok(failed_walk()));
@@ -2696,8 +2688,7 @@ mod tests {
         assert_eq!(world.sync.current(&root()).unwrap().generation(), 2);
     }
 
-    // Rust-only: a read panic escapes the reparser; the executor unsyncs, requeues the id and clears the drain flag.
-    // Kotlin contains the read failure as a failed row and stays synced.
+    // A read panic escapes the reparser; the executor unsyncs, requeues the id and clears the drain flag.
     #[test]
     fn a_panic_in_a_drained_re_parse_unsyncs_the_root_keeps_the_id_and_ends_the_drain() {
         let id = discussion_id(1);
@@ -2717,8 +2708,8 @@ mod tests {
         assert!(!state.one_drain_tasks.contains_key(&root()));
     }
 
-    // The drain flag is cleared even when a catch arm throws (here the sync state's callback), and the panic then
-    // leaves the run.
+    // The drain flag is cleared even when failure reporting panics (here the sync state's callback), and the panic
+    // then leaves the run.
     #[test]
     fn a_panicking_unsynced_callback_still_ends_the_drain_and_then_leaves_it() {
         let id = discussion_id(1);
@@ -2770,8 +2761,7 @@ mod tests {
         );
     }
 
-    // Rust-only: a read panic escapes the reparser and the executor contains it by unsyncing the root.
-    // Kotlin contains the read failure as a failed row and stays synced.
+    // A read panic escapes the reparser and the executor contains it by unsyncing the root.
     #[test]
     fn a_panic_in_a_delayed_check_unsyncs_the_root_with_its_text() {
         let id = discussion_id(1);
@@ -2787,8 +2777,7 @@ mod tests {
         );
     }
 
-    // Rust-only: a visit panic escapes the reparser; the executor contains it and retries with backoff.
-    // Kotlin's reparser contains ordinary failures.
+    // A visit panic escapes the reparser; the executor contains it and retries with backoff.
     #[test]
     fn a_panic_in_recovery_is_counted_as_a_failure_and_rescheduled() {
         let store = Store::new().visiting(|visit, _| {
@@ -2811,7 +2800,7 @@ mod tests {
         assert!(!world.unsynced());
     }
 
-    // `cleared` outlives a throw from `afterClear`, so the backoff resets and the next attempt waits the base
+    // `cleared` outlives a panic from `after_clear`, so the backoff resets and the next attempt waits the base
     // delay.
     #[test]
     fn a_panicking_after_clear_hook_keeps_the_clear_and_reschedules_at_the_base_delay() {
@@ -2871,7 +2860,7 @@ mod tests {
         assert!(world.store.reads().is_empty());
     }
 
-    // Kotlin's `requireRoot` refuses a root outside the scope at every entry, before any work.
+    // Every entry refuses a root outside the scope, before any work.
     #[test]
     fn a_root_outside_the_scope_is_refused_by_every_entry() {
         let world = World::new(Store::new());
@@ -2889,8 +2878,8 @@ mod tests {
         assert!(world.alarm.delays().is_empty());
     }
 
-    // The sink forwards to its root; the check uses Kotlin's default delay, and a second collection change while
-    // the rescan is pending adds nothing (DiscussionWatchFreshnessTest's `pendingImmediateCount shouldBe 1`).
+    // The sink forwards to its root; the check uses the default delay, and a second collection change while the
+    // rescan is pending adds nothing.
     #[test]
     fn a_sink_forwards_each_event_to_its_root() {
         let world = World::new(Store::new());
@@ -2938,7 +2927,7 @@ mod tests {
         assert_eq!(capped.recovery_delay(0), 500);
     }
 
-    // Kotlin stores `failure.message ?: fallback`: a panic's text, or the fallback when it carries none.
+    // The stored cause is a panic's text, or the fallback when it carries none.
     #[test]
     fn contained_keeps_a_panic_text_and_falls_back_when_there_is_none() {
         let text = contained::<()>("fallback", || panic!("fixture panic")).unwrap_err();
@@ -2950,7 +2939,7 @@ mod tests {
         assert!(matches!(other, ServiceError::Internal(_)));
     }
 
-    // Kotlin's `isDue` holds across a wrap of the clock.
+    // `is_due` holds across a wrap of the clock.
     #[test]
     fn is_due_compares_by_difference_across_a_wrap() {
         assert!(is_due(5, 5) && is_due(4, 5) && !is_due(6, 5));

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/PageCheckpointRepository.kt`.
+//! The page checkpoint port and the publication-listener merge that keeps it.
 
 use indexmap::{IndexMap, IndexSet};
 
@@ -26,13 +26,13 @@ pub trait PageCheckpointRepository: Send + Sync {
     ///
     /// Total, unlike every other port method: the store answers the empty map for ANY failure to read or decode, a
     /// single undecodable row included (the whole load is empty; rows are not skipped one at a time), and logs a
-    /// warning. A `Result` here would let a caller turn an advisory read into a failed rebuild, which Kotlin never
-    /// does.
-    // As in the JVM server, any read or decode failure produces a warning and an empty map; fatal JVM Errors
-    // were not caught. IndexBuilder seeds its first alias comparison from this map, and `replace_from` merges
-    // over it, so an unreadable checkpoint is replaced by the snapshot.
-    // Kotlin `associate` builds a LinkedHashMap in row order, and `replace_from` carries that order into the
-    // next `replace`, so this is an IndexMap.
+    /// warning. A `Result` here would let a caller turn an advisory read into a failed rebuild, which must never
+    /// happen.
+    // Any read or decode failure produces a warning and an empty map; a panic is not caught. IndexBuilder seeds its
+    // first alias comparison from this map, and `replace_from` merges over it, so an unreadable checkpoint is
+    // replaced by the snapshot.
+    // The map is built in row order, and `replace_from` carries that order into the next `replace`, so this is an
+    // IndexMap.
     // That row order is PageCheckpoint.sq `selectAll`, which has no ORDER BY. The query performs a full scan of this
     // rowid table, so the order is the last `replace`'s insert order (checked with the macOS sqlite3 CLI, not the
     // bundled SQLite); it is not a contract.
@@ -82,8 +82,8 @@ impl dyn PageCheckpointRepository + '_ {
         // the snapshot also holds changes nothing.
         let mut merged = self.load();
         merged.retain(|rooted, _| !retired.contains(rooted));
-        // Kotlin's `retained + current` is `LinkedHashMap(retained).putAll(current)`. IndexMap `extend` matches
-        // it: a key already retained keeps its position and takes the snapshot's value, new keys append in page order.
+        // IndexMap `extend` fixes the stored row order: a key already retained keeps its position and takes the
+        // snapshot's value, new keys append in page order.
         merged.extend(
             snapshot
                 .pages()
@@ -151,7 +151,7 @@ mod tests {
         }
     }
 
-    /// SqlDelightPageCheckpointRepositoryTest's `page`: the URL path is the file path without `.md`.
+    /// A page whose URL path is the file path without `.md`.
     fn page(id: &str, root: &RootName, raw: &str) -> Arc<IndexedPage> {
         page_with_url(id, root, raw, Some(raw.strip_suffix(".md").unwrap_or(raw)))
     }
@@ -202,7 +202,7 @@ mod tests {
         .unwrap()
     }
 
-    // ---- SqlDelightPageCheckpointRepositoryTest, over the in-memory port ----
+    // ---- Per-root retention, over the in-memory port ----
 
     #[test]
     fn r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id()
@@ -234,10 +234,11 @@ mod tests {
         );
     }
 
-    // ---- Behavior read from PageCheckpointRepository.kt ----
+    // ---- The publication merge ----
 
-    /// The `replace_from` half of IndexBuilderCheckpointTest "the checkpoint listener upserts on every publish, with
-    /// collision losers checkpointed as null": the snapshots that test's two publishes hand the listener.
+    /// The `replace_from` half of
+    /// `the_checkpoint_listener_upserts_on_every_publish_with_collision_losers_checkpointed_as_null` in
+    /// `plainbase-testkit/tests/index_builder_runs.rs`: the snapshots that test's two publishes hand the listener.
     #[test]
     fn a_publish_upserts_what_it_saw_with_a_collision_loser_as_none_and_a_second_publish_keeps_the_unseen_row()
      {
@@ -262,8 +263,8 @@ mod tests {
         assert_eq!(repo.load(), expected);
     }
 
-    /// The `replace_from` half of IndexBuilderReindexTargetedTest "a full rebuild DOES write the checkpoint once":
-    /// one publication is one `replace`.
+    /// The `replace_from` half of `a_full_rebuild_does_write_the_checkpoint_once_proving_the_reindex_asymmetry` in
+    /// `plainbase-testkit/tests/index_builder_runs.rs`: one publication is one `replace`.
     #[test]
     fn replace_from_writes_the_checkpoint_with_exactly_one_replace() {
         let docs = RootName::PRIMARY;

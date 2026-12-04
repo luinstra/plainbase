@@ -9,8 +9,8 @@ use plainbase_domain::content::TreePath;
 use plainbase_domain::page::PageId;
 use plainbase_domain::root::RootName;
 use plainbase_domain::search::{PageDocuments, SearchProvider, SectionDocument};
+use plainbase_store::app_db::{DatabaseFactory, query};
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{DatabaseFactory, query};
 use rusqlite::named_params;
 
 type TestResult = Result<(), Box<dyn Error + Send + Sync>>;

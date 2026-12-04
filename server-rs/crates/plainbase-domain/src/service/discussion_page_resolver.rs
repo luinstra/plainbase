@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionPageResolver.kt`.
+//! Resolves where a discussion's page stands in the published snapshot.
 
 use std::sync::Arc;
 
@@ -110,8 +110,8 @@ mod tests {
     use indexmap::{IndexMap, IndexSet};
 
     use super::*;
+    use crate::compat;
     use crate::content::ContentPathPolicy;
-    use crate::kt;
     use crate::page::{Frontmatter, RootSection};
     use crate::repository::{IdMapRepository, Supersession};
     use crate::root::UnavailableCause;
@@ -176,10 +176,10 @@ mod tests {
     }
 
     fn available() -> Arc<RootAvailability> {
-        Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)))
+        Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)))
     }
 
-    /// Kotlin's `testPolicies()`: both scope roots allow every path.
+    /// Both scope roots allow every path.
     fn test_policies() -> IndexMap<RootName, Arc<ContentPathPolicy>> {
         IndexMap::from([
             (docs(), ContentPathPolicy::all()),
@@ -207,7 +207,7 @@ mod tests {
             docs(),
             vec![existing.clone(), replacement.clone()],
         )]);
-        // Kotlin's one-argument `AbsenceClassifier(idMap)` uses `allowAllPolicies()`, which covers only the primary root.
+        // The allow-all policy covers only the primary root.
         let resolver = resolver(
             available(),
             Arc::new(MemIdMap::default()),

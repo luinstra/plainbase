@@ -1,12 +1,12 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/ApiToken.kt`.
+//! API tokens: the `pb_<id>_<secret>` format, its parser and its encoders.
 
 use base64::Engine as _;
-// Encoding has no acceptance set. Kotlin `Base64.UrlSafe.withPadding(ABSENT)` writes the URL-safe alphabet
-// (`-` and `_`) with no `=` padding, and so does this engine (pinned by the encode test below).
+// Encoding has no acceptance set. Secrets use the URL-safe alphabet (`-` and `_`) with no `=` padding, as
+// already issued tokens do (pinned by the encode test below).
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use super::CredentialError;
-use crate::kt;
+use crate::compat;
 
 // The `pb_<id>_<secret>` agent-token value types. Pure domain: the wire format and its parse live here, while the
 // CSPRNG mint lives in the security adapter, because reading randomness is I/O. The public id (8 random bytes) is the
@@ -77,17 +77,17 @@ pub trait TokenSecretHasher: Send + Sync {
 /// decoding, so a hostile oversized bearer does no decode or hash work, while a real token still parses.
 pub fn parse_token(raw: &str) -> Option<ParsedToken> {
     let body = raw.strip_prefix(TOKEN_PREFIX)?;
-    // Kotlin indexes UTF-16 units here. The boundary is compared only against 0 and the last unit, and
-    // `_` is ASCII, so byte offsets give the same answer. The id and secret are sliced, never reported as offsets.
+    // Byte offsets are exact here: the boundary is compared only against 0 and the end, and `_` is
+    // ASCII. The id and secret are sliced, never reported as offsets.
     let at = body.find('_').filter(|&at| at > 0 && at + 1 < body.len())?;
     let (id, encoded) = (&body[..at], &body[at + 1..]);
-    // Kotlin `Regex("[0-9a-f]{16}").matches`, a whole-string match. Hand-written instead of a regex.
-    if !is_token_id(id) || kt::utf16_len(encoded) != SECRET_BASE64_LENGTH {
+    // The id is exactly 16 lowercase hex digits, checked by hand instead of a regex.
+    if !is_token_id(id) || compat::utf16_len(encoded) != SECRET_BASE64_LENGTH {
         return None;
     }
-    // The Kotlin acceptance set is the URL-safe alphabet, no padding, and zero pad bits. The crate
-    // matches it on the 64 possible final characters and on padding (see the tests below).
-    // Kotlin `runCatching` turns any decode failure into null. `.ok()?` does the same.
+    // The acceptance set is the URL-safe alphabet, no padding, and zero pad bits. The crate's decoder
+    // matches it on the 64 possible final characters and on padding (see the tests below). Any decode
+    // failure means no token.
     let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
     let secret: [u8; SECRET_BYTES] = bytes.try_into().ok()?;
     Some(ParsedToken {
@@ -98,7 +98,8 @@ pub fn parse_token(raw: &str) -> Option<ParsedToken> {
 
 /// The minter's lowercase-hex id exactly (no Unicode, overlong or uppercase id), since it is the lookup key.
 fn is_token_id(id: &str) -> bool {
-    kt::utf16_len(id) == ID_HEX_LENGTH && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    compat::utf16_len(id) == ID_HEX_LENGTH
+        && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Encodes the public id bytes as lowercase hex, the `_`-free id alphabet.
@@ -108,7 +109,7 @@ pub fn encode_token_id(id_bytes: &[u8]) -> String {
 
 /// Encodes the secret bytes as base64url without padding, the high-entropy secret alphabet.
 pub fn encode_token_secret(secret: &[u8]) -> String {
-    // No acceptance set on the encode side; the alphabet and absent padding match Kotlin (see the `use`).
+    // No acceptance set on the encode side; see the `use` for the alphabet and padding.
     URL_SAFE_NO_PAD.encode(secret)
 }
 
@@ -160,13 +161,13 @@ mod tests {
         // The secret alphabet includes `_`; the FIRST `_` after the prefix is the id boundary.
         let parsed = parse_token("pb_00112233445566ff_-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_v7-_s")
             .expect("a well-formed token parses");
-        // Kotlin also checks `secret.size == 32`; here the `[u8; 32]` type enforces it.
+        // The `[u8; 32]` secret type enforces the length.
         assert_eq!(parsed.id, "00112233445566ff");
     }
 
     #[test]
-    fn final_character_pad_bits_padding_and_foreign_symbols_follow_kotlin_strict_decoding() {
-        // Kotlin `Base64.UrlSafe.withPadding(ABSENT)` on 43 characters: the last character's low two bits
+    fn final_character_pad_bits_padding_and_foreign_symbols_follow_strict_decoding() {
+        // Strict unpadded base64url on 43 characters: the last character's low two bits
         // must be zero (accepted: A E I M Q U Y c g k o s w 0 4 8), and `=`, `+`, `/` are rejected.
         const ALPHABET: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -202,7 +203,7 @@ mod tests {
 
     #[test]
     fn encode_token_id_is_lowercase_zero_padded_hex() {
-        // Expected value from kotlin-stdlib 2.4.20 `ByteArray.toHexString()` on JDK 25.0.2.
+        // Expected value recorded from Plainbase 0.7.
         assert_eq!(encode_token_id(&[0x00, 0xff, 0x0a, 0x80]), "00ff0a80");
     }
 
@@ -232,8 +233,8 @@ mod tests {
 
     #[test]
     fn encode_token_secret_is_base64url_without_padding() {
-        // Expected values from kotlin-stdlib 2.4.20 `Base64.UrlSafe.withPadding(ABSENT).encode` on JDK 25.0.2. Bytes
-        // 0 to 31 omit the final `=`; FB FF pins `-` and `_`, where the standard alphabet writes `+` and `/`.
+        // Expected values recorded from Plainbase 0.7. Bytes 0 to 31 omit the final `=`; FB FF pins `-` and
+        // `_`, where the standard alphabet writes `+` and `/`.
         let secret: Vec<u8> = (0..32).collect();
         assert_eq!(encode_token_secret(&secret), VALID_SECRET);
         assert_eq!(encode_token_secret(&[0xfb, 0xff]), "-_8");

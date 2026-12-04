@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{PlainbaseConfig, RootsConfig, RootsOrigin};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult,
     ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
 };
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::render::{MarkdownRenderer, RenderedPage};
@@ -46,12 +46,12 @@ use plainbase_domain::service::{
 use plainbase_fs::{LocalContentStore, close_file, root_liveness_probe};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::search::{Fts5SearchProvider, SearchDb};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightDirtyPageRepository, SqlDelightIdMapRepository,
-    SqlDelightPageCheckpointRepository, SqlDelightRetirementRepository,
-    SqlDelightRootTopologyRepository, SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteDirtyPageRepository, SqliteIdMapRepository,
+    SqlitePageCheckpointRepository, SqliteRetirementRepository, SqliteRootTopologyRepository,
+    SqliteUrlAliasRepository,
 };
+use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -82,10 +82,10 @@ impl fmt::Debug for AbsenceBuilderOptions {
 /// Roots start unobserved. Tests must declare watcher coverage before a scan can earn an epoch.
 pub struct AbsenceWorld {
     pub availability: Arc<RootAvailability>,
-    pub id_map: Arc<SqlDelightIdMapRepository>,
+    pub id_map: Arc<SqliteIdMapRepository>,
     pub checkpoints: Arc<dyn PageCheckpointRepository>,
-    pub dirty_pages: Arc<SqlDelightDirtyPageRepository>,
-    pub retirements: Arc<SqlDelightRetirementRepository>,
+    pub dirty_pages: Arc<SqliteDirtyPageRepository>,
+    pub retirements: Arc<SqliteRetirementRepository>,
     pub limbo: Arc<RootLimbo>,
     pub convergence: Arc<RootConvergence>,
     pub engine: Arc<Fts5SearchProvider>,
@@ -137,10 +137,10 @@ impl AbsenceWorld {
         let all_policies =
             allow_all_policies(registry.roots().iter().map(|root| root.name.clone()));
         let app_db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let dirty_pages = Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let dirty_pages = Arc::new(SqliteDirtyPageRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let convergence = Arc::new(RootConvergence::new());
         // The epoch reads the same durable token the proof-apply transaction re-reads, so it
         // uses the world's real retirement repository even when a builder overrides `retirements`.
@@ -152,7 +152,7 @@ impl AbsenceWorld {
             reported_breaks: Vec::new(),
         }));
         let alias_registry = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(app_db.clone()),
+            SqliteUrlAliasRepository::new(app_db.clone()),
         ))?);
 
         let search_dir = tempfile::Builder::new()
@@ -195,8 +195,8 @@ impl AbsenceWorld {
     }
 
     /// A root topology repository over the app database that bindings, checkpoints and proof application use.
-    pub fn topology(&self) -> Arc<SqlDelightRootTopologyRepository> {
-        Arc::new(SqlDelightRootTopologyRepository::new(self.app_db.clone()))
+    pub fn topology(&self) -> Arc<SqliteRootTopologyRepository> {
+        Arc::new(SqliteRootTopologyRepository::new(self.app_db.clone()))
     }
 
     fn extra(&self) -> io::Result<&Root> {
@@ -528,7 +528,7 @@ impl SearchRetirementWorld {
     /// Seeds the disposable content trees and opens empty app and search databases.
     pub fn new() -> FixtureResult<Self> {
         let mut temp = tempfile::Builder::new();
-        // The JVM temp-directory API requests owner-only permissions on POSIX filesystems.
+        // Owner-only temporary directories on POSIX filesystems.
         #[cfg(unix)]
         temp.permissions(std::fs::Permissions::from_mode(0o700));
         let data = temp.prefix("plainbase-search-retirement-data").tempdir()?;
@@ -629,7 +629,7 @@ impl SearchRetirementWorld {
     }
 
     /// The current graph's durable identity repository.
-    pub fn id_map(&self) -> Result<&Arc<SqlDelightIdMapRepository>, SearchRetirementWorldError> {
+    pub fn id_map(&self) -> Result<&Arc<SqliteIdMapRepository>, SearchRetirementWorldError> {
         Ok(&self.state()?.id_map)
     }
 
@@ -826,14 +826,12 @@ impl SearchRetirementWorld {
     /// The current graph's durable page checkpoint repository.
     pub fn checkpoints(
         &self,
-    ) -> Result<&SqlDelightPageCheckpointRepository, SearchRetirementWorldError> {
+    ) -> Result<&SqlitePageCheckpointRepository, SearchRetirementWorldError> {
         Ok(&self.state()?.checkpoints)
     }
 
     /// The current graph's durable write-ahead journal.
-    pub fn dirty_pages(
-        &self,
-    ) -> Result<&SqlDelightDirtyPageRepository, SearchRetirementWorldError> {
+    pub fn dirty_pages(&self) -> Result<&SqliteDirtyPageRepository, SearchRetirementWorldError> {
         Ok(&self.state()?.dirty_pages)
     }
 
@@ -1019,7 +1017,7 @@ impl SearchRetirementWorld {
         if !self.closed {
             self.closed = true;
             self.close_state()?;
-            // The JVM fixture attempts each tree removal and ignores a false deletion result.
+            // Attempt each tree removal and ignore a failed deletion.
             if let Some(dirs) = self.dirs.take() {
                 for dir in dirs {
                     let _ = dir.close();
@@ -1112,12 +1110,12 @@ impl SearchRetirementWorld {
     ) -> FixtureResult<SearchRetirementState> {
         let config = self.command_config(None)?;
         let registry = RootRegistry::of(config.roots.list().to_vec())?;
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(app_db.clone()));
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(app_db.clone()));
-        let dirty_pages = Arc::new(SqlDelightDirtyPageRepository::new(app_db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(app_db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(app_db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(app_db.clone()));
+        let dirty_pages = Arc::new(SqliteDirtyPageRepository::new(app_db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(app_db.clone()));
         let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(app_db.clone()),
+            SqliteUrlAliasRepository::new(app_db.clone()),
         ))?);
         let epochs = Arc::new(ObservationEpoch::new(
             retirements.clone(),
@@ -1129,7 +1127,7 @@ impl SearchRetirementWorld {
         for root in registry.roots() {
             let path = root
                 .local_path()
-                .ok_or_else(|| io::Error::other("Required value was null."))?;
+                .ok_or_else(|| io::Error::other("a registry root has no local path"))?;
             let store = Arc::new(ScanRecordingStore {
                 delegate: LocalContentStore::new(path.to_owned())?
                     .with_root_name(root.name.clone()),
@@ -1298,10 +1296,10 @@ impl MarkdownRenderer for FaultingRenderer<'_> {
 struct SearchRetirementState {
     app_db: Arc<AppDb>,
     search_db: Arc<SearchDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
-    dirty_pages: Arc<SqlDelightDirtyPageRepository>,
-    retirements: Arc<SqlDelightRetirementRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
+    dirty_pages: Arc<SqliteDirtyPageRepository>,
+    retirements: Arc<SqliteRetirementRepository>,
     aliases: Arc<UrlAliasRegistry>,
     frontmatter_parser: Arc<FrontmatterReader>,
     epochs: Arc<ObservationEpoch>,
@@ -1405,7 +1403,7 @@ impl GateSignal {
     }
 
     fn wait(&self, timeout: Duration) -> bool {
-        // Wait on the predicate through spurious wakes. Nothing in the Rust server interrupts threads.
+        // Wait on the predicate through spurious wakes.
         let (open, _) = self
             .changed
             .wait_timeout_while(lock(&self.open), timeout, |open| !*open)
@@ -1523,7 +1521,7 @@ impl SearchProvider for FaultingSearchProvider {
             return Err(StoreError::new("search delete unavailable for RED oracle"));
         }
         self.delegate.delete(ids).inspect_err(|failure| {
-            // Only database-driver errors count as delegated delete failures, as with the JVM's SQL catch.
+            // Only database-driver errors count as delegated delete failures.
             let sqlite = std::iter::successors(failure.source(), |&source| source.source())
                 .find_map(|source| source.downcast_ref::<rusqlite::Error>());
             if let Some(sqlite) = sqlite {

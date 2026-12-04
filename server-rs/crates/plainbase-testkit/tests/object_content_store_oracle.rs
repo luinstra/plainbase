@@ -3,15 +3,15 @@
 use std::error::Error;
 use std::sync::Arc;
 
+use plainbase_domain::compat::{SystemClock, decode_to_string};
 use plainbase_domain::content::ContentStore;
-use plainbase_domain::kt::{SystemClock, decode_to_string};
 use plainbase_domain::root::{RootAvailability, RootName};
 use plainbase_domain::service::{
     AdoptionPass, AdoptionPassError, AdoptionPassPorts, AdoptionPassSource, CitationFactory,
     Disposition, FrontmatterPatcher, Mode, PageIdentityService, Plan, RootLossClassifier,
 };
 use plainbase_fs::LocalContentStore;
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory, SqlDelightIdMapRepository};
+use plainbase_store::app_db::{AppDb, DatabaseFactory, SqliteIdMapRepository};
 use plainbase_testkit::{allow_all_policies, page, write_page};
 
 #[path = "support/object.rs"]
@@ -119,7 +119,7 @@ fn adoption_pass(store: Arc<dyn ContentStore>, db: &Arc<AppDb>) -> TestResult<Ad
         }],
         &|_| 0,
         AdoptionPassPorts {
-            id_map: Arc::new(SqlDelightIdMapRepository::new(db.clone())),
+            id_map: Arc::new(SqliteIdMapRepository::new(db.clone())),
             identity: Arc::new(PageIdentityService::new(Arc::new(TestIds::default()))),
             patcher: Arc::new(FrontmatterPatcher::default()),
             root_loss: Arc::new(RootLossClassifier::new(Arc::new(RootAvailability::new(

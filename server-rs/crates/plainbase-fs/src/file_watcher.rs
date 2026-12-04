@@ -1,14 +1,14 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/FileWatcher.kt`.
+//! Watches a content root through a native watch backend and turns its events into change callbacks.
 
 use crate::{
     FOLDER_META_NAME, IgnoreRules, WatchBackend, WatchChangeKind, WatchEvent, WatchRegistration,
     absolute_normalized, effective_excluded_directories, root_liveness_probe,
 };
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{
     ContentPathPolicy, ContentStore, TreePath, WatchCallbackResult, WatchCallbacks, WatchCoverage,
     WatchHandle,
 };
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::root::BreakCause;
 use plainbase_domain::service::RootStoreError;
 use plainbase_lifecycle::{CleanupWarningState, CompletionWait};
@@ -60,7 +60,7 @@ pub(crate) struct DiscussionLogProfile {
 const DISCUSSION_TARGET: &str = "plainbase_fs::discussion_watcher";
 
 impl DiscussionLogProfile {
-    /// Kotlin registers only the app and its collection, so only those two directories carry diagnostics.
+    /// Only the app and its collection are registered, so only those two directories carry diagnostics.
     fn registered(&self, path: &Path) -> Option<PathBuf> {
         let canonical = self.app.canonicalize().ok();
         let relative = path.strip_prefix(&self.app).or_else(|error| {
@@ -149,7 +149,7 @@ impl WatchLogProfile {
                 }
                 RootStoreError::Io(error)
             }
-            // Kotlin keeps no key for a directory it could not register, and its tick retries that directory.
+            // A directory that could not be registered keeps no key, and the discussion tick retries it.
             // Failing here leaves the retry and its diagnostics to the tick rather than this consumer.
             Ok(registration)
                 if registration
@@ -398,7 +398,7 @@ impl FileWatcher {
         }))
         .unwrap_or_else(|payload| Err(panic_error(payload)));
         if let Err(failure) = &initialized {
-            // Kotlin's discussion fallback warns before it closes the failed service.
+            // A discussion watch warns before it closes the failed service.
             if matches!(profile, WatchLogProfile::Discussion(_)) {
                 profile.worker_failure(root, failure);
             }
@@ -543,7 +543,7 @@ impl FileWatcher {
         {
             return false;
         }
-        // Unlike Files.exists, an unreadable path cannot exonerate a cancelled key: fail closed to protect unseen pages.
+        // Only NotFound exonerates a cancelled key; an unreadable path fails closed to protect unseen pages.
         profile.content(|| tracing::warn!(
             "the watch key for {} died while the directory is still there (an unmounted submount, a rename-flip, a remount): its pages can change with NO event, so this root's observation is broken until a fresh scan",
             log_dir.unwrap_or(dir).display()
@@ -593,7 +593,6 @@ impl WatchHandle for FileWatcher {
             return Ok(());
         }
         // Close wakes native waits, then joins even when closing the backend fails.
-        // Nothing in the Rust server interrupts threads, so there is no interruption catch or restoration.
         let primary = catch_unwind(AssertUnwindSafe(|| {
             self.shared.backend.wake();
             self.shared
@@ -694,7 +693,8 @@ impl Shared {
                 (self.options.callbacks.on_change)(&<dyn ContentStore>::overflow())
                     .map_err(RootStoreError::Other)?;
             }
-            // Unlike Kotlin's idle-only probe, traffic cannot postpone root-loss detection and retain stale delete authority.
+            // The liveness probe runs on its deadline even under event traffic, so traffic cannot postpone root-loss
+            // detection and retain stale delete authority.
             let tick = Instant::now() >= next_liveness;
             if tick {
                 next_liveness = deadline_after(self.options.liveness_interval)?;
@@ -784,7 +784,7 @@ impl Shared {
             self.options.log_profile.content(|| tracing::warn!(
                 "watch coverage for {} is PARTIAL: could not register {bounded}{suffix} - edits under them raise NO event, so this root converges on a full pass every {} until the registration succeeds (the tree is otherwise healthy and serves normally). Raise the inotify watch limit (fs.inotify.max_user_watches), or fix the directory permissions",
                 self.log_root.display(),
-                kotlin_duration(self.options.coverage_retry_interval)
+                duration_text(self.options.coverage_retry_interval)
             ));
         } else {
             // INFO, not WARN: the condition is over, and the state an operator acts on is on the health wire.
@@ -887,11 +887,11 @@ impl Shared {
                 let Ok(relative) = path.strip_prefix(&self.root) else {
                     return Ok(());
                 };
-                // The JVM server renders malformed filename bytes with replacement characters.
+                // Malformed filename bytes render as replacement characters.
                 // These callbacks only schedule a full scan, never resolve or modify the rendered path.
                 use std::os::unix::ffi::OsStrExt;
                 let relative =
-                    plainbase_domain::kt::decode_to_string(relative.as_os_str().as_bytes());
+                    plainbase_domain::compat::decode_to_string(relative.as_os_str().as_bytes());
                 let Some(tree) = TreePath::of(&relative) else {
                     return Ok(());
                 };
@@ -1025,7 +1025,7 @@ impl Heartbeat<'_> {
             shared.options.log_profile.content(|| tracing::warn!(
                 "watch events for {} stopped arriving: a delivery heartbeat went unreported for {}. FSEvents can lose events without any drop flag when fseventsd is saturated, so this root rescans on every liveness tick until delivery resumes",
                 shared.log_root.display(),
-                kotlin_duration(shared.options.heartbeat_timeout)
+                duration_text(shared.options.heartbeat_timeout)
             ));
         }
         self.gap |= lost;
@@ -1056,7 +1056,13 @@ impl Drop for Heartbeat<'_> {
     }
 }
 
-fn kotlin_duration(duration: Duration) -> String {
+/// Duration text in the form operators already see in watch logs: space-separated `d`, `h` and `m`
+/// components with interior zeros kept ("1d 0h 0m 1s"), then seconds with up to nine fraction
+/// digits, or a lone `ms`, `us` or `ns` value below one second ("1.234500ms"). Counting fraction
+/// digits up to the last nonzero one (leading zeros included), fewer than three are kept as is and
+/// more are padded with zeros to a multiple of three ("1.000100s"); zero is "0s". `Duration`'s
+/// `Debug` text differs ("90s" for "1m 30s", "1.2µs" for "1.2us").
+fn duration_text(duration: Duration) -> String {
     let days = duration.as_secs() / 86_400;
     let hours = duration.as_secs() / 3_600 % 24;
     let minutes = duration.as_secs() / 60 % 60;
@@ -1483,7 +1489,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn retry_intervals_use_kotlin_duration_text_for_all_units() {
+    fn retry_intervals_use_component_duration_text_for_all_units() {
         for (duration, expected) in [
             (FileWatcher::COVERAGE_RETRY_INTERVAL, "5m"),
             (Duration::from_secs(90), "1m 30s"),
@@ -1497,7 +1503,7 @@ pub(crate) mod tests {
             (Duration::from_millis(1_010), "1.01s"),
             (Duration::from_nanos(60_000_000_001), "1m 0.000000001s"),
         ] {
-            assert_eq!(kotlin_duration(duration), expected, "{duration:?}");
+            assert_eq!(duration_text(duration), expected, "{duration:?}");
         }
     }
 

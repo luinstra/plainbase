@@ -1,10 +1,6 @@
 //! The git history provider's commit over a real `git`, beyond the recipe itself: the live-index sync on the commit and
 //! no-op paths, a content root nested in an outer checkout, a detached HEAD and SHA-256 object ids. Then installed Git
 //! under the executor's foreground pins: maintenance and gc stay attached, and the hook and built-in fsmonitor stay off.
-//! These are the remaining commit tests of `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`,
-//! the tests of `server/src/test/kotlin/com/plainbase/frameworks/git/GitForegroundSettingsTest.kt` and the native suites
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitNativeSmokeTest.kt` and
-//! `server/src/nativeTest/kotlin/com/plainbase/frameworks/git/GitForegroundSettingsNativeTest.kt`.
 //!
 //! Stored commits, refs, trees and blobs are read through the raw-git oracle. A read whose answer depends on the
 //! executor's pinned `-c` configuration (the effective config, `status` over a repository whose local config enables an
@@ -29,8 +25,8 @@ use git_repo::{
     utf8,
 };
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_git::{GitExecutor, run_auto_maintenance};
 use provider::{native_provider, provider_over};
 
@@ -83,11 +79,11 @@ fn after_a_commit_on_a_fresh_repo_the_live_index_head_and_git_status_is_clean_no
     provider.commit(&page(), bytes, None, None).unwrap();
 
     // No phantom staged deletions or modifications: the live index and the working tree both match HEAD.
-    assert_eq!(kt::trim(&raw_git(root, &["status", "--porcelain"])), "");
+    assert_eq!(compat::trim(&raw_git(root, &["status", "--porcelain"])), "");
     // The live index's tree (`write-tree` over the live index) is HEAD's tree.
     let live_index_tree = raw_git(root, &["write-tree"]);
     assert_eq!(
-        kt::trim(&live_index_tree),
+        compat::trim(&live_index_tree),
         GitOracle::open(root).commit("HEAD").tree
     );
 }
@@ -111,7 +107,7 @@ fn the_idempotent_no_op_recovery_path_repairs_the_live_index_git_status_clean_no
     git_ok(&exec, &["read-tree", "--empty"]);
     let staled = raw_git(root, &["status", "--porcelain"]);
     assert!(
-        kt::lines(&staled).any(|line| kt::trim(line) == "D  docs/page.md"),
+        compat::lines(&staled).any(|line| compat::trim(line) == "D  docs/page.md"),
         "{staled}"
     );
 
@@ -122,7 +118,7 @@ fn the_idempotent_no_op_recovery_path_repairs_the_live_index_git_status_clean_no
     // No new commit.
     assert_eq!(oracle.head_commits().len(), before);
     // The live index is repaired.
-    assert_eq!(kt::trim(&raw_git(root, &["status", "--porcelain"])), "");
+    assert_eq!(compat::trim(&raw_git(root, &["status", "--porcelain"])), "");
 }
 
 // When CONTENT_DIR is a SUBDIRECTORY of an outer git checkout (and the configuration forces Git on), `rev-parse
@@ -224,7 +220,7 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
         &["init", "--object-format=sha256", "-b", "main", "."],
     );
     assert_eq!(
-        kt::trim(&raw_git(
+        compat::trim(&raw_git(
             repo.root(),
             &["rev-parse", "--show-object-format"]
         )),
@@ -236,11 +232,11 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
     let first = provider
         .commit(&page(), b"sha256 first\n", None, None)
         .unwrap();
-    assert_eq!(kt::utf16_len(&first.sha), 64);
+    assert_eq!(compat::utf16_len(&first.sha), 64);
     let second = provider
         .commit(&page(), b"sha256 second\n", None, None)
         .unwrap();
-    assert_eq!(kt::utf16_len(&second.sha), 64);
+    assert_eq!(compat::utf16_len(&second.sha), 64);
 
     let oracle = GitOracle::open(repo.root());
     let commits = oracle.head_commits();
@@ -277,10 +273,9 @@ fn a_real_commit_round_trips_through_git_cli_history_provider_in_the_native_imag
     );
 }
 
-// Not in the Kotlin suite: an identity is bytes in a commit object, and one another writer stored in Latin-1 without an
-// encoding header is not UTF-8. The provider reads commits back through the lenient decode, as the JVM server did, so a
-// no-op re-commit over such a HEAD returns its author name with the replacement character while the stored bytes stay
-// as written.
+// An identity is bytes in a commit object, and one another writer stored in Latin-1 without an encoding header is not
+// UTF-8. The provider reads commits back through the lenient decode, so a no-op re-commit over such a HEAD returns its
+// author name with the replacement character while the stored bytes stay as written.
 #[test]
 fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_leniently_decoded() {
     let repo = GitRepo::new();
@@ -297,7 +292,7 @@ fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_lenient
     // UTF-8, so the object is written directly.
     let object = [
         b"tree ".as_slice(),
-        kt::trim(&tree.stdout_text()).as_bytes(),
+        compat::trim(&tree.stdout_text()).as_bytes(),
         b"\nauthor Jos\xE9 <test@plainbase.local> 1780272000 +0000\n",
         b"committer Plainbase Test <test@plainbase.local> 1780272000 +0000\n\nadopted\n",
     ]
@@ -309,7 +304,7 @@ fn a_no_op_re_commit_over_a_head_with_a_non_utf_8_author_name_returns_it_lenient
         None,
     );
     assert!(written.ok(), "{}", written.stderr);
-    let seed = kt::trim(&written.stdout_text()).to_owned();
+    let seed = compat::trim(&written.stdout_text()).to_owned();
     git_ok(&exec, &["update-ref", "HEAD", seed.as_str()]);
     let oracle = GitOracle::open(root);
     assert_eq!(oracle.resolve("HEAD").as_deref(), Some(seed.as_str()));
@@ -466,15 +461,15 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     );
     assert!(effective.ok(), "{}", effective.stderr);
     let effective = effective.stdout_text();
-    let effective_lines: Vec<&str> = kt::lines(&effective)
-        .filter(|line| !kt::is_blank(line))
+    let effective_lines: Vec<&str> = compat::lines(&effective)
+        .filter(|line| !compat::is_blank(line))
         .collect();
     let count = |origin: &[&str], setting: &str| {
         effective_lines
             .iter()
             .filter(|line| {
                 origin.iter().all(|part| line.contains(part))
-                    && kt::trim_end(line).ends_with(setting)
+                    && compat::trim_end(line).ends_with(setting)
             })
             .count()
     };
@@ -499,7 +494,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     for key in ["maintenance.autoDetach", "gc.autoDetach"] {
         let resolved = exec.run(&["config", "--get", key], &[], None, None);
         assert!(resolved.ok(), "{}", resolved.stderr);
-        assert_eq!(kt::trim(&resolved.stdout_text()), "false");
+        assert_eq!(compat::trim(&resolved.stdout_text()), "false");
     }
 
     let provider = provider_over(exec.clone(), root, home);
@@ -520,7 +515,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     let listing = exec
         .run(&["rev-list", "--objects", "--all"], &[], None, None)
         .stdout_text();
-    let object_ids: IndexSet<&str> = kt::lines(&listing)
+    let object_ids: IndexSet<&str> = compat::lines(&listing)
         .map(|line| line.split_once(' ').map_or(line, |(id, _)| id))
         .filter(|id| is_sha1_object_id(id))
         .collect();
@@ -558,7 +553,7 @@ fn forced_primary_failure_delegates_fallback_to_real_git_and_records_automatic_p
     run_auto_maintenance(&observed);
 
     let calls = fs::read_to_string(home.join("maintenance-calls")).unwrap();
-    let called = |args: &str| kt::lines(&calls).filter(|line| *line == args).count();
+    let called = |args: &str| compat::lines(&calls).filter(|line| *line == args).count();
     assert_eq!(called("maintenance run --auto --quiet"), 1, "{calls}");
     assert_eq!(called("gc --auto"), 1, "{calls}");
     let (after, settled) = await_automatic_work(&exec, &before);
@@ -653,7 +648,7 @@ fn provider_save_and_live_index_sync_preserve_adopted_bytes_while_hook_and_built
 /// The effective `core.fsmonitor` lines: the repository's own `true` and the executor's command-line pin, which sets it
 /// to the empty value and so wins.
 fn assert_fsmonitor_pinned_off_over_local_true(effective: &str) {
-    let core_lines: Vec<&str> = kt::lines(effective)
+    let core_lines: Vec<&str> = compat::lines(effective)
         .filter(|line| line.contains("core.fsmonitor"))
         .collect();
     assert_eq!(core_lines.len(), 2, "{effective}");
@@ -662,7 +657,7 @@ fn assert_fsmonitor_pinned_off_over_local_true(effective: &str) {
         .filter(|line| {
             line.contains("local")
                 && line.contains(".git/config")
-                && kt::trim_end(line).ends_with("core.fsmonitor true")
+                && compat::trim_end(line).ends_with("core.fsmonitor true")
         })
         .count();
     assert_eq!(local, 1, "{effective}");
@@ -674,7 +669,7 @@ fn assert_fsmonitor_pinned_off_over_local_true(effective: &str) {
     let setting = command_line[0]
         .rsplit_once('\t')
         .map_or(*command_line[0], |(_, setting)| setting);
-    assert_eq!(kt::trim(setting), "core.fsmonitor", "{effective}");
+    assert_eq!(compat::trim(setting), "core.fsmonitor", "{effective}");
 }
 
 /// `count-objects -v` as a map from each field to its value; a line without a space or an integer value is skipped.
@@ -682,11 +677,11 @@ fn object_stats(exec: &GitExecutor) -> IndexMap<String, i32> {
     let text = exec
         .run(&["count-objects", "-v"], &[], None, None)
         .stdout_text();
-    kt::lines(&text)
+    compat::lines(&text)
         .filter_map(|line| {
             let (key, value) = line.split_once(' ')?;
             let key = key.strip_suffix(':').unwrap_or(key);
-            let value = kt::to_int_or_null(kt::trim(value))?;
+            let value = compat::to_int_or_null(compat::trim(value))?;
             (!key.is_empty()).then(|| (key.to_owned(), value))
         })
         .collect()
@@ -694,8 +689,7 @@ fn object_stats(exec: &GitExecutor) -> IndexMap<String, i32> {
 
 /// Polls the object counts until the automatic work has reduced the packs or loose objects, no loose object is left and
 /// the counts stay unchanged for a short while, or the timeout passes. Returns the last counts seen and whether they
-/// settled (`false` after the timeout). Nothing in the Rust server interrupts threads, so the sleeps need no interrupt
-/// handling.
+/// settled (`false` after the timeout).
 fn await_automatic_work(
     exec: &GitExecutor,
     before: &IndexMap<String, i32>,

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionFacade.kt`.
+//! The guarded discussion write surface and its anchor request.
 
 use crate::discussion::{CommentId, DiscussionId, SelectionRequest};
 use crate::page::PageId;
@@ -6,8 +6,8 @@ use crate::principal::Principal;
 use crate::root::RootName;
 use crate::service::{DiscussionWriteOutcome, ServiceError};
 
-/// The anchor a discussion starts on, or is reattached to. Kotlin's sealed interface: `Page` anchors the whole
-/// page, `Quote` a selection on it.
+/// The anchor a discussion starts on, or is reattached to: `Page` anchors the whole page, `Quote` a selection on
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum DiscussionAnchorRequest {
     Page { content_hash: String },
@@ -15,7 +15,7 @@ pub enum DiscussionAnchorRequest {
 }
 
 impl DiscussionAnchorRequest {
-    /// Kotlin's `contentHash`, which both variants carry.
+    /// The content hash, which both variants carry.
     pub fn content_hash(&self) -> &str {
         match self {
             Self::Page { content_hash } => content_hash,
@@ -24,8 +24,7 @@ impl DiscussionAnchorRequest {
     }
 }
 
-/// Kotlin's `DiscussionAnchorRequest.Quote`. The reattach and preview signatures name it as a type, so it is a struct of
-/// its own.
+/// A quote anchor request. The reattach and preview signatures name it as a type, so it is a struct of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Quote {
     pub content_hash: String,
@@ -105,7 +104,7 @@ pub trait DiscussionFacade: Send + Sync {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite: the facades are held as trait objects, so each must stay object-safe and shareable.
+    // The facades are held as trait objects, so each must stay object-safe and shareable.
     #[test]
     fn the_facade_is_object_safe_and_shareable() {
         fn assert_shareable<T: ?Sized + Send + Sync>() {}

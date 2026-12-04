@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/IdProvider.kt`.
+//! The port that mints fresh page ids.
 
 use crate::page::PageId;
 
@@ -11,7 +11,7 @@ pub trait IdProvider: Send + Sync {
     fn next(&self) -> PageId;
 }
 
-/// Kotlin declares this port a `fun interface`, so a closure can stand in for a provider.
+/// A closure can stand in for a provider.
 impl<F: Fn() -> PageId + Send + Sync> IdProvider for F {
     fn next(&self) -> PageId {
         self()

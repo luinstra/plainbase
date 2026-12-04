@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/Placement.kt`.
+//! Source line numbering and fallback placements: a heading anchor or a source line.
 
 use super::{EntryError, HeadingPath, ReanchorPage};
 
@@ -13,7 +13,6 @@ pub struct SourceLineOffsetError;
 
 impl SourceLines {
     // A byte scan where CR, LF and CRLF each end one line; nothing here uses `str::lines`.
-    // Kotlin's `'\r'.code.toByte()` is a signed byte with the same bits, compared only for equality.
     const CR: u8 = b'\r';
     const LF: u8 = b'\n';
 

@@ -10,8 +10,8 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::any;
 use http::{Method, StatusCode, Uri, request::Parts};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::{RootName, ServerTopLevel};
 use plainbase_domain::service::ServiceError;
@@ -262,7 +262,7 @@ fn serve_history(
                 Ok(diff) => diff,
                 Err(ServiceError::Internal(error)) if unknown_revision(error.as_ref()) => {
                     tracing::debug!(
-                        error = %kt::error_chain(error.as_ref()),
+                        error = %compat::error_chain(error.as_ref()),
                         "diff {from}..{to} of {} failed (unknown/unresolvable ref)",
                         path.value(),
                     );
@@ -321,10 +321,10 @@ fn commit_ref(method: &Method, uri: &Uri, name: &str) -> Result<String, Box<Resp
     let mut groups: Vec<(&str, Option<&str>)> = Vec::new();
     for field in uri.query().unwrap_or_default().split('&').take(1000) {
         let (key, value) = match field.split_once('=') {
-            Some((key, value)) => (key, Some(kt::trim(value))),
+            Some((key, value)) => (key, Some(compat::trim(value))),
             None => (field, None),
         };
-        let key = kt::trim(key);
+        let key = compat::trim(key);
         if !decode_query_component(key, false)
             .map_err(malformed)?
             .eq_ignore_ascii_case(name)

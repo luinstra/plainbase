@@ -20,9 +20,12 @@ use crate::service::{CitationFactory, Draft, Identity, SourceScan};
 pub enum SnapshotAssemblyError {
     #[error(transparent)]
     Index(#[from] PageIndexError),
-    /// Kotlin `Map.getValue`'s `NoSuchElementException`, whose message names the key as Kotlin prints it.
-    #[error("Key {0} is missing in the map.")]
-    MissingKey(String),
+    /// A scanned page with no resolved identity.
+    #[error("no resolved identity for page '{path}' in root '{root}'")]
+    MissingIdentity { root: String, path: String },
+    /// A scanned page with no URL assignment.
+    #[error("no URL assignment for page '{0}'")]
+    MissingUrl(String),
 }
 
 /// Builds a snapshot of source and render metadata from scans and resolved identities.
@@ -67,11 +70,10 @@ impl IndexSnapshotAssembler {
                             path: draft.file.path.clone(),
                         };
                         let identity = identities.get(&key).ok_or_else(|| {
-                            // Preserve the JVM server's data-class display text for RootedPath.
-                            SnapshotAssemblyError::MissingKey(format!(
-                                "RootedPath(root={}, path={})",
-                                key.root, key.path
-                            ))
+                            SnapshotAssemblyError::MissingIdentity {
+                                root: key.root.to_string(),
+                                path: key.path.to_string(),
+                            }
                         })?;
                         Ok(Arc::new(self.provisional_page(scan, draft, identity)?))
                     })
@@ -177,7 +179,7 @@ impl IndexSnapshotAssembler {
             .urls
             .by_page
             .get(&draft.file.path)
-            .ok_or_else(|| SnapshotAssemblyError::MissingKey(draft.file.path.value()))?;
+            .ok_or_else(|| SnapshotAssemblyError::MissingUrl(draft.file.path.value()))?;
         Ok(IndexedPage {
             id: identity.id,
             root: scan.root.clone(),
@@ -197,7 +199,7 @@ impl IndexSnapshotAssembler {
     }
 }
 
-/// Kotlin `name.removeSuffix(".md")`.
+/// The file name without one trailing `.md`.
 fn stem(path: &TreePath) -> &str {
     let name = path.name();
     name.strip_suffix(".md").unwrap_or(name)
@@ -210,9 +212,9 @@ mod tests {
     use indexmap::IndexSet;
 
     use super::*;
+    use crate::compat;
     use crate::content::{ContentFile, ContentFolder};
     use crate::history::{Commit, CommitIdentity};
-    use crate::kt;
     use crate::model::{LinkOutcome, PageLink};
     use crate::page::{FrontmatterValue, Heading, PageId, PageIndexView, Scalar};
     use crate::render::{MarkdownRenderer, RenderedPage, RenderedSection};
@@ -231,8 +233,8 @@ mod tests {
 
     impl MarkdownRenderer for ResolvingRenderer<'_> {
         fn render(&self, source_path: &TreePath, source: &[u8]) -> RenderedPage {
-            let text = kt::decode_to_string(source);
-            let headings = kt::lines(&text)
+            let text = compat::decode_to_string(source);
+            let headings = compat::lines(&text)
                 .filter_map(|line| line.strip_prefix("# "))
                 .map(|heading| Heading {
                     id: heading.to_owned(),
@@ -473,7 +475,7 @@ mod tests {
         assert_eq!(z.commit.as_deref(), Some("abc123"));
         assert!(z.materialized);
         assert_eq!(page(extra(), "a.md").title, "a");
-        // The JDK's lossy decode: one U+FFFD for the bad byte.
+        // The lossy decode: one U+FFFD for the bad byte.
         assert_eq!(page(extra(), "z.md").markdown, "\u{FFFD}bad\n");
         let roots: Vec<RootName> = snapshot.sections().iter().map(|s| s.root.clone()).collect();
         assert_eq!(roots, [RootName::PRIMARY, extra()]);
@@ -531,10 +533,9 @@ mod tests {
         assert!(renders.lock().unwrap().is_empty());
     }
 
-    // Missing resolved identity or URL assignment returns an error with the JVM server's missing-key message
-    // before rendering anything.
+    // A missing resolved identity or URL assignment returns an error naming the page before rendering anything.
     #[test]
-    fn a_missing_identity_or_url_assignment_is_the_get_value_failure() {
+    fn a_missing_identity_or_url_assignment_is_an_assembly_error() {
         let renders = Renders::default();
         let scans = vec![scan(
             extra(),
@@ -548,7 +549,7 @@ mod tests {
                 .assemble(scans, &IndexMap::new(), &[extra()], &PageIndex::empty())
                 .unwrap_err()
                 .to_string(),
-            "Key RootedPath(root=extra, path=a.md) is missing in the map."
+            "no resolved identity for page 'a.md' in root 'extra'"
         );
 
         let failure = assembler(&renders)
@@ -556,9 +557,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             failure,
-            SnapshotAssemblyError::MissingKey("a.md".to_owned())
+            SnapshotAssemblyError::MissingUrl("a.md".to_owned())
         );
-        assert_eq!(failure.to_string(), "Key a.md is missing in the map.");
+        assert_eq!(failure.to_string(), "no URL assignment for page 'a.md'");
         assert!(renders.lock().unwrap().is_empty());
     }
 

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/history/HistoryProvider.kt`.
+//! The optional Git-history port and its commit, change and error types.
 
 use std::error::Error;
 
@@ -16,7 +16,7 @@ use crate::history::FileDiff;
 /// history/read surface and later work land. Commit message text is human-facing, except for the
 /// `discussion: ` prefix of Discussion commits.
 ///
-/// Kotlin's methods fail in three different ways, and each keeps its own shape here: a thrown failure is a
+/// The methods fail in three different ways, each with its own shape: an operation failure is a
 /// [`HistoryError`]; `current_head`, `is_ancestor` and `deleted_in` answer `None` or `false` on any failure
 /// and have no error channel, because the Git absence oracle must never read an inconclusive answer as
 /// "no deletions"; a commit failure that reconciliation classified is data inside [`CommitOutcome`].
@@ -33,7 +33,7 @@ pub trait HistoryProvider: Send + Sync {
     /// The commit captures the current HEAD tree plus EXACTLY this one path; a re-commit of bytes that already
     /// equal HEAD's tree is a no-op (the existing HEAD [`Commit`] is returned, nothing new written), which is
     /// what makes the write-pipeline recovery re-commit idempotent. A `None` `author` or `committer` means the
-    /// configured identity (Kotlin's default arguments).
+    /// configured identity.
     // The write pipeline's commit hook contains failures as WrittenButUnindexed with the error message,
     // retaining the dirty mark. Boot reconciliation marks a vanished root, logs the failure and leaves
     // the page dirty.
@@ -106,7 +106,7 @@ pub trait HistoryProvider: Send + Sync {
     /// The `.md` tree paths DELETED between commits `from` and `to` (renames NOT resolved: a rename is a `D` of
     /// its old path, refuted later by the witness that read it under its new name), or `None` on ANY failure (a
     /// diff we could not fully understand is not a smaller diff, and never "no deletions").
-    // An IndexSet keeps the adapter's insertion order, as the Kotlin adapter's `mutableSetOf` does.
+    // An IndexSet keeps the adapter's insertion order.
     fn deleted_in(&self, from: &str, to: &str) -> Option<IndexSet<TreePath>>;
 
     /// The regular blob ids under `dirs` at HEAD, or `None` when the tree cannot be verified.
@@ -122,8 +122,8 @@ pub trait HistoryProvider: Send + Sync {
 }
 
 /// One path mutation included in a single history commit.
-// Put compares and hashes the path and bytes by content. The JVM server does the same with a wrapping
-// 32-bit hash; Rust's hash value differs and must never be persisted or used for ordering.
+// Put compares and hashes the path and bytes by content. The hash value must never be persisted or used
+// for ordering.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum HistoryChange {
     Put { path: TreePath, bytes: Vec<u8> },
@@ -140,8 +140,7 @@ impl HistoryChange {
 
 /// The result of a backend commit attempt: `Committed` is durable, `NotCommitted` is a known refusal callers can
 /// undo, and `Unknown` means reconciliation could not establish whether the commit landed.
-// Causes have identity equality in the JVM server. Callers only check the outcome variant, so PartialEq
-// is unnecessary.
+// Callers only check the outcome variant, so causes need no equality and PartialEq is not derived.
 #[derive(Debug)]
 pub enum CommitOutcome {
     Committed {
@@ -199,9 +198,8 @@ pub enum HistoryError {
 /// carrier it produces out of the content store. A classifier that could not see it would let a vanished root
 /// escape unmarked and keep serving its carried content.
 ///
-/// Kotlin makes this an open class that the git adapter subclasses (its command failure, and the narrower
-/// unknown-revision failure the diff route maps to 404). Rust has no subclassing, so the adapter passes its own
-/// error as the `source` and a consumer that needs the narrower type downcasts the source.
+/// The git adapter passes its own error as the `source` (its command failure, or the narrower unknown-revision
+/// failure the diff route maps to 404), and a consumer that needs the narrower type downcasts the source.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct HistoryCommandException {
@@ -247,7 +245,7 @@ mod tests {
             path: path.clone(),
             bytes: bytes.clone(),
         };
-        // A separate buffer with the same content, as Kotlin's `bytes.copyOf()`.
+        // A separate buffer with the same content.
         let second = HistoryChange::Put { path, bytes };
 
         assert_eq!(first, second);
@@ -255,7 +253,7 @@ mod tests {
         assert_eq!(hasher.hash_one(&first), hasher.hash_one(&second));
     }
 
-    // Not in the Kotlin suite: these pin the shapes that replace subclassing and the default methods.
+    // These pin the source-chained error shape and the default methods.
 
     #[test]
     fn a_command_failure_shows_its_message_and_keeps_the_adapter_failure_as_its_source() {

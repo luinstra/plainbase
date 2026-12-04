@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use indexmap::IndexSet;
 use plainbase_config::AuthMode;
 use plainbase_domain::{
-    kt,
+    compat,
     root::{ReservedSegments, RootName, ServerTopLevel},
 };
 use plainbase_http::routes::{FrontendBundle, SpaTopLevel};
@@ -202,7 +202,7 @@ fn the_app_stylesheets_carry_no_palette_declarations() -> Result<(), BoxError> {
             // An exclusive end inside or at the body's end puts the last matched character inside it.
             let end = captures.get(0).expect("whole declaration match").end();
             if property == "--pb-text-faint"
-                && kt::trim(&captures[2]) == "var(--pb-text-muted)"
+                && compat::trim(&captures[2]) == "var(--pb-text-muted)"
                 && active_search_bodies
                     .iter()
                     .any(|body| body.start < end && end <= body.end)

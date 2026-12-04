@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/PageBytes.kt`.
+//! A page revision's raw bytes with their content hash, as anchors capture and match them.
 
 use sha2::{Digest, Sha256};
 
@@ -18,7 +18,7 @@ impl std::fmt::Debug for PageBytes {
 }
 
 impl PageBytes {
-    /// Kotlin's `raw` and `page.raw` are one array; here the page view owns the bytes and [`Self::raw`] reads them.
+    /// The page view owns the bytes; [`Self::raw`] reads them from it.
     pub fn of(raw: Vec<u8>, headings: Vec<Heading>) -> PageBytes {
         let hex = base16ct::lower::encode_string(&Sha256::digest(&raw));
         PageBytes {
@@ -44,7 +44,7 @@ impl PageBytes {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite: the hash is the FIPS 180-2 SHA-256 test vector for "abc".
+    // The hash is the FIPS 180-2 SHA-256 test vector for "abc".
     #[test]
     fn the_hash_is_sha256_hex_of_the_raw_bytes() {
         let bytes = PageBytes::of(b"abc".to_vec(), Vec::new());

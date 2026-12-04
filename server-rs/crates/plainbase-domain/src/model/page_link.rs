@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/model/PageLink.kt`.
+//! One link or image occurrence on a rendered page.
 
 use crate::model::LinkOutcome;
 

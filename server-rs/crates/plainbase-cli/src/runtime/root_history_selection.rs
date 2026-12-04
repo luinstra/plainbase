@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootHistorySelection.kt`.
+//! Selects each root's history adapter and the object-mode history wiring.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use plainbase_config::{PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat;
 use plainbase_domain::history::{CommitIdentity, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::root::{HistoryMode, Root, RootName, RootRegistry};
 use plainbase_git::{
     GitCliHistoryProvider, GitExecutor, GitRepoLocks, MaintenanceHook, NoOpHistoryProvider,
@@ -62,7 +62,10 @@ impl fmt::Display for RootHistorySelectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NativeRootNotLocal => f.write_str("a native-history root must be local-backed"),
-            Self::MissingRepoPath(name) => write!(f, "Key {name} is missing in the map."),
+            Self::MissingRepoPath(name) => write!(
+                f,
+                "no repository path resolver for native-history root '{name}'"
+            ),
         }
     }
 }
@@ -264,7 +267,7 @@ pub fn git_enabled(config: &PlainbaseConfig, content_root: &Path, exec: &GitExec
     }
     let inside_work_tree = exec.run(&["rev-parse", "--is-inside-work-tree"], &[], None, None);
     // Keep uncertain detection enabled so the startup gate can report the actionable fault.
-    if inside_work_tree.ok() && kt::trim(&inside_work_tree.stdout_text()) == "false" {
+    if inside_work_tree.ok() && compat::trim(&inside_work_tree.stdout_text()) == "false" {
         return false;
     }
     true
@@ -295,7 +298,7 @@ fn git_provider(
         git_home,
         identity.clone(),
         identity,
-        Arc::new(kt::SystemClock),
+        Arc::new(compat::SystemClock),
     )
 }
 
@@ -729,8 +732,8 @@ mod tests {
         ];
         let home = exec.run(&probe, &[], None, None);
         (
-            PathBuf::from(kt::trim(&top.stdout_text())),
-            PathBuf::from(kt::trim(&home.stdout_text())),
+            PathBuf::from(compat::trim(&top.stdout_text())),
+            PathBuf::from(compat::trim(&home.stdout_text())),
         )
     }
 
@@ -975,8 +978,8 @@ mod tests {
                 data.path().join("git-home")
             )]
         );
-        // The JVM suite also checked that this executor is a different instance from the provider's own. Both name the
-        // mirror and the shared git-home, so instance identity is all that told them apart.
+        // This executor and the provider's own both name the mirror and the shared git-home; only instance identity
+        // could tell them apart, and that is not checked here.
         assert_eq!(commits.load(Ordering::SeqCst), 1);
 
         let closer = spawn_closer(&tasks);

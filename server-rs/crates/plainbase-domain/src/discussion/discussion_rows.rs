@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionRows.kt`.
+//! The derived discussions.db rows: their shapes, the updates that write them, and the port that stores them.
 
 use std::error::Error;
 
@@ -14,7 +14,7 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    /// The Kotlin constructor with `racy` left out: a stamp is not racy unless the store says so.
+    /// A stamp that is not racy; only the store marks one racy.
     pub fn new(value: impl Into<String>) -> Self {
         Self {
             value: value.into(),
@@ -80,7 +80,7 @@ pub struct DiscussionRowData {
 }
 
 impl DiscussionRowData {
-    /// The Kotlin constructor with every defaulted parameter left out: all of them `None`, `comment_count` 0.
+    /// Row data with only `state` set: every optional column `None` and `comment_count` 0.
     pub fn new(state: impl Into<String>) -> Self {
         Self {
             state: state.into(),
@@ -131,7 +131,7 @@ impl<'a> ApplicableUpdate<'a> {
     }
 }
 
-/// Kotlin `RowUpdate.Upsert`.
+/// The row to insert or replace, with its entry rows.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Upsert {
     pub row: DiscussionRowData,
@@ -173,8 +173,8 @@ pub type RowWriterBody<'a> = Box<dyn FnOnce(&mut dyn DiscussionRowWriter) + 'a>;
 // Decode errors also trigger AnchorPrecompute's retry and DiscussionReads' unsynced handling, including
 // page-row and detail-row reads.
 pub trait DiscussionRows: Send + Sync {
-    /// Waits for the write lock, calls `body` once with the writer, then releases the lock. Kotlin's `writing` is the
-    /// lock plus SQL-failure mapping, not a transaction: each writer method opens its own.
+    /// Waits for the write lock, calls `body` once with the writer, then releases the lock. This is the lock plus
+    /// SQL-failure mapping, not a transaction: each writer method opens its own.
     fn write(&self, body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure>;
 
     /// Like `write`, but returns `Ok(false)` without calling `body` when another writer holds the lock.
@@ -274,7 +274,7 @@ impl dyn DiscussionRows + '_ {
             .map_err(RowWriteError::Failed)
     }
 
-    /// Kotlin `tryWriting`: `Ok(None)` without running `block` when another writer holds the lock.
+    /// Like `writing`, but `Ok(None)` without running `block` when another writer holds the lock.
     pub fn try_writing<T, E: From<DiscussionPersistenceFailure>>(
         &self,
         block: impl FnOnce(&mut dyn DiscussionRowWriter) -> Result<T, E>,
@@ -325,7 +325,6 @@ mod tests {
 
     use super::*;
 
-    // Not in the Kotlin suite.
     #[test]
     fn ports_are_object_safe_and_send_sync() {
         fn assert_send_sync<T: ?Sized + Send + Sync>() {}
@@ -449,7 +448,6 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn write_success_without_running_the_body_returns_error() {
         let rows: &dyn DiscussionRows = &LockedRows {
@@ -524,7 +522,6 @@ mod tests {
         assert_eq!(held.writer.lock().unwrap().truncated, 0);
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_persistence_failure_converts_to_the_persistence_variant_and_keeps_its_cause() {
         let failure = DiscussionPersistenceFailure::new(std::io::Error::other("disk I/O error"));
@@ -539,7 +536,7 @@ mod tests {
 
     // A stamp defaults to not racy.
     #[test]
-    fn new_leaves_the_stamp_not_racy_as_the_kotlin_default_does() {
+    fn new_leaves_the_stamp_not_racy() {
         assert_eq!(
             Stamp::new("sha256:ab"),
             Stamp {
@@ -549,7 +546,6 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_row_update_states_the_row_it_writes() {
         assert_eq!(RowUpdate::Delete.state(), None);

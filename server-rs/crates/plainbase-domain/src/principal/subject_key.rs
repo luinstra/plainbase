@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/SubjectKey.kt`.
+//! The non-blank `(issuer, id)` key that identifies a subject.
 
 use thiserror::Error;
 
 use super::{Agent, Human, Principal};
-use crate::kt;
+use crate::compat;
 
-/// The two `require` failures of `SubjectKey`, with the Kotlin messages.
+/// Why a `SubjectKey` could not be built. The messages keep Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum SubjectKeyError {
     #[error("issuer must not be blank")]
@@ -22,13 +22,13 @@ pub struct SubjectKey {
 }
 
 impl SubjectKey {
-    /// Kotlin throws `IllegalArgumentException` from `init`; this returns the error instead.
+    /// Refuses a blank issuer or id.
     pub fn new(issuer: &str, id: &str) -> Result<Self, SubjectKeyError> {
-        // `isBlank` uses the Kotlin whitespace set (U+001C to U+001F count, U+0085 does not).
-        if kt::is_blank(issuer) {
+        // The `compat` whitespace set: U+001C to U+001F count as blank, U+0085 does not.
+        if compat::is_blank(issuer) {
             return Err(SubjectKeyError::BlankIssuer);
         }
-        if kt::is_blank(id) {
+        if compat::is_blank(id) {
             return Err(SubjectKeyError::BlankId);
         }
         Ok(Self {
@@ -45,9 +45,9 @@ impl SubjectKey {
         &self.id
     }
 
-    /// Kotlin `SubjectKey.of`. A blank external id or token id makes it fail, as the Kotlin constructor does.
+    /// The key for `principal`. A blank external id or token id makes it fail, as [`SubjectKey::new`] does.
     // PolicyService and the guarded discussion facade propagate failures to the HTTP 500 `internal_error`
-    // or MCP `internal` tool-error handler, which also logs the failure, as in the JVM server.
+    // or MCP `internal` tool-error handler, which also logs the failure.
     pub fn of(principal: &Principal) -> Result<Self, SubjectKeyError> {
         match principal {
             Principal::Human(Human {
@@ -69,7 +69,6 @@ mod tests {
 
     #[test]
     fn subject_key_rejects_blank_issuer_and_id() {
-        // The Kotlin test expects a thrown IllegalArgumentException; here the error is a value.
         assert_eq!(
             SubjectKey::new(" ", "user-1"),
             Err(SubjectKeyError::BlankIssuer)
@@ -102,7 +101,7 @@ mod tests {
 
     #[test]
     fn principal_keys_match_persisted_identity_digests() {
-        // The `IdentityDigest` assertion is ported in discussion/identity_digest.rs with these same cases.
+        // The `IdentityDigest` assertion lives in discussion/identity_digest.rs with these same cases.
         let cases = [
             (
                 Principal::Human(Human {
@@ -129,7 +128,6 @@ mod tests {
 
     #[test]
     fn of_rejects_blank_human_issuer_and_blank_agent_token_id() {
-        // No Kotlin test covers these two: Kotlin's `of` throws for both, and this asserts the Err values.
         let blank_issuer = Principal::Human(Human {
             issuer: " ".to_owned(),
             external_id: "u1".to_owned(),

@@ -36,9 +36,9 @@ use axum::response::Response;
 use http::{HeaderValue, Method, Request, StatusCode, header, request};
 use http_body_util::BodyExt;
 use plainbase_config::PlainbaseConfig;
+use plainbase_domain::compat;
 use plainbase_domain::content::{Nfc, RawByteOrder, TreePath};
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::DirtyPageRepository;
 use plainbase_domain::root::{RootName, RootedPageId, RootedPath};
@@ -641,7 +641,7 @@ fn create_request_fixture(name: &str) -> Result<&'static str, BoxError> {
 
 async fn create_response_text(response: Response) -> Result<String, BoxError> {
     let bytes = to_bytes(response.into_body(), usize::MAX).await?;
-    Ok(kt::decode_to_string(&bytes))
+    Ok(compat::decode_to_string(&bytes))
 }
 
 async fn response_primitive(
@@ -722,7 +722,7 @@ fn an_over_cap_create_body_is_413_body_too_large_lying_content_length_and_stream
             "body_too_large"
         );
         let max_bytes = primitive_content(text.as_bytes(), &["error"], "max_bytes")?;
-        assert_eq!(kt::to_long_or_null(&max_bytes), Some(cap));
+        assert_eq!(compat::to_long_or_null(&max_bytes), Some(cap));
 
         let stream = Body::from_stream(Body::from(oversize).into_data_stream());
         let chunked = post_create(&client, stream).await?;
@@ -850,7 +850,7 @@ fn a_successful_create_writes_the_full_document_atomically_the_target_is_never_a
         assert_eq!(post.status(), StatusCode::CREATED);
         let on_disk = harness.disk_bytes("guides/atomic.md")?;
         assert!(!on_disk.is_empty());
-        assert!(kt::decode_to_string(&on_disk).contains("full content here."));
+        assert!(compat::decode_to_string(&on_disk).contains("full content here."));
         assert_eq!(
             response_primitive(post, &[], "content_hash").await?,
             CITATIONS.content_hash(&on_disk)
@@ -1004,7 +1004,7 @@ fn a_create_whose_composed_document_exceeds_the_cap_is_413_body_too_large_nothin
             "body_too_large"
         );
         let max_bytes = primitive_content(text.as_bytes(), &["error"], "max_bytes")?;
-        assert_eq!(kt::to_long_or_null(&max_bytes), Some(cap));
+        assert_eq!(compat::to_long_or_null(&max_bytes), Some(cap));
         assert_eq!(count_files(harness.root())?, before);
         Ok(())
     })

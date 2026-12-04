@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/WriteClass.kt`.
+//! The kind of write a policy gate authorizes.
 
 use crate::root::RootName;
 use crate::service::Action;

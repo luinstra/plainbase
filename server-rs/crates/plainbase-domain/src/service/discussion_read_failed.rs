@@ -5,8 +5,8 @@ use std::error::Error;
 use crate::root::RootName;
 
 /// A discussion read could not complete for `root`. `reason` is the operator-facing cause; `cause` is the underlying
-/// failure, if there was one. Kotlin's `failure.message` is the full display text, which is `to_string()` here, not
-/// `reason`: callers that re-wrap the message must use `to_string()`, or the prefix is lost.
+/// failure, if there was one. The full message is `to_string()`, not `reason`: callers that re-wrap the message must
+/// use `to_string()`, or the prefix is lost.
 // Synced indexing, anchor precomputation, anchor matching, read projection and discussion reads produce this
 // error. Discussion reads preserve existing read failures and wrap other errors. HTTP and MCP both map it
 // to CONTENT_UNREADABLE (HTTP 503).

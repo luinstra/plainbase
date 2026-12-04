@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::principal::{CredentialError, Human, PasswordHasher};
 use plainbase_domain::repository::{
     Role, RoleRepository, SessionRepository, SessionRow, SetupTokenRepository, StoreError,
@@ -23,9 +23,9 @@ use plainbase_domain::service::{
     UuidV7IdProvider,
 };
 use plainbase_security::{Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{
-    AppDb, SQL_SOURCES, SqlDelightRoleRepository, SqlDelightSessionRepository,
-    SqlDelightSetupTokenRepository, SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, SQL_SOURCES, SqliteRoleRepository, SqliteSessionRepository, SqliteSetupTokenRepository,
+    SqliteUserRepository,
 };
 use rusqlite::Connection;
 use time::OffsetDateTime;
@@ -62,7 +62,7 @@ impl AppFixture {
         let db = Arc::new(AppDb::new(
             move || {
                 let connection = Connection::open(&path)?;
-                // The JVM driver leaves foreign keys disabled, including for session-only fixtures.
+                // Foreign keys stay off, as in production, including for session-only fixtures.
                 connection.pragma_update(None, "foreign_keys", false)?;
                 Ok(connection)
             },
@@ -93,7 +93,7 @@ fn argon2() -> Argon2PasswordHasher {
 }
 
 fn units(text: &str) -> Zeroizing<Vec<u16>> {
-    // Password ports take UTF-16 units, just as JVM character arrays do; clear owned buffers on drop.
+    // Password ports take UTF-16 units; clear owned buffers on drop.
     Zeroizing::new(text.encode_utf16().collect())
 }
 
@@ -120,7 +120,7 @@ fn session_service(
 
 fn sessions_over(db: &Arc<AppDb>) -> Arc<SessionService> {
     Arc::new(session_service(
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
         Arc::new(SystemClock),
     ))
 }
@@ -130,8 +130,8 @@ fn ports(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupServicePorts {
     SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher: Arc::new(TokenHasher),
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
-        users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(db))),
+        users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         sessions: Arc::clone(sessions),
         password_hasher: Arc::new(argon2()),
         id_provider: Arc::new(UuidV7IdProvider),
@@ -149,8 +149,8 @@ fn bootstrap_creates_a_user_a_builtin_admin_grant_and_marks_the_token_used_on_sq
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let setup = setup_over(&fixture.db, &sessions_over(&fixture.db));
-    let users = SqlDelightUserRepository::new(Arc::clone(&fixture.db));
-    let roles = SqlDelightRoleRepository::new(Arc::clone(&fixture.db));
+    let users = SqliteUserRepository::new(Arc::clone(&fixture.db));
+    let roles = SqliteRoleRepository::new(Arc::clone(&fixture.db));
     let token = setup.mint_bootstrap_token()?;
     let user_id =
         created(setup.consume_bootstrap(&token.plaintext, "alice", &units("secret-pw"))?);
@@ -202,7 +202,7 @@ fn consume_bootstrap_rejects_a_reset_token_no_cross_purpose_privilege_escalation
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let setup = setup_over(&fixture.db, &sessions_over(&fixture.db));
-    let users = SqlDelightUserRepository::new(Arc::clone(&fixture.db));
+    let users = SqliteUserRepository::new(Arc::clone(&fixture.db));
     // Provision a real admin before issuing a reset token for that user.
     let bootstrap = setup.mint_bootstrap_token()?;
     let admin = created(setup.consume_bootstrap(&bootstrap.plaintext, "alice", &units("pw"))?);
@@ -270,7 +270,7 @@ fn expired_bootstrap_token_is_rejected_before_hashing_without_writes_on_sqlite()
         assert_eq!(updated, 1);
         Ok(())
     })?;
-    let tokens = SqlDelightSetupTokenRepository::new(Arc::clone(&fixture.db));
+    let tokens = SqliteSetupTokenRepository::new(Arc::clone(&fixture.db));
     let stored = tokens.find_by_token_hash(&token.token_hash)?.unwrap();
 
     assert_eq!(
@@ -349,7 +349,7 @@ fn a_concurrent_double_consume_of_one_token_admits_exactly_one_atomic_mark_used_
         + usize::from(matches!(outcomes.1?, BootstrapOutcome::Created { .. }));
     assert_eq!(created_count, 1);
     assert_eq!(
-        SqlDelightUserRepository::new(Arc::clone(&fixture.db)).count_enabled_admins()?,
+        SqliteUserRepository::new(Arc::clone(&fixture.db)).count_enabled_admins()?,
         1
     );
     Ok(())
@@ -497,7 +497,7 @@ fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mut
     };
     let service = SetupService::new(SetupServicePorts {
         users: Arc::new(ReadingUsers {
-            delegate: Arc::new(SqlDelightUserRepository::new(Arc::clone(&fixture.db))),
+            delegate: Arc::new(SqliteUserRepository::new(Arc::clone(&fixture.db))),
             after_read: Arc::clone(&vanishing),
         }),
         transactions: Arc::new(ReadingTransaction {
@@ -547,7 +547,7 @@ fn a_concurrent_password_change_committed_before_the_txn_body_wrong_current_pass
     };
     let service = SetupService::new(SetupServicePorts {
         users: Arc::new(ReadingUsers {
-            delegate: Arc::new(SqlDelightUserRepository::new(Arc::clone(&fixture.db))),
+            delegate: Arc::new(SqliteUserRepository::new(Arc::clone(&fixture.db))),
             after_read: racing,
         }),
         ..ports(&fixture.db, &sessions)
@@ -586,7 +586,7 @@ fn t0() -> OffsetDateTime {
 fn timed_service(db: &Arc<AppDb>) -> (SessionService, Arc<SessionMutableClock>) {
     let clock = Arc::new(SessionMutableClock(Mutex::new(t0())));
     let service = session_service(
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
         Arc::clone(&clock) as Arc<dyn Clock>,
     );
     (service, clock)
@@ -653,7 +653,7 @@ fn an_absolute_expired_session_authenticates_to_null_even_when_kept_active_on_sq
 fn the_db_stores_the_sha_256_hash_never_the_plaintext_cookie_on_sqlite() -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let (service, _) = timed_service(&fixture.db);
-    let repo = SqlDelightSessionRepository::new(Arc::clone(&fixture.db));
+    let repo = SqliteSessionRepository::new(Arc::clone(&fixture.db));
     let minted = service.create("u1")?;
     // The row keyed by the SHA-256 hash exists; the plaintext bytes are not a key.
     assert!(repo.find_by_token_hash(&minted.token_hash)?.is_some());
@@ -665,7 +665,7 @@ fn the_db_stores_the_sha_256_hash_never_the_plaintext_cookie_on_sqlite() -> Resu
 }
 
 // A repository whose touch_if_active always reports no longer active: the lost-race linearization point.
-struct RaceLosingRepo(SqlDelightSessionRepository);
+struct RaceLosingRepo(SqliteSessionRepository);
 
 impl SessionRepository for RaceLosingRepo {
     fn insert(&self, row: SessionRow) -> Result<(), StoreError> {
@@ -701,11 +701,11 @@ impl SessionRepository for RaceLosingRepo {
 fn authenticate_routes_success_through_the_conditional_update_a_lost_race_yields_null_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
-    let real_repo = SqlDelightSessionRepository::new(Arc::clone(&fixture.db));
+    let real_repo = SqliteSessionRepository::new(Arc::clone(&fixture.db));
     let service = session_service(
-        Arc::new(RaceLosingRepo(SqlDelightSessionRepository::new(
-            Arc::clone(&fixture.db),
-        ))),
+        Arc::new(RaceLosingRepo(SqliteSessionRepository::new(Arc::clone(
+            &fixture.db,
+        )))),
         Arc::new(SystemClock),
     );
     let minted = service.create("u1")?;

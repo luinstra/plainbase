@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/AbsenceProof.kt`.
+//! Absence proofs, the only licence to retire a binding, with their sources and freshness stamps.
 
 use std::collections::HashSet;
 
@@ -60,7 +60,7 @@ use crate::service::PassStamps;
 /// refutation is demanded by `RetirementRepository::apply_proofs`'s SIGNATURE rather than applied by a caller who must
 /// remember to call it. **A new proof source cannot reach the database without answering the question** - which is the
 /// difference between a rule and a convention, and the convention is what shipped the bugs.
-// Declared in the Kotlin constant order, so a later `Ord` derive would match Kotlin's ordinal order.
+// Declared in Plainbase 0.7's constant order, so a later `Ord` derive would keep that ordinal order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProofSource {
     /// A delete through Plainbase's own API. We did not INFER this absence, we CAUSED it - so nothing can refute it.
@@ -80,7 +80,7 @@ pub enum ProofSource {
 }
 
 impl ProofSource {
-    /// Kotlin `ProofSource.inferred`: whether the absence was concluded from NOT SEEING something.
+    /// Whether the absence was concluded from NOT SEEING something.
     #[must_use]
     pub fn inferred(self) -> bool {
         match self {
@@ -89,7 +89,7 @@ impl ProofSource {
         }
     }
 
-    /// Kotlin `name` (and `toString`): the constant as declared, which the retirement log lines print.
+    /// The source's upper-snake name, which the retirement log lines print.
     pub fn name(self) -> &'static str {
         match self {
             ProofSource::ApiDelete => "API_DELETE",
@@ -102,8 +102,7 @@ impl ProofSource {
 }
 
 /// The two [`ProofSource`]s [`AbsenceProof::accepted`] may mint: the ones that are not [`ProofSource::inferred`].
-/// Kotlin's `accepted` took any `ProofSource` and refused an inferred one at run time; this type makes that refusal
-/// a compile error.
+/// Passing an inferred source to `accepted` is a compile error rather than a run-time refusal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AcceptedSource {
     ApiDelete,
@@ -139,8 +138,7 @@ impl ObservationId {
 
     /// The next token. Monotonic per root; minting one IS the revocation of the last.
     pub fn next(self) -> ObservationId {
-        // Kotlin `Long` addition wraps at `Long.MAX_VALUE`; `wrapping_add` does the same where `+` would
-        // panic in a debug build.
+        // Wraps from `i64::MAX` to `i64::MIN`, as Plainbase 0.7 did; `+` would panic in a debug build.
         ObservationId(self.0.wrapping_add(1))
     }
 }
@@ -177,14 +175,12 @@ pub struct BindingRef {
     pub id: PageId,
 }
 
-// Kotlin's `@InferredProofMint` (a `@RequiresOptIn` marker at error level on the `inferred` factory) has no Rust
-// counterpart. Its message was the reason: "Constructing an INFERRED absence proof outside the pass boundary
-// re-opens the revoke-before-stamp bug class. Production code opts in exactly once: AbsencePass." The mint
-// signatures carry that rule instead: `epoch`, `object_list` and `git` each require the absence pass's `PassStamps`,
-// which only the pass can construct (crates/plainbase-domain/tests/compile_fail holds the probes that watch the
-// compiler refuse a forgery).
+// Constructing an INFERRED absence proof outside the pass boundary re-opens the revoke-before-stamp bug class, so
+// production code mints them in exactly one place: AbsencePass. The mint signatures carry that rule: `epoch`,
+// `object_list` and `git` each require the absence pass's `PassStamps`, which only the pass can construct
+// (crates/plainbase-domain/tests/compile_fail holds the probes that watch the compiler refuse a forgery).
 
-/// Why an [`AbsenceProof`] was not minted. The message is the Kotlin `require` message.
+/// Why an [`AbsenceProof`] was not minted.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AbsenceProofError {
     #[error("a proof that covers nothing licenses nothing")]
@@ -203,28 +199,25 @@ pub enum AbsenceProofError {
 /// therefore serializes AGAINST it and the reap becomes a no-op - there is no window, because the compare and the
 /// deletes are ONE transaction. The two tokens are orthogonal: `observation_id` dies on an epoch break,
 /// `binding_epoch` advances on a bind or unchanged confirmation, and either mismatch discards the proof.
-// Kotlin keeps the constructor and `copy` private (`@ConsistentCopyVisibility`). Here the fields are private and the
-// general constructor is module-private. The public mints are `accepted`, which takes only an accepted source, and the
-// three inferred mints, which take their stamps from the absence pass's `PassStamps`; so no code outside this module
-// can choose an inferred proof's source or stamps, or change any proof's stamps. One stamp is the exception:
-// OBJECT_LIST's binding epoch comes from the caller's `ObjectManifest`, a value the object store builds when it reads
-// the manifest's rows at the LIST boundary, so that one is passed in, not captured by the pass. `Clone` copies the same
-// stamps, so it forges nothing.
+// The fields are private and the general constructor is module-private. The public mints are `accepted`, which
+// takes only an accepted source, and the three inferred mints, which take their stamps from the absence pass's
+// `PassStamps`; so no code outside this module can choose an inferred proof's source or stamps, or change any
+// proof's stamps. One stamp is the exception: OBJECT_LIST's binding epoch comes from the caller's `ObjectManifest`,
+// a value the object store builds when it reads the manifest's rows at the LIST boundary, so that one is passed in,
+// not captured by the pass. `Clone` copies the same stamps, so it forges nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AbsenceProof {
     root: RootName,
     source: ProofSource,
     observation_id: ObservationId,
     binding_epoch: BindingEpoch,
-    // Kotlin `Set` keeps insertion order, and the apply transaction retires `covers` in that order and
-    // returns the retired ids in it, so this is an IndexSet. Its equality
-    // ignores order, as Kotlin's does, which is why the proof is not `Hash`.
+    // The apply transaction retires `covers` in insertion order and returns the retired ids in it, so this is
+    // an IndexSet. Its equality ignores order, which is why the proof is not `Hash`.
     covers: IndexSet<BindingRef>,
 }
 
 impl AbsenceProof {
-    /// The checks every mint shares: Kotlin's private constructor plus the `require(covers.isNotEmpty())` that both
-    /// of its factories repeated.
+    /// The general constructor, with the check the covers-taking mints share: a proof must cover something.
     fn new(
         root: RootName,
         source: ProofSource,
@@ -291,11 +284,11 @@ impl AbsenceProof {
     #[must_use = "only the surviving proof may authorize retirement"]
     pub fn survives(&self, witnessed: &HashSet<RootedPageId>) -> Option<AbsenceProof> {
         if !self.source.inferred() || witnessed.is_empty() {
-            // Kotlin returns `this`. This returns an equal clone; no caller compares the result by identity
-            // (the retirement store compares cover counts).
+            // An equal clone of the whole proof; no caller compares the result by identity (the retirement store
+            // compares cover counts).
             return Some(self.clone());
         }
-        // Kotlin `filterNotTo(mutableSetOf())` fills a LinkedHashSet in `covers` order; the IndexSet keeps it.
+        // The survivors keep their `covers` order.
         let gone: IndexSet<BindingRef> = self
             .covers
             .iter()
@@ -307,7 +300,7 @@ impl AbsenceProof {
             })
             .cloned()
             .collect();
-        // Kotlin's private `copy(covers = gone)`: the root, source and both stamps carry over unchanged.
+        // The root, source and both stamps carry over unchanged.
         (!gone.is_empty()).then(|| AbsenceProof {
             root: self.root.clone(),
             source: self.source,
@@ -317,11 +310,11 @@ impl AbsenceProof {
         })
     }
 
-    /// Kotlin `AbsenceProof.accepted`: a proof whose absence was CAUSED or ACCEPTED rather than inferred.
+    /// A proof whose absence was CAUSED or ACCEPTED rather than inferred.
     ///
-    /// Kotlin's `require(!source.inferred)` is the type of `source`: [`AcceptedSource`] has no inferred variant.
+    /// An inferred source cannot be passed: [`AcceptedSource`] has no inferred variant.
     // Empty covers are invalid. The admin CLI reports validation failures as `admin: unexpected failure`
-    // with exit code 1, as in the JVM server. Its one production caller passes a one-element set,
+    // with exit code 1. Its one production caller passes a one-element set,
     // so this check cannot fail there.
     pub fn accepted(
         root: RootName,
@@ -333,12 +326,11 @@ impl AbsenceProof {
         AbsenceProof::new(root, source.into(), observation_id, binding_epoch, covers)
     }
 
-    // Kotlin's one `inferred` factory took any `ProofSource` and both stamps, and refused an accepted source at run time
-    // at construction. Here each inferred source has its own mint, which fixes the source by its name and takes
-    // the absence pass's captured `PassStamps` in place of the stamps it captured, so neither an accepted source nor a
-    // stamp read late can be passed. Only the absence pass holds a `PassStamps`. The exception is OBJECT_LIST's binding
-    // epoch, which `object_list` takes from the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST
-    // boundary), so a manifest built with a later epoch would carry it.
+    // Each inferred source has its own mint, which fixes the source by its name and takes its stamps from the absence
+    // pass's captured `PassStamps`, so neither an accepted source nor a stamp read late can be passed. Only the
+    // absence pass holds a `PassStamps`. The exception is OBJECT_LIST's binding epoch, which `object_list` takes from
+    // the caller's `ObjectManifest` (co-read with the manifest's rows at the LIST boundary), so a manifest built with
+    // a later epoch would carry it.
 
     /// An EPOCH proof: the absence an unbroken observation epoch confirmed. The observation token is the one the epoch
     /// was opened under (the confirmation carries it); the binding epoch is the pass's capture.
@@ -361,9 +353,8 @@ impl AbsenceProof {
     /// An OBJECT_LIST proof: the absence a complete bucket LIST under a trusted binding proved. The observation token is
     /// the pass's capture; the binding epoch is the manifest's, co-read with its rows at the LIST boundary (a later live
     /// read would absorb a rebind landing between the poll and the mint).
-    // Kotlin's `require(covers.isNotEmpty())` throws IllegalArgumentException; here it is `Err(EmptyCovers)`.
-    // The pass reads that as "mint nothing", matching the JVM server's empty-set check before the mint,
-    // so nothing above the pass sees it.
+    // Empty `covers` is `Err(EmptyCovers)`. The pass reads that as "mint nothing", so nothing above the pass
+    // sees it.
     pub fn object_list(
         stamps: &PassStamps,
         root: RootName,
@@ -381,7 +372,7 @@ impl AbsenceProof {
     }
 
     /// A GIT proof: the absence a commit range on a head-stable pass proved. Both stamps are the pass's capture.
-    // As `object_list`, the pass treats `EmptyCovers` as "mint nothing", as the JVM server does.
+    // As `object_list`, the pass treats `EmptyCovers` as "mint nothing".
     pub fn git(
         stamps: &PassStamps,
         root: RootName,
@@ -517,9 +508,8 @@ mod tests {
                 epoch,
                 covers,
             ),
-            // Kotlin's tests mint these with `AbsenceProof.inferred` and any source. The EPOCH mint needs an
-            // `EpochConfirmation`, which only `ObservationEpoch` builds, so the module-private constructor builds the
-            // inferred proofs here; the mints themselves are tested below.
+            // The EPOCH mint needs an `EpochConfirmation`, which only `ObservationEpoch` builds, so the
+            // module-private constructor builds the inferred proofs here; the mints themselves are tested below.
             ProofSource::Epoch | ProofSource::Git | ProofSource::ObjectList => {
                 AbsenceProof::new(root.clone(), source, observation, epoch, covers)
             }
@@ -637,7 +627,7 @@ mod tests {
     }
 
     #[test]
-    fn proof_sources_carry_the_kotlin_names_and_inferred_flags() {
+    fn proof_sources_carry_their_log_names_and_inferred_flags() {
         let all = [
             (ProofSource::ApiDelete, "API_DELETE", false),
             (ProofSource::Epoch, "EPOCH", true),
@@ -658,7 +648,7 @@ mod tests {
         );
     }
 
-    /// The pass's capture for the primary root: observation 1, binding epoch 0, as the Kotlin tests stamp.
+    /// The pass's capture for the primary root: observation 1, binding epoch 0.
     fn stamps() -> PassStamps {
         PassStamps::for_tests(
             HashMap::from([(RootName::PRIMARY, ObservationId::new(1))]),
@@ -684,8 +674,8 @@ mod tests {
             .collect()
     }
 
-    // Kotlin passes EPOCH; the EPOCH mint takes an `EpochConfirmation`, which is never empty, so the empty-covers
-    // refusal is asked of the two mints that take covers.
+    // The EPOCH mint takes an `EpochConfirmation`, which is never empty, so the empty-covers refusal is asked of
+    // the two mints that take covers.
     #[test]
     fn inferred_rejects_empty_covers() {
         assert_eq!(
@@ -742,16 +732,15 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Kotlin's `getValue` on a root the pass did not stamp throws NoSuchElementException with
-    // this message; the pass never asks for one.
+    // A mint for a root the pass did not stamp panics with this message; the pass never asks for one.
     #[test]
-    #[should_panic(expected = "Key extra is missing in the map.")]
+    #[should_panic(expected = "no entry for extra in a map built from the same keys")]
     fn a_mint_for_a_root_the_pass_did_not_stamp_is_a_broken_pass() {
         let _ = AbsenceProof::git(&stamps(), extra(), gone(&[id(X)]));
     }
 
     #[test]
-    fn observation_id_next_adds_one_and_wraps_like_a_kotlin_long() {
+    fn observation_id_next_adds_one_and_wraps_at_i64_max() {
         assert_eq!(ObservationId::new(41).next(), ObservationId::new(42));
         assert_eq!(ObservationId::new(i64::MAX).next().value(), i64::MIN);
     }

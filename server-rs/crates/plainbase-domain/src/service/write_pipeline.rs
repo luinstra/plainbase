@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/WritePipeline.kt`.
+//! The serialized write pipeline for content-mutating saves and creates.
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 
+use crate::compat::{self, error_chain};
 use crate::content::{
     CasResult, ContentPathPolicy, ContentRead, ContentStore, CreateResult, TreePath,
     allows_rooted_file,
 };
 use crate::history::{CommitIdentity, HistoryError};
-use crate::kt::{self, error_chain};
 use crate::model::{Conflict, WriteOutcome};
 use crate::page::{FrontmatterParser, PageId, PageIndex, RootSection};
 use crate::principal::{CreateGrant, EditGrant};
@@ -29,10 +29,9 @@ use crate::service::{
     RootUnavailable, ServiceError, UrlAliasRegistry,
 };
 
-/// What [`WritePipeline::new`] wires together. Kotlin's constructor parameters become fields, because that many
-/// positional parameters fail the `too_many_arguments` lint. Kotlin's defaults, for the two fields that have one: a
-/// `history_hook` that records nothing and returns no SHA, and a fresh `monitor` (production passes the one the
-/// discussion writer holds).
+/// What [`WritePipeline::new`] wires together: a struct, because that many positional parameters fail the
+/// `too_many_arguments` lint. Where a caller has nothing specific to pass: a `history_hook` that records nothing and
+/// returns no SHA, and a fresh `monitor` (production passes the one the discussion writer holds).
 pub struct WritePipelinePorts {
     /// The per-root content trees. ONE pipeline, N roots: cross-root writes serialize on the single monitor - the
     /// simple, correct default. The [`IndexBuilder`] monitor is separate from this pipeline monitor. The root is never
@@ -382,7 +381,7 @@ impl WritePipeline {
         };
         let attempt = contained(|| {
             // the create composed the id INTO frontmatter
-            // Kotlin's `bind` defaults its supersession to NONE: a bind that states no authority displaces nobody.
+            // Supersession NONE: a bind that states no authority displaces nobody.
             self.id_map
                 .bind(&target, intent.page_id, true, &Supersession::none())?;
             // The create's commit SHA (None off Git). A plain POST /pages leaves author/committer None (server
@@ -440,7 +439,7 @@ impl WritePipeline {
         // The bytes ARE on disk and the page is ALREADY marked dirty (write-ahead). Leave the mark; the next startup
         // reconciles. The cause is mapped to a structured code at the create route.
         self.mark_if_root_gone(&intent.root)?;
-        // Log the failure with its cause chain, matching the JVM server.
+        // Log the failure with its cause chain.
         tracing::error!(
             error = %error_chain(&failure),
             "create wrote {} but a post-write step failed; left dirty for reconcile",
@@ -448,9 +447,8 @@ impl WritePipeline {
         );
         Ok(WriteOutcome::WrittenButUnindexed {
             new_hash,
-            // Preserve the failure's own message through transparent `ServiceError` formatting, matching the
-            // JVM server's message-or-class-name fallback. A caught panic keeps its text, or "unknown" for a
-            // non-text payload, which has no class name to use.
+            // Preserve the failure's own message through transparent `ServiceError` formatting. A caught panic
+            // keeps its text, or "unknown" for a non-text payload.
             cause: failure.to_string(),
         })
     }
@@ -590,7 +588,7 @@ impl WritePipeline {
             };
             // Out-of-memory and stack-overflow failures abort the process rather than unwinding here.
             self.mark_if_root_gone(root)?;
-            // Log the failure with its cause chain, matching the JVM server.
+            // Log the failure with its cause chain.
             tracing::error!(
                 error = %error_chain(&failure),
                 "reconciliation of {} failed; leaving it dirty for the next startup",
@@ -778,7 +776,7 @@ impl WritePipeline {
         // The bytes ARE on disk and the page is ALREADY marked dirty (write-ahead). Leave the mark; the next startup
         // reconciles. The cause is mapped to a structured code at the wire route.
         self.mark_if_root_gone(&intent.root)?;
-        // Log the failure with its cause chain, matching the JVM server.
+        // Log the failure with its cause chain.
         tracing::error!(
             error = %error_chain(&failure),
             "save wrote {} but a post-write step failed; left dirty for reconcile",
@@ -842,23 +840,21 @@ impl WritePipeline {
     fn conflict(&self, intent: &WriteIntent, reason: &str, current: Option<&[u8]>) -> Conflict {
         Conflict {
             reason: reason.to_owned(),
-            // Kotlin `String(bytes, Charsets.UTF_8)`: the JDK's replacing decoder, as `decodeToString`.
-            current_content: current.map(kt::decode_to_string),
+            // Replacing decode: malformed bytes become U+FFFD, as in `IndexedPage::markdown`.
+            current_content: current.map(compat::decode_to_string),
             current_hash: current.map(|bytes| self.citations.content_hash(bytes)),
             current_path: current.map(|_| intent.path.clone()),
         }
     }
 }
 
-/// Runs one contained step: its own `Err`, or a caught panic as the failure it stands for (a Kotlin
-/// RuntimeException), carrying the `panic!` text.
+/// Runs one contained step: its own `Err`, or a caught panic as an `Internal` failure carrying the `panic!` text.
 fn contained<T>(step: impl FnOnce() -> Result<T, ServiceError>) -> Result<T, ServiceError> {
     panic::catch_unwind(AssertUnwindSafe(step))
         .unwrap_or_else(|payload| Err(ServiceError::Internal(panic_text(payload).into())))
 }
 
-/// A panic payload's text: the `panic!` message, or "unknown" for a payload that is not text, which has neither a
-/// message nor a class name.
+/// A panic payload's text: the `panic!` message, or "unknown" for a payload that is not text.
 fn panic_text(payload: Box<dyn Any + Send>) -> String {
     super::support::panic_text(&*payload, "unknown").to_owned()
 }
@@ -874,7 +870,7 @@ fn walk_folder_urls(folder_path: Option<&TreePath>, section: &RootSection) -> Fo
     let existing_folder_urls = CanonicalUrlBuilder::folder_url_paths(&section.folders);
     let indexed_folder_paths: HashSet<&TreePath> =
         section.folders.iter().map(|folder| &folder.path).collect();
-    // Only lookups observe this map; a repeated URL keeps its last value, matching the JVM server.
+    // Only lookups observe this map; a repeated URL keeps its last value, as in Plainbase 0.7.
     let folder_url_owner: HashMap<&TreePath, &TreePath> = existing_folder_urls
         .iter()
         .filter_map(|(path, url)| url.as_ref().map(|url| (url, path)))
@@ -923,8 +919,8 @@ fn walk_folder_urls(folder_path: Option<&TreePath>, section: &RootSection) -> Fo
 /// here off the SAME snapshot object the gate read. Gate-root and write-root are therefore one object's answer by
 /// construction, so a rebuild that admits the id under another root mid-request cannot make them disagree - the race
 /// is unreachable rather than detected.
-// Array field on a one-shot param (never a map key). Kotlin's generated equality compares `bytes` by array identity,
-// where the derived PartialEq compares contents; nothing compares two intents, so the difference is unobservable.
+// Array field on a one-shot param (never a map key). The derived PartialEq compares `bytes` by content; nothing
+// compares two intents.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WriteIntent {
     pub page_id: PageId,
@@ -969,7 +965,7 @@ pub struct CreateIntent {
 ///
 /// `author`/`committer` carry the optional git attribution: the proposer (author) + approver (committer) on the apply
 /// path; `None` elsewhere, the server default identity. The no-attribution callers use
-/// [`<dyn WriteHistoryHook>::commit_unattributed`], Kotlin's no-arg extension.
+/// [`<dyn WriteHistoryHook>::commit_unattributed`].
 ///
 /// `root` selects WHICH root's history provider records the commit: history is per-root topology (a root may have none
 /// at all, and Plainbase never commits into a repo it does not own), so the composition root dispatches over the
@@ -989,7 +985,6 @@ pub trait WriteHistoryHook: Send + Sync {
 
 impl dyn WriteHistoryHook {
     /// A no-attribution commit (the PUT/create/reconcile paths): the server default identity.
-    // Kotlin's extension `WriteHistoryHook.commit(root, path, bytes)`, renamed: Rust has no overloading.
     pub fn commit_unattributed(
         &self,
         root: &RootName,
@@ -1002,8 +997,8 @@ impl dyn WriteHistoryHook {
 
 #[cfg(test)]
 mod tests {
-    //! The pipeline over in-crate fakes. The Kotlin domain-service WritePipeline suites are ported over the real
-    //! harness in `plainbase-testkit` (the local content store and the SQLite repositories); these drive the same code paths
+    //! The pipeline over in-crate fakes. The write pipeline suites over the real harness live in `plainbase-testkit`
+    //! (the local content store and the SQLite repositories); these drive the same code paths
     //! through an in-memory tree with a real compare-and-swap and exclusive create, an in-memory journal, and a real
     //! `IndexBuilder` over them.
 
@@ -1461,7 +1456,7 @@ mod tests {
             self.bytes.lock().unwrap().clone()
         }
 
-        /// Kotlin's default hook: records nothing and returns no SHA.
+        /// The quiet hook: records nothing and returns no SHA.
         fn quiet() -> Arc<Hook> {
             Hook::new(|_| Ok(None))
         }
@@ -1598,7 +1593,7 @@ mod tests {
 
     impl FrontmatterParser for LineFrontmatter {
         fn parse(&self, source: &[u8]) -> Frontmatter {
-            let text = kt::decode_to_string(source);
+            let text = compat::decode_to_string(source);
             let mut values = IndexMap::new();
             if let Some((block, _)) = text
                 .strip_prefix("---\n")
@@ -1640,8 +1635,8 @@ mod tests {
         Box::new(PlainRenderer)
     }
 
-    /// One local root, `docs`, its tree, and the builder and repositories a pipeline over it shares, as IndexHarness's
-    /// world does. The builder's other collaborators take Kotlin's defaults (no retirements, no topology).
+    /// One local root, `docs`, its tree, and the builder and repositories a pipeline over it shares. The builder's
+    /// other collaborators are empty (no retirements, no topology).
     struct World {
         disk: Arc<Disk>,
         journal: Arc<Journal>,
@@ -1660,7 +1655,7 @@ mod tests {
         fn with_policy(policy: Arc<ContentPathPolicy>) -> World {
             let disk = Arc::new(Disk::default());
             let ids = Arc::new(Ids::default());
-            let availability = Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)));
+            let availability = Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)));
             let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(Aliases::default())).unwrap());
             let policies = IndexMap::from([(docs(), policy)]);
             let backend = RootBackend::Local {
@@ -1847,15 +1842,15 @@ mod tests {
             outcome.unwrap(),
             WriteOutcome::WrittenButUnindexed {
                 new_hash: hash(&saved),
-                cause: "reindex(RootedPath(root=docs, path=doc.md)): page not in the published snapshot \u{2014} \
-                        a save-path invariant violation"
+                cause: "reindex of 'doc.md' in root 'docs': page not in the published snapshot - a save-path \
+                        invariant violation"
                     .to_owned(),
             }
         );
         assert_eq!(world.journal.rows(), [row(X, "doc.md", &hash(&saved))]);
     }
 
-    // Not in the Kotlin suite. The save body runs under `catch_unwind`: a panic gets the same recovery as an `Err`, its
+    // The save body runs under `catch_unwind`: a panic gets the same recovery as an `Err`, its
     // text is the cause, and the monitor serves the next save.
     #[test]
     fn a_panicking_post_write_step_is_contained_keeps_the_mark_and_frees_the_monitor() {
@@ -1900,8 +1895,7 @@ mod tests {
         assert!(world.journal.rows().is_empty());
     }
 
-    // Not in the Kotlin suite. A panic whose payload is not text has neither a message nor a class name: Kotlin's last
-    // fallback, "unknown".
+    // A panic whose payload is not text has no message, so the cause falls back to "unknown".
     #[test]
     fn a_panic_without_text_is_stored_as_unknown() {
         let world = seeded();
@@ -2081,7 +2075,7 @@ mod tests {
             outcome.unwrap(),
             WriteOutcome::Conflict(Conflict {
                 reason: "content_changed".to_owned(),
-                current_content: Some(kt::decode_to_string(&on_disk)),
+                current_content: Some(compat::decode_to_string(&on_disk)),
                 current_hash: Some(hash(&on_disk)),
                 current_path: Some(path("guides/edit-me.md")),
             })
@@ -2374,7 +2368,7 @@ mod tests {
         assert_eq!(world.journal.rows(), [row(Y, "new.md", &hash(&bytes))]);
     }
 
-    // Not in the Kotlin suite. The create body runs under `catch_unwind`, as the save's does.
+    // The create body runs under `catch_unwind`, as the save's does.
     #[test]
     fn a_panicking_post_create_step_is_contained_and_keeps_the_mark() {
         let world = World::new();

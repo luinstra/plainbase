@@ -100,7 +100,7 @@ mod tests {
     use plainbase_domain::principal::EditGrant;
     use plainbase_domain::repository::{IdMapRepository, Supersession};
     use plainbase_domain::root::RootStoreEntry;
-    use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightIdMapRepository};
+    use plainbase_store::app_db::{DatabaseFactory, SqliteIdMapRepository};
 
     use super::*;
 
@@ -195,7 +195,7 @@ mod tests {
     }
 
     fn id_map() -> Arc<dyn IdMapRepository> {
-        Arc::new(SqlDelightIdMapRepository::new(Arc::new(
+        Arc::new(SqliteIdMapRepository::new(Arc::new(
             DatabaseFactory::create_in_memory_driver().unwrap(),
         )))
     }

@@ -1,9 +1,10 @@
-//! Kotlin standard library behavior the port relies on: text helpers, UUID parsing, the clock and the text a JVM
-//! logger prints for a failure's causes.
+//! The text, number, UUID, clock and error-chain rules where Rust's std differs from what stored data and
+//! existing clients expect.
 //!
-//! Kotlin strings are UTF-16 and its text functions follow the JDK character tables. The Rust standard
-//! library differs on every point below without failing to compile. Ported code calls these instead of the
-//! `str` methods of the same name to preserve the JVM server's behavior.
+//! Plainbase 0.7 measured and ordered text in UTF-16 units and classified characters by Unicode 16.0 tables;
+//! stored slugs, ids and link keys, the UTF-16 length limits, sort orders and the MCP JSON error position carry
+//! those results. The std counterparts (mostly of the same names) compile in their place but answer differently,
+//! so server code calls these instead.
 
 use std::cmp::Ordering;
 
@@ -13,12 +14,13 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::GeneralCategory;
 
 // Case mapping and general category come from ICU4X 2.0.x with its compiled Unicode 16.0 data, the version
-// JDK 25 carries; the API and data crates are pinned exactly in Cargo.toml. It matches the JDK's per-code-point
-// lowercase, simple case mappings and general category on every scalar value. `str::to_lowercase` and the
-// `char::is_*` predicates follow the Rust toolchain's Unicode version instead and must not reach a server-visible
-// value.
+// Plainbase 0.7 used; the API and data crates are pinned exactly in Cargo.toml. It matches Plainbase 0.7's
+// per-code-point lowercase, simple case mappings and general category on every scalar value. `str::to_lowercase`
+// and the `char::is_*` predicates follow the Rust toolchain's Unicode version instead and must not reach a
+// server-visible value.
 
-/// Kotlin `Char.isWhitespace()`: the JDK's `isWhitespace` or `isSpaceChar`.
+/// The whitespace set for trimming and blank checks: U+0009 to U+000D, U+001C to U+001F, and the Zs, Zl and
+/// Zp separators, no-break spaces included.
 ///
 /// Unlike `char::is_whitespace`, U+001C to U+001F count and U+0085 does not.
 pub fn is_whitespace(c: char) -> bool {
@@ -37,29 +39,30 @@ pub fn is_whitespace(c: char) -> bool {
     )
 }
 
-/// Kotlin `String.trim()`.
+/// `str::trim` over the [`is_whitespace`] set: strips U+001C to U+001F and keeps U+0085.
 pub fn trim(s: &str) -> &str {
     s.trim_matches(is_whitespace)
 }
 
-/// Kotlin `String.trimStart()`.
+/// `str::trim_start` over the [`is_whitespace`] set: strips U+001C to U+001F and keeps U+0085.
 pub fn trim_start(s: &str) -> &str {
     s.trim_start_matches(is_whitespace)
 }
 
-/// Kotlin `String.trimEnd()`.
+/// `str::trim_end` over the [`is_whitespace`] set: strips U+001C to U+001F and keeps U+0085.
 pub fn trim_end(s: &str) -> &str {
     s.trim_end_matches(is_whitespace)
 }
 
-/// Kotlin `String.isBlank()`.
+/// True when `s` is empty or all [`is_whitespace`], so U+001C to U+001F alone are blank and U+0085 is not.
 pub fn is_blank(s: &str) -> bool {
     s.chars().all(is_whitespace)
 }
 
-/// Kotlin `String.lines()` and `lineSequence()`: splits on CRLF, LF or a bare CR.
+/// Splits on CRLF, LF or a bare CR.
 ///
-/// Unlike `str::lines`, a bare CR ends a line and a trailing terminator yields a final empty line.
+/// Unlike `str::lines`, a bare CR ends a line, a trailing terminator yields a final empty line, and `""`
+/// yields one empty line.
 pub fn lines(s: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(s);
     std::iter::from_fn(move || {
@@ -74,12 +77,13 @@ pub fn lines(s: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Kotlin `String.length`: the count of UTF-16 code units.
+/// The count of UTF-16 code units, the unit of the UTF-16 length limits and of the MCP JSON error position;
+/// `str::len` counts bytes. Not every offset is UTF-16: discussion anchor offsets are UTF-8 bytes.
 pub fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// Kotlin `String.compareTo`: order by UTF-16 code unit.
+/// Order by UTF-16 code unit, the order Plainbase 0.7 sorted text in.
 ///
 /// `str` orders by byte, which differs once a supplementary character meets U+E000 to U+FFFF.
 pub fn cmp_utf16(a: &str, b: &str) -> Ordering {
@@ -88,11 +92,13 @@ pub fn cmp_utf16(a: &str, b: &str) -> Ordering {
 
 const CAPITAL_SIGMA: char = '\u{03A3}';
 
-/// Kotlin `String.lowercase()`: the JDK's `toLowerCase(Locale.ROOT)`.
+/// Root-locale full lowercase on Unicode 16.0, with a word-based final-sigma rule.
 ///
-/// Every code point maps on its own, from the root-locale full lowercase mapping, except U+03A3 GREEK
-/// CAPITAL LETTER SIGMA, whose small form depends on its neighbours (see `final_sigmas`). Root-locale
-/// lowercase has no other contextual mapping, so the text between two capital sigmas maps independently.
+/// `str::to_lowercase` differs twice: it follows the toolchain's Unicode version, and it applies Unicode's
+/// Final_Sigma where this applies `final_sigmas`. Every code point maps on its own, from the root-locale full
+/// lowercase mapping, except U+03A3 GREEK CAPITAL LETTER SIGMA, whose small form depends on its neighbours.
+/// Root-locale lowercase has no other contextual mapping, so the text between two capital sigmas maps
+/// independently.
 pub fn lowercase(s: &str) -> String {
     let mapper = CaseMapper::new();
     let mut finals = final_sigmas(s).into_iter();
@@ -109,8 +115,9 @@ pub fn lowercase(s: &str) -> String {
     out
 }
 
-/// Kotlin `String.uppercase()`: the JDK's `toUpperCase(Locale.ROOT)`.
+/// Root-locale full uppercase on the pinned Unicode 16.0 data.
 ///
+/// `str::to_uppercase` maps the same way but on the toolchain's Unicode version, which moves with Rust.
 /// Root-locale uppercase has no contextual mappings, but one code point can expand to several.
 pub fn uppercase(s: &str) -> String {
     CaseMapper::new()
@@ -120,26 +127,26 @@ pub fn uppercase(s: &str) -> String {
 
 /// For each capital sigma in `text`, in order: whether it lowercases to final U+03C2 rather than U+03C3.
 ///
-/// This is the one place the final-sigma rule lives. It reproduces the JDK, not Unicode's Final_Sigma: a
-/// sigma is final when its word holds a JDK-cased code point before it and none after it, where a word is
-/// a span between two JDK word boundaries (`jdk_word_boundaries`). Unicode's rule, which ICU4X's
+/// This is the one place the final-sigma rule lives. It is Plainbase 0.7's rule, not Unicode's Final_Sigma: a
+/// sigma is final when its word holds a cased code point (`is_cased_for_sigma`) before it and none after it,
+/// where a word is a span between two word boundaries (`word_boundaries`). Unicode's rule, which ICU4X's
 /// `CaseMapper` applies on its own, instead skips case-ignorable code points and ignores words, so
-/// `ΟΔΟΣ-ΑΘΗΝΑΣ` would lowercase to `οδος-αθηνας` where the JDK gives `οδοσ-αθηνας`. Slugs, heading ids and
-/// link keys carry this choice, so the rule follows the JDK.
+/// `ΟΔΟΣ-ΑΘΗΝΑΣ` would lowercase to `οδος-αθηνας` where this gives `οδοσ-αθηνας`. Slugs, heading ids and
+/// link keys already stored carry this choice.
 ///
-/// The rule was rebuilt black-box from JDK 25 outputs (`toLowerCase(Locale.ROOT)` and `BreakIterator` word
-/// boundaries): every code point before, between and after sigmas, every pair of property-class
-/// representatives on either side of a sigma, and random strings. The tests below pin samples of each.
+/// The rule was rebuilt black-box from Plainbase 0.7's lowercase and word-boundary outputs: every code point
+/// before, between and after sigmas, every pair of property-class representatives on either side of a sigma,
+/// and random strings. The tests below pin samples of each.
 fn final_sigmas(text: &str) -> Vec<bool> {
     let mut finals = Vec::new();
     if !text.contains(CAPITAL_SIGMA) {
         return finals;
     }
-    let bounds = jdk_word_boundaries(text);
+    let bounds = word_boundaries(text);
     for word in bounds.windows(2).map(|pair| &text[pair[0]..pair[1]]) {
         let mut cased = word
             .char_indices()
-            .filter(|&(_, c)| jdk_cased(c))
+            .filter(|&(_, c)| is_cased_for_sigma(c))
             .map(|(i, _)| i);
         let Some(first) = cased.next() else { continue };
         let last = cased.next_back().unwrap_or(first);
@@ -152,10 +159,10 @@ fn final_sigmas(text: &str) -> Vec<bool> {
     finals
 }
 
-/// The JDK's cased set for final sigma: Lu, Ll and Lt, plus the modifier letters, U+0345 and the Roman
-/// numerals below. Observed: X is cased when `XΣ` lowercases to `xς`, or `ΑΣX` to `ασx`, with X and Σ in one
-/// word. (The JDK may count more code points, but none that can share a word with a sigma.)
-fn jdk_cased(c: char) -> bool {
+/// The cased set for final sigma: Lu, Ll and Lt, plus the modifier letters, U+0345 and the Roman numerals
+/// below. Observed: X is cased when `XΣ` lowercases to `xς`, or `ΑΣX` to `ασx`, with X and Σ in one word.
+/// (Plainbase 0.7 may have counted more code points, but none that can share a word with a sigma.)
+fn is_cased_for_sigma(c: char) -> bool {
     matches!(
         character_get_type(c),
         GeneralCategory::UppercaseLetter
@@ -173,14 +180,14 @@ fn jdk_cased(c: char) -> bool {
     )
 }
 
-/// The JDK root-locale word boundaries of `text`, as byte offsets from 0 to `text.len()`, as
-/// `BreakIterator.isBoundary` reports them.
+/// The root-locale word boundaries of `text` that decide final sigma, as byte offsets from 0 to `text.len()`.
+/// They are not UAX #29 boundaries: here a hyphen joins two letters.
 ///
 /// They are the segments of a forward scan (each the longest prefix the word grammar accepts, at least one
 /// code point), plus a boundary after every supplementary code point, unless it is the first code point of
-/// the text or follows U+FFFF. That second rule is JDK behavior, observed: `isBoundary` breaks there even
-/// inside a word that `BreakIterator.next()` keeps whole.
-fn jdk_word_boundaries(text: &str) -> Vec<usize> {
+/// the text or follows U+FFFF. That second rule was observed in Plainbase 0.7: its boundary test breaks there
+/// even inside a word its forward scan keeps whole.
+fn word_boundaries(text: &str) -> Vec<usize> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     let offset = |i: usize| chars.get(i).map_or(text.len(), |&(at, _)| at);
     let breaks_after =
@@ -210,7 +217,7 @@ fn jdk_word_boundaries(text: &str) -> Vec<usize> {
     bounds
 }
 
-/// The classes the JDK word grammar tells apart, each established by probing every code point next to a
+/// The classes the word grammar tells apart, each established by probing every code point next to a
 /// representative of every class. Unlisted code points fall to their general category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WordClass {
@@ -252,7 +259,7 @@ enum WordClass {
     SoftHyphen,
     /// Cc
     Control,
-    /// U+FFFF, the JDK's end-of-text sentinel: always a word of its own
+    /// U+FFFF, treated as an end-of-text sentinel: always a word of its own
     Done,
     Other,
 }
@@ -279,10 +286,10 @@ impl WordClass {
             '\u{30A1}'..='\u{30FA}' | '\u{30FD}' | '\u{30FE}' => Self::Katakana,
             '\u{309B}' | '\u{309C}' | '\u{30FB}' | '\u{30FC}' => Self::KanaCommon,
             '\u{3099}' | '\u{309A}' => Self::KanaMark,
-            // Format characters the JDK treats as controls.
+            // Format characters the grammar treats as controls.
             '\u{110BD}' | '\u{110CD}' | '\u{1343F}' | '\u{1BCA3}' | '\u{1D17A}' | '\u{E0001}'
             | '\u{E007F}' => Self::Control,
-            // Unassigned code points the JDK treats as letters: the tails of the CJK extension blocks.
+            // Unassigned code points the grammar treats as letters: the tails of the CJK extension blocks.
             '\u{2A6E0}'..='\u{2A6FF}'
             | '\u{2B73A}'..='\u{2B73F}'
             | '\u{2B81E}'..='\u{2B81F}'
@@ -314,8 +321,8 @@ impl WordClass {
     }
 }
 
-/// The states of the JDK word grammar, a minimal automaton inferred from the JDK's segmentation of every
-/// string of up to four classes and checked against `isBoundary` on millions of longer strings. A word is the
+/// The states of the word grammar, a minimal automaton inferred from Plainbase 0.7's segmentation of every
+/// string of up to four classes and checked against its boundaries on millions of longer strings. A word is the
 /// longest run whose state
 /// `accepts`. Format characters change no state except at the start of a word, and nothing follows U+FFFF.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -418,19 +425,19 @@ impl WordState {
     }
 }
 
-/// Kotlin `Character.getType(codePoint)`: the Unicode general category.
+/// The Unicode 16.0 general category of `c`, from the pinned ICU4X data rather than the toolchain's tables.
 ///
-/// Returned as ICU4X's enum, whose discriminants differ from the JDK's `byte` constants: compare variants,
-/// never numbers.
+/// Returned as ICU4X's enum, whose discriminants are ICU4X's own numbering: compare variants, never numbers.
 pub fn character_get_type(c: char) -> GeneralCategory {
     CodePointMapData::<GeneralCategory>::new().get(c)
 }
 
-/// Kotlin `ByteArray.decodeToString()`: UTF-8 with malformed input replaced by U+FFFD, as the JDK does it.
+/// UTF-8 decoding with malformed input replaced by U+FFFD.
 ///
 /// Matches `String::from_utf8_lossy` except on a UTF-16 surrogate written as UTF-8 (`ED A0..BF`, as CESU-8
-/// stores supplementary characters): the JDK replaces that whole sequence with one U+FFFD, where std emits one
-/// per byte.
+/// stores supplementary characters): this replaces that whole sequence, up to three bytes, with one U+FFFD,
+/// where std emits one per byte. Plainbase 0.7 decoded the same way, so text derived from such bytes keeps
+/// its replacement count.
 pub fn decode_to_string(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
@@ -456,12 +463,15 @@ pub fn decode_to_string(bytes: &[u8]) -> String {
     }
 }
 
-/// Kotlin `String.toIntOrNull()`: an optional `+` or `-`, then one or more decimal digits, in `i32` range.
+/// An optional `+` or `-`, then one or more decimal digits, in `i32` range.
+///
+/// Unlike `str::parse::<i32>`, which takes ASCII digits only, any BMP decimal digit counts (`"\u{0663}\u{0664}"`
+/// is 34), as it did in Plainbase 0.7, so every input that parsed there keeps parsing.
 pub fn to_int_or_null(s: &str) -> Option<i32> {
     i32::try_from(to_signed_or_null(s, i64::from(i32::MAX))?).ok()
 }
 
-/// Kotlin `String.toLongOrNull()`, with the same digit rule as `to_int_or_null`.
+/// The `i64` form of [`to_int_or_null`], with the same digit rule.
 pub fn to_long_or_null(s: &str) -> Option<i64> {
     i64::try_from(to_signed_or_null(s, i128::from(i64::MAX))?).ok()
 }
@@ -478,7 +488,7 @@ fn to_signed_or_null<T: Into<i128>>(s: &str, max: T) -> Option<i128> {
     }
     let mut magnitude: i128 = 0;
     for c in digits.chars() {
-        magnitude = magnitude * 10 + i128::from(jdk_decimal_digit(c)?);
+        magnitude = magnitude * 10 + i128::from(decimal_digit(c)?);
         if magnitude > limit {
             return None;
         }
@@ -487,32 +497,32 @@ fn to_signed_or_null<T: Into<i128>>(s: &str, max: T) -> Option<i128> {
     (value < limit).then_some(value)
 }
 
-/// The first code point of each run of ten BMP decimal digits that JDK 25's `Character.digit(c, 10)` accepts,
-/// read from the JDK itself. Kotlin parses UTF-16 units, so a supplementary-plane digit is two surrogates, neither
-/// a digit, and only BMP runs apply.
-// Tied to the JDK's Unicode 16 tables, the version of the ICU4X data pinned exactly in Cargo.toml; moving
-// either to a newer Unicode adds runs.
-const JDK_DIGIT_ZEROS: [u32; 37] = [
+/// The first code point of each run of ten BMP decimal digits the number parsers accept, recorded from
+/// Plainbase 0.7. It parsed UTF-16 units, where a supplementary-plane digit is two surrogates and neither is a
+/// digit, so only BMP runs apply.
+// Tied to Unicode 16.0, the version of the ICU4X data pinned exactly in Cargo.toml; moving to a newer Unicode
+// adds runs.
+const DECIMAL_DIGIT_ZEROS: [u32; 37] = [
     0x0030, 0x0660, 0x06F0, 0x07C0, 0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6,
     0x0D66, 0x0DE6, 0x0E50, 0x0ED0, 0x0F20, 0x1040, 0x1090, 0x17E0, 0x1810, 0x1946, 0x19D0, 0x1A80,
     0x1A90, 0x1B50, 0x1BB0, 0x1C40, 0x1C50, 0xA620, 0xA8D0, 0xA900, 0xA9D0, 0xA9F0, 0xAA50, 0xABF0,
     0xFF10,
 ];
 
-fn jdk_decimal_digit(c: char) -> Option<u8> {
+fn decimal_digit(c: char) -> Option<u8> {
     let c = u32::from(c);
-    JDK_DIGIT_ZEROS
+    DECIMAL_DIGIT_ZEROS
         .iter()
         .find_map(|&zero| c.checked_sub(zero).filter(|&digit| digit < 10))
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
-/// Kotlin `Uuid.parseOrNull(text)`: the 36-character hyphenated form, with ASCII `-` at 8, 13, 18 and 23,
-/// or the 32-character hex form, hex digits in either case, and nothing else: no braces, no `urn:uuid:`
-/// prefix, no surrounding whitespace, no sign, no non-ASCII digits. Established against kotlin-stdlib
-/// 2.4.20.
+/// The 36-character hyphenated form, with ASCII `-` at 8, 13, 18 and 23, or the 32-character hex form, hex
+/// digits in either case, and nothing else: no braces, no `urn:uuid:` prefix, no surrounding whitespace, no
+/// sign, no non-ASCII digits. `uuid::Uuid::try_parse` also takes the braced and URN forms, which Plainbase 0.7
+/// refused.
 // The 32/36-byte gate excludes the braced and URN forms the crate also accepts.
-// Accepted characters are ASCII, so byte length and Kotlin's UTF-16 length select the same forms.
+// Accepted characters are ASCII, so gating on byte length selects the same forms as UTF-16 length.
 pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
     if !matches!(text.len(), 32 | 36) {
         return None;
@@ -520,9 +530,9 @@ pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::try_parse(text).ok()
 }
 
-/// Kotlin `Uuid.fromByteArray(bytes)`: exactly 16 bytes, most significant first. Any other length is the
-/// stdlib's `IllegalArgumentException`, returned here as its message, which lists the bytes as signed
-/// decimals, at most 32 of them, then `...` when there are more. Established against kotlin-stdlib 2.4.20.
+/// Exactly 16 bytes, most significant first. Any other length is an `Err` carrying Plainbase 0.7's message,
+/// which lists the bytes as signed decimals, at most 32 of them, then `...` when there are more;
+/// `uuid::Uuid::from_slice` refuses the same lengths with a different message.
 pub fn uuid_from_byte_array(bytes: &[u8]) -> Result<uuid::Uuid, String> {
     const LISTED: usize = 32;
     let exact = <[u8; 16]>::try_from(bytes).map_err(|_| {
@@ -543,11 +553,11 @@ pub fn uuid_from_byte_array(bytes: &[u8]) -> Result<uuid::Uuid, String> {
     Ok(uuid::Uuid::from_bytes(exact))
 }
 
-/// Kotlin `decodeToString(throwOnInvalidSequence = true)`: the JDK UTF-8 decoder in REPORT mode, which accepts what
-/// `std::str::from_utf8` accepts. `Err` carries the JDK's malformed length, the `N` of `MalformedInputException`'s
-/// "Input length = N": std's `error_len`, or the rest of the input when it ends inside a sequence, except that the JDK
-/// takes `ED A0..BF` (a UTF-16 surrogate written as UTF-8) as one malformed sequence of up to three bytes. Checked
-/// against the JDK 25.0.2 REPORT decoder on 200,000 random byte strings with no difference.
+/// Strict UTF-8 decoding: accepts exactly what `std::str::from_utf8` accepts, but `Err` carries the malformed
+/// length Plainbase 0.7 reported (the `N` of "Input length = N") instead of a `Utf8Error`: std's `error_len`, or
+/// the rest of the input when it ends inside a sequence, except that `ED A0..BF` (a UTF-16 surrogate written as
+/// UTF-8) counts as one malformed sequence of up to three bytes. Checked against Plainbase 0.7 on 200,000 random
+/// byte strings with no difference.
 pub fn decode_to_string_strict(bytes: &[u8]) -> Result<String, usize> {
     std::str::from_utf8(bytes)
         .map(str::to_owned)
@@ -561,13 +571,12 @@ pub fn decode_to_string_strict(bytes: &[u8]) -> Result<String, usize> {
         })
 }
 
-/// Kotlin `kotlin.time.Clock`, the injectable time source. Services hold `Arc<dyn Clock>` where Kotlin takes a
-/// `Clock`, so tests can fix the time.
+/// The injectable time source. Services hold an `Arc<dyn Clock>` so tests can fix the time.
 pub trait Clock: Send + Sync {
     fn now(&self) -> time::OffsetDateTime;
 }
 
-/// Kotlin `Clock.System`: the wall clock, in UTC.
+/// The wall clock, in UTC.
 #[derive(Debug)]
 pub struct SystemClock;
 
@@ -587,16 +596,17 @@ const _: () = {
     assert!(latest * 1_000 + 999 <= i64::MAX as i128);
 };
 
-/// Kotlin's `Instant.toEpochMilliseconds()` floors even before 1970 because the fractional second is nonnegative.
+/// Milliseconds since the epoch, floored even before 1970 (-1 ns is -1 ms) as Plainbase 0.7 stored them, where
+/// dividing `unix_timestamp_nanos()` would truncate toward zero.
 pub(crate) fn epoch_millis(instant: time::OffsetDateTime) -> i64 {
     instant.unix_timestamp() * 1_000 + i64::from(instant.nanosecond() / 1_000_000)
 }
 
-/// `error` and every `source()` below it, joined by `: `, as a JVM logger given the throwable prints its causes.
+/// `error` and every `source()` below it, joined by `: `, as Plainbase 0.7 logged a failure with its causes.
 ///
 /// A link whose text equals its parent's is printed once. A port error that keeps the adapter's error as its
-/// `source` under the same message (the git command failure inside a `HistoryCommandException`) is one throwable
-/// on the JVM, which logged that message once.
+/// `source` under the same message (the git command failure inside a `HistoryCommandException`) was a single
+/// failure in Plainbase 0.7, which logged that message once.
 pub fn error_chain(error: &dyn std::error::Error) -> String {
     let mut links = vec![error.to_string()];
     links.extend(
@@ -668,7 +678,7 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_follows_the_jdk_set_not_the_unicode_property() {
+    fn whitespace_counts_u001c_to_u001f_and_not_nel_unlike_the_unicode_property() {
         for c in ['\u{001C}', '\u{001D}', '\u{001E}', '\u{001F}'] {
             assert!(is_whitespace(c) && !c.is_whitespace());
         }
@@ -679,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn trim_and_blank_use_the_kotlin_set() {
+    fn trim_and_blank_use_the_compat_whitespace_set() {
         assert_eq!(trim("\u{001F} a \u{0085}\u{001C}"), "a \u{0085}");
         assert_eq!(trim_start(" a "), "a ");
         assert_eq!(trim_end(" a "), " a");
@@ -698,8 +708,8 @@ mod tests {
     }
 
     #[test]
-    fn lowercase_maps_each_code_point_like_the_jdk() {
-        // Expected values from `toLowerCase(Locale.ROOT)` on GraalVM CE 25.3.4.1 (JDK 25.0.4.1, Unicode 16.0).
+    fn lowercase_maps_each_code_point_on_unicode_16() {
+        // Expected values recorded from Plainbase 0.7's root-locale lowercase (Unicode 16.0).
         let cases: &[(&str, &str)] = &[
             ("\u{0130}", "i\u{0307}"),
             ("\u{1E9E}", "\u{00DF}"),
@@ -707,7 +717,7 @@ mod tests {
             ("\u{2126}", "\u{03C9}"),
             ("\u{212A}", "k"),
             ("A\u{10400}", "a\u{10428}"),
-            // A capital letter only from Unicode 17: unassigned to the JDK, so unchanged.
+            // A capital letter only from Unicode 17: unassigned in Unicode 16.0, so unchanged.
             ("\u{A7D2}", "\u{A7D2}"),
             ("My Page", "my page"),
         ];
@@ -725,9 +735,9 @@ mod tests {
     }
 
     #[test]
-    fn capital_sigma_takes_the_jdk_final_form() {
-        // Expected values from `toLowerCase(Locale.ROOT)` on GraalVM CE 25.3.4.1 (JDK 25.0.4.1). The comment on
-        // each row names what decides it; Unicode's Final_Sigma disagrees on the rows marked (U).
+    fn capital_sigma_takes_the_word_based_final_form() {
+        // Expected values recorded from Plainbase 0.7's root-locale lowercase. The comment on each row names
+        // what decides it; Unicode's Final_Sigma disagrees on the rows marked (U).
         let cases: &[(&str, &str)] = &[
             ("ΑΣ", "ας"),
             ("Σ", "σ"),
@@ -745,9 +755,9 @@ mod tests {
             ("Α:Σ", "α:σ"),               // (U) a colon ends the word
             ("Α\u{200B}Σ", "α\u{200B}ς"), // a format character is transparent
             ("Α\u{0301}Σ", "α\u{0301}ς"), // a mark attaches to the letter
-            ("\u{02B0}Σ", "\u{02B0}ς"),   // (U) the JDK counts these modifier letters as cased
+            ("\u{02B0}Σ", "\u{02B0}ς"),   // (U) these modifier letters count as cased
             ("ΑΣ\u{0345}", "ασ\u{0345}"), // (U)
-            // One row for each end of every other extra cased range, values from JDK 25 toLowerCase(Locale.ROOT).
+            // One row for each end of every other extra cased range, values recorded from Plainbase 0.7.
             ("\u{02C0}Σ", "\u{02C0}ς"),
             ("\u{02C1}Σ", "\u{02C1}ς"),
             ("\u{02E0}Σ", "\u{02E0}ς"),
@@ -768,7 +778,7 @@ mod tests {
             ("1,000ΑΣ", "1,000ας"),
             ("$1ΑΣ", "$1ας"),
             ("Α.1Σ", "α.1σ"),                 // `.1` starts a number word
-            ("ΑΣ\u{1D17A}α", "ας\u{1D17A}α"), // (U) a format character the JDK treats as a control
+            ("ΑΣ\u{1D17A}α", "ας\u{1D17A}α"), // (U) a format character the grammar treats as a control
             ("ΑΣ\u{13430}α", "ας\u{13430}α"), // (U) a supplementary format character breaks the word
         ];
         for (input, expected) in cases {
@@ -777,9 +787,9 @@ mod tests {
     }
 
     #[test]
-    fn word_boundaries_match_the_jdk_is_boundary() {
-        // Expected code point boundaries from `BreakIterator.getWordInstance(Locale.ROOT).isBoundary` on JDK
-        // 25.0.4.1, every index scanned in order.
+    fn word_boundaries_match_the_recorded_boundaries() {
+        // Expected code point boundaries recorded from Plainbase 0.7's root-locale word boundary test, every
+        // index scanned in order.
         let cases: &[(&str, &[usize])] = &[
             ("a.b c-d e'f", &[0, 3, 4, 7, 8, 11]),
             ("1,000.5 $5 50% .5", &[0, 7, 8, 10, 11, 14, 15, 17]),
@@ -801,13 +811,13 @@ mod tests {
                 .chain([text.len()])
                 .collect();
             let expected: Vec<usize> = code_points.iter().map(|&i| offsets[i]).collect();
-            assert_eq!(jdk_word_boundaries(text), expected, "{text:?}");
+            assert_eq!(word_boundaries(text), expected, "{text:?}");
         }
     }
 
     #[test]
-    fn character_get_type_is_the_jdk_unicode_16_category() {
-        // Expected values from `Character.getType` on JDK 25.0.4.1.
+    fn character_get_type_is_the_unicode_16_category() {
+        // Expected values recorded from Plainbase 0.7 (Unicode 16.0).
         let cases = [
             ('a', GeneralCategory::LowercaseLetter),
             ('\u{0295}', GeneralCategory::LowercaseLetter), // Lo from Unicode 17
@@ -835,8 +845,8 @@ mod tests {
     }
 
     #[test]
-    fn decode_to_string_replaces_like_the_jdk() {
-        // Expected values from kotlin-stdlib 2.4.20 `decodeToString` on JDK 25.0.2.
+    fn decode_to_string_replaces_a_utf8_surrogate_once() {
+        // Expected values recorded from Plainbase 0.7's replacing decoder.
         let cases: &[(&[u8], &str)] = &[
             (b"\xED\xA0\x80", "\u{FFFD}"),
             (b"\xED\xB0\x80", "\u{FFFD}"),
@@ -878,9 +888,9 @@ mod tests {
     }
 
     #[test]
-    fn number_parsing_accepts_the_jdk_decimal_digits() {
-        // Expected values from Kotlin 2.4.20 `toIntOrNull` on JDK 25.0.2: across the whole BMP it accepts exactly
-        // 370 single units, the 37 runs of ten in `JDK_DIGIT_ZEROS`.
+    fn number_parsing_accepts_the_bmp_decimal_digits() {
+        // Expected values recorded from Plainbase 0.7: across the whole BMP it accepted exactly 370 single units,
+        // the 37 runs of ten in `DECIMAL_DIGIT_ZEROS`.
         let accepted = (0..=0xFFFFu32)
             .filter_map(char::from_u32)
             .filter(|c| to_int_or_null(c.encode_utf8(&mut [0; 4])).is_some())
@@ -936,8 +946,8 @@ mod tests {
     }
 
     #[test]
-    fn uuid_parse_or_null_accepts_what_kotlin_accepts() {
-        // Expected values from kotlin-stdlib 2.4.20 `Uuid.parseOrNull` and `Uuid.toString`.
+    fn uuid_parse_or_null_accepts_only_the_hex_and_hyphenated_forms() {
+        // Expected values recorded from Plainbase 0.7's UUID parsing and formatting.
         let lower = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
         let accepted = [
             ("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a", lower),
@@ -1012,7 +1022,7 @@ mod tests {
     }
 
     proptest::proptest! {
-        /// Restates the rule the Kotlin runs showed: hex digits in either case at every position, except
+        /// Restates the rule the recorded runs showed: hex digits in either case at every position, except
         /// ASCII `-` at 8, 13, 18 and 23 in the 36-character form.
         #[test]
         fn uuid_parse_or_null_takes_a_one_character_substitution_iff_it_keeps_the_shape(
@@ -1038,8 +1048,8 @@ mod tests {
     }
 
     #[test]
-    fn uuid_from_byte_array_takes_16_bytes_and_carries_the_kotlin_message() {
-        // Expected messages from kotlin-stdlib 2.4.20 `Uuid.fromByteArray`.
+    fn uuid_from_byte_array_takes_16_bytes_and_lists_any_other_input() {
+        // Expected messages recorded from Plainbase 0.7.
         let pattern = |n: u8| {
             (0..n)
                 .map(|i| i.wrapping_mul(13).wrapping_add(5))

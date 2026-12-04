@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/GitMaintenanceTasks.kt`.
+//! Background Git maintenance jobs, owned as the server's MAINTENANCE resource.
 
 use std::any::Any;
 use std::error::Error;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use plainbase_domain::kt::error_chain;
+use plainbase_domain::compat::error_chain;
 use plainbase_git::{GitExecutor, run_auto_maintenance};
 use plainbase_lifecycle::{
     CleanupDomain, Closer, CompletionWait, FailureSink, Phase, ServerResources,
@@ -282,8 +282,8 @@ impl Jobs {
     fn submission_failed(&self, failure: BoxError) {
         let chain = error_chain(&*failure);
         self.retain(failure);
-        // The JVM server rethrew a submission `Error` here. A Rust spawner fails with an owned error or a panic,
-        // and both are warned like the JVM server's ordinary exceptions.
+        // A spawner fails with an owned error or a panic. Both are retained and warned alike; neither
+        // propagates to the caller.
         tracing::warn!(error = %chain, "auto-maintenance worker could not be submitted");
     }
 }
@@ -641,9 +641,9 @@ exec /bin/chmod 700 "$1""#,
             .collect()
     }
 
-    /// The JVM owner tests read only the resource owner's logger, so the lines the warning state logs under
-    /// its own name are left out here too: its shutdown-wait warnings and its completion line, whose
-    /// duration follows the real clock.
+    /// These tests read only the resource owner's log lines, so the lines the warning state logs under its
+    /// own name are left out: its shutdown-wait warnings and its completion line, whose duration follows
+    /// the real clock.
     fn outside_warning_state(target: &str) -> bool {
         !target.starts_with("plainbase_lifecycle::completion_wait")
     }
@@ -701,8 +701,8 @@ exec /bin/chmod 700 "$1""#,
     #[test]
     fn should_ignore_retained_identities_and_count_every_omitted_observation_when_primary_is_error()
     {
-        // The JVM server skipped a failure instance it already held and kept one `Error` beside the first
-        // failure. Each Rust failure is its own value, so all six are observations: one kept, five counted.
+        // Each failure is its own value, even with a repeated message, so all six are observations: one
+        // kept, five counted.
         let failures = [
             "first Error",
             "first Error",
@@ -730,8 +730,7 @@ exec /bin/chmod 700 "$1""#,
         }
     }
 
-    /// The JVM server rethrew the submission `Error` to the caller and kept a separate `Error` slot. A Rust
-    /// submission fails with a spawn error or a panicking spawner, which is retained like any other failure.
+    /// A submission fails with a spawn error or a panicking spawner, which is retained like any other failure.
     fn propagate_exact_submission_error_after_history_is_full(fail_start: bool) {
         let workers = Workers::default();
         let fail = Arc::new(AtomicBool::new(false));
@@ -936,7 +935,7 @@ exec /bin/chmod 700 "$1""#,
 
     #[test]
     fn submission_failure_releases_its_slot_and_preserves_synchronous_error_propagation() {
-        // The JVM server rethrew this `Error` to the caller; a Rust spawn error is warned and refused.
+        // A spawn error is warned and the dispatch refused.
         let tasks = Arc::new(GitMaintenanceTasks::new().with_spawner(
             |_: String, _: MaintenanceWork| Err(io::Error::other("submission failure")),
         ));
@@ -953,7 +952,7 @@ exec /bin/chmod 700 "$1""#,
     #[test]
     fn thread_start_submission_failure_releases_its_slot_and_preserves_synchronous_error_propagation()
      {
-        // The JVM server rethrew this `Error` to the caller; a panicking spawner is warned and refused.
+        // A panicking spawner is warned and the dispatch refused.
         let tasks = Arc::new(GitMaintenanceTasks::new().with_spawner(
             |_: String, _: MaintenanceWork| -> io::Result<()> { panic!("thread start failure") },
         ));
@@ -1029,8 +1028,7 @@ exec /bin/chmod 700 "$1""#,
 
     #[test]
     fn should_retain_only_first_failure_and_first_error_from_sequenced_production_jobs() {
-        // The JVM server also kept the late `Error` beside the first failure. Each Rust failure is its own
-        // value, so the first is kept and the other 99 are counted.
+        // Only the first failure is kept, whatever its kind; the other 99 are counted.
         let failures: Vec<String> = std::iter::once("first maintenance failure".to_owned())
             .chain((0..98).map(|index| format!("omitted {index}")))
             .chain(std::iter::once("late maintenance Error".to_owned()))
@@ -1097,7 +1095,7 @@ exec /bin/chmod 700 "$1""#,
     #[test]
     fn should_transfer_drain_before_guarded_omitted_logging_and_still_release_resources_when_logging_throws_error()
      {
-        // The JVM log appender threw an `Error`; a panicking log subscriber stands in for it.
+        // A panicking log subscriber stands in for a failing log write.
         let next =
             Mutex::new(["first submission failure", "discarded submission failure"].into_iter());
         let mut resources = ServerResources::new();
@@ -1142,8 +1140,7 @@ exec /bin/chmod 700 "$1""#,
         assert_eq!(released.load(Ordering::SeqCst), 1);
     }
 
-    /// The JVM server's two cases were a throwing worker factory and a throwing `Thread.start`; a spawn
-    /// error and a panicking spawner stand in for them.
+    /// Covers both ways a submission fails: a spawn error and a panicking spawner.
     fn wait_for_submission_handling_before_close(fail_start: bool) {
         let handling = Latch::new(1);
         let release = Latch::new(1);
@@ -1237,8 +1234,7 @@ exec /bin/chmod 700 "$1""#,
         let downstream_entered = Latch::new(1);
         let downstream_release = Latch::new(1);
         let downstream_closed = Latch::new(1);
-        // The JVM server's downstream step was its dependency-injection context, which the Rust server does
-        // not have; the HTTP runtime that took its place in the shutdown line closes after maintenance too.
+        // The downstream step is the HTTP runtime, which closes after maintenance in the shutdown line.
         resources.own(Phase::Runtime, "downstream", {
             let (entered, release, closed) = (
                 Arc::clone(&downstream_entered),
@@ -1274,8 +1270,7 @@ exec /bin/chmod 700 "$1""#,
 
     #[test]
     fn service_worker_failure_survives_real_worker_completion_and_data_dir_release() {
-        // The JVM sentinel was an `Error`, which has no Rust counterpart; a panic is how a production
-        // maintenance job fails.
+        // The sentinel is a panic, which is how a production maintenance job fails.
         let entered = Latch::new(1);
         let mut resources = ServerResources::new();
         let tasks = own_maintenance(
@@ -1376,8 +1371,7 @@ exec /bin/chmod 700 "$1""#,
         assert!(jobs_entered.wait(BOUND));
 
         now.store(125_000_000_000, Ordering::SeqCst);
-        // The JVM test polled the warnings itself; here the shutdown's own warning ticker logs both while
-        // the phase is still held.
+        // The shutdown's own warning ticker logs both while the phase is still held.
         let warned = || {
             let warnings = logged_warnings(&events)
                 .into_iter()

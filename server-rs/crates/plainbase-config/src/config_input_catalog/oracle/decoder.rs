@@ -1,9 +1,9 @@
-//! Frozen results from Typesafe Config getters and the JVM configuration decoder.
+//! Frozen results recorded from Plainbase 0.7's HOCON getters (Typesafe Config) and its configuration decoder.
 
 use super::{decode_hex, optional_hex};
 use crate::ThemeRejectionReason;
 
-/// The JVM operation whose typed result the Rust decoder can compare.
+/// The recorded operation whose typed result the Rust decoder can compare.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
     GetString,
@@ -15,7 +15,7 @@ pub enum Operation {
     Decode,
 }
 
-/// The type the JVM reports before any conversion by a getter.
+/// The HOCON value type recorded before any conversion by a getter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValueType {
     Boolean,
@@ -26,7 +26,7 @@ pub enum ValueType {
     String,
 }
 
-/// A rejected theme parent or leaf, with its original type when Kotlin reports it.
+/// A rejected theme parent or leaf, with its original type when the recording has one.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ThemeRejection {
     pub path: String,
@@ -34,7 +34,7 @@ pub struct ThemeRejection {
     pub value_type: Option<ValueType>,
 }
 
-/// Successful values retain the JVM result type and the order of list elements and theme rejections.
+/// Successful values retain the recorded result type and the order of list elements and theme rejections.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Value {
     Text(String),
@@ -47,13 +47,13 @@ pub enum Value {
         dark: Option<String>,
         rejections: Vec<ThemeRejection>,
     },
-    /// Pairs follow the JVM's hash order, which carries no meaning. Compare labels as a map.
+    /// Pairs follow the recorder's hash order, which carries no meaning. Compare labels as a map.
     Labels(Vec<(String, String)>),
 }
 
-/// The exact JVM exception, including the origin and path in its message where present.
+/// The exact recorded exception class and message, including the origin and path in the message where present.
 #[derive(Debug, PartialEq, Eq)]
-pub struct JvmError {
+pub struct RecordedError {
     pub class: String,
     pub message: String,
 }
@@ -66,12 +66,12 @@ pub struct Case {
     pub operation: Operation,
     pub path: &'static str,
     pub hocon: String,
-    /// The explicit override, if any. Full JVM decodes also use DATA_DIR=/state and cwd /invocation.
+    /// The explicit override, if any. Full recorded decodes also use DATA_DIR=/state and cwd /invocation.
     pub env: Option<(&'static str, String)>,
-    pub expected: Result<Value, JvmError>,
+    pub expected: Result<Value, RecordedError>,
 }
 
-/// Loads the frozen JVM cases. The corpus contains only synthetic inputs.
+/// Loads the recorded cases. The corpus contains only synthetic inputs.
 pub fn cases() -> Vec<Case> {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -92,7 +92,7 @@ pub fn cases() -> Vec<Case> {
             fields @ ..,
         ] = columns.as_slice()
         else {
-            panic!("malformed JVM oracle row");
+            panic!("malformed oracle row");
         };
         let env = match (*env_name, optional_hex(env_value)) {
             ("-", None) => None,
@@ -112,17 +112,17 @@ pub fn cases() -> Vec<Case> {
     .collect()
 }
 
-/// One approved departure to apply separately when checking JVM parity against TOML.
+/// One approved departure from the recorded HOCON behaviour, applied separately when checking TOML parity.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Correction {
     pub kind: &'static str,
-    pub jvm_case: &'static str,
+    pub witness_case: &'static str,
     pub ruling: &'static str,
     pub toml: &'static str,
     pub expected: &'static str,
 }
 
-/// Loads the separately specified TOML corrections and their JVM witnesses.
+/// Loads the separately specified TOML corrections and the recorded cases they witness.
 pub fn corrections() -> Vec<Correction> {
     include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -132,12 +132,12 @@ pub fn corrections() -> Vec<Correction> {
     .filter(|line| !line.starts_with('#'))
     .map(|line| {
         let columns: Vec<_> = line.split('\t').collect();
-        let [kind, jvm_case, ruling, toml, expected] = columns.as_slice() else {
+        let [kind, witness_case, ruling, toml, expected] = columns.as_slice() else {
             panic!("malformed TOML correction row");
         };
         Correction {
             kind,
-            jvm_case,
+            witness_case,
             ruling,
             toml,
             expected,
@@ -155,7 +155,7 @@ fn parse_operation(operation: &str) -> Operation {
         "hasPath" => Operation::HasPath,
         "getIsNull" => Operation::GetIsNull,
         "decode" => Operation::Decode,
-        _ => panic!("unknown JVM oracle operation {operation}"),
+        _ => panic!("unknown oracle operation {operation}"),
     }
 }
 
@@ -167,14 +167,14 @@ fn parse_type(value_type: &str) -> ValueType {
         "NUMBER" => ValueType::Number,
         "OBJECT" => ValueType::Object,
         "STRING" => ValueType::String,
-        _ => panic!("unknown JVM oracle type {value_type}"),
+        _ => panic!("unknown oracle type {value_type}"),
     }
 }
 
-fn parse_result(tag: &str, fields: &[&str]) -> Result<Value, JvmError> {
+fn parse_result(tag: &str, fields: &[&str]) -> Result<Value, RecordedError> {
     let value = match (tag, fields) {
         ("error", [class, message]) => {
-            return Err(JvmError {
+            return Err(RecordedError {
                 class: decode_hex(class),
                 message: decode_hex(message),
             });
@@ -213,14 +213,14 @@ fn parse_result(tag: &str, fields: &[&str]) -> Result<Value, JvmError> {
                             "BLANK" => ThemeRejectionReason::Blank,
                             "NOT_A_LEAF" => ThemeRejectionReason::NotALeaf,
                             "OVERRIDE_NAME" => ThemeRejectionReason::OverrideName,
-                            _ => panic!("unknown JVM theme rejection {reason}"),
+                            _ => panic!("unknown oracle theme rejection {reason}"),
                         },
                         value_type: (*value_type != "-").then(|| parse_type(value_type)),
                     })
                     .collect(),
             }
         }
-        _ => panic!("malformed JVM oracle result {tag}"),
+        _ => panic!("malformed oracle result {tag}"),
     };
     Ok(value)
 }
@@ -294,7 +294,7 @@ mod tests {
             .unwrap();
         assert_eq!(entry.expected, "no-null-literal");
         assert_eq!(entry.ruling, "TOML has no null literal");
-        let null = case(&cases, entry.jvm_case);
+        let null = case(&cases, entry.witness_case);
         assert_eq!(null.operation, Operation::GetIsNull);
         assert_eq!(null.expected, Ok(Value::Bool(true)));
         let missing = case(&cases, "getIsNull-missing");
@@ -326,14 +326,14 @@ mod tests {
             .find(|entry| entry.kind == "label-file-order")
             .unwrap();
         assert_eq!(entry.ruling, "W3-4: check folder labels in file order");
-        let jvm = case(&cases, entry.jvm_case);
+        let witness = case(&cases, entry.witness_case);
         assert_eq!(
-            jvm.expected.as_ref().unwrap_err().message,
+            witness.expected.as_ref().unwrap_err().message,
             "roots.docs.folderLabels.a must not be blank"
         );
         let tree = TomlTree::parse(Path::new("oracle.toml"), entry.toml.as_bytes()).unwrap();
         let mut table = tree.root();
-        for segment in jvm.path.split('.') {
+        for segment in witness.path.split('.') {
             let TomlValue::Table(child) = table.get(segment).unwrap().value() else {
                 panic!("{segment} should parse as a table");
             };
@@ -347,7 +347,7 @@ mod tests {
         assert_eq!((first_key, second_key), ("z", "a"));
         assert_eq!(
             entry.expected,
-            format!("{}.{first_key} must be a string", jvm.path)
+            format!("{}.{first_key} must be a string", witness.path)
         );
     }
 }

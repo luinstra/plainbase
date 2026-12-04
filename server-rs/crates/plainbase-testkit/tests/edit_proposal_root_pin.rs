@@ -86,7 +86,7 @@ async fn propose_edit(
 async fn code(response: Response) -> Result<String, BoxError> {
     let bytes =
         request_watchdog(to_bytes(response.into_body(), usize::MAX), REQUEST_DEADLINE).await??;
-    let text = plainbase_domain::kt::decode_to_string(&bytes);
+    let text = plainbase_domain::compat::decode_to_string(&bytes);
     Ok(primitive_content(text.as_bytes(), &["error"], "code")?)
 }
 

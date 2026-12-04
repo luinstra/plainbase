@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/ObjectManifest.kt`.
+//! What one complete bucket LIST saw, and the port an object-backed root publishes it through.
 
 use std::collections::HashSet;
 
@@ -33,12 +33,11 @@ use crate::root::{BindingEpoch, BindingRef, RootBinding};
 pub struct ObjectManifest {
     pub binding: RootBinding,
     /// Every eligible key the LIST returned, as the [`TreePath`] the mirror serves it under.
-    // The JVM server's set keeps insertion order, but BindingLatch only checks membership, so a
-    // HashSet loses nothing observable.
+    // BindingLatch only checks membership, so a HashSet loses nothing observable.
     pub listed: HashSet<TreePath>,
     /// The durable bindings for this root, read BEFORE the first LIST page. The boundary - see the type doc.
     // BindingLatch filters this in insertion order into the OBJECT_LIST proof's covers, so it is an
-    // IndexSet. Its equality ignores order, as Kotlin's does.
+    // IndexSet. Its equality ignores order.
     pub rows_at_start: IndexSet<BindingRef>,
     /// The root's binding_epoch, co-read with `rows_at_start` at that same boundary (revoke-before-stamp).
     pub binding_epoch: BindingEpoch,

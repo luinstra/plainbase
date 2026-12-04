@@ -7,8 +7,8 @@ use axum::extract::{Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{post, put};
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts};
+use plainbase_domain::compat;
 use plainbase_domain::content::{DecodeResult, Nfc, PercentCoding, TreePath};
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::{RootName, ServerTopLevel};
@@ -335,11 +335,11 @@ pub fn asset_filename(uri: &Uri) -> Option<String> {
         .split('&')
         .take(1000)
         .filter_map(|field| field.split_once('='))
-        .find(|(key, _)| kt::trim(key).eq_ignore_ascii_case("filename"))?
+        .find(|(key, _)| compat::trim(key).eq_ignore_ascii_case("filename"))?
         .1;
     // Form-style spaces apply to bare pluses only. `%2B` must survive as a literal plus.
     let DecodeResult::Success(decoded) =
-        PercentCoding::decode_once(&kt::trim(raw).replace('+', " "), false)
+        PercentCoding::decode_once(&compat::trim(raw).replace('+', " "), false)
     else {
         return None;
     };
@@ -348,7 +348,7 @@ pub fn asset_filename(uri: &Uri) -> Option<String> {
 }
 
 fn is_valid_asset_segment(name: &str) -> bool {
-    if kt::is_blank(name)
+    if compat::is_blank(name)
         || matches!(name, "." | "..")
         || name.chars().any(is_invalid_asset_character)
     {
@@ -359,7 +359,7 @@ fn is_valid_asset_segment(name: &str) -> bool {
         return false;
     }
     let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
-    if WINDOWS_RESERVED_NAMES.contains(&kt::uppercase(stem).as_str()) {
+    if WINDOWS_RESERVED_NAMES.contains(&compat::uppercase(stem).as_str()) {
         return false;
     }
     // Markdown would become a page and the metadata sidecar would be skipped. The rooted content
@@ -442,7 +442,7 @@ pub(super) fn has_markdown_content_type(headers: &HeaderMap) -> bool {
     let Some(value) = headers.get(header::CONTENT_TYPE) else {
         return false;
     };
-    let field = kt::decode_to_string(value.as_bytes());
+    let field = compat::decode_to_string(value.as_bytes());
     let mut field = field.as_str();
     let mut media = "";
     // The request content-type parser takes the last media range and ignores its parameters here.
@@ -450,8 +450,8 @@ pub(super) fn has_markdown_content_type(headers: &HeaderMap) -> bool {
         media = take_media_range(&mut field, |_, _| {});
     }
     media.split_once('/').is_some_and(|(kind, subtype)| {
-        kt::trim(kind).eq_ignore_ascii_case("text")
-            && kt::trim(subtype).eq_ignore_ascii_case("markdown")
+        compat::trim(kind).eq_ignore_ascii_case("text")
+            && compat::trim(subtype).eq_ignore_ascii_case("markdown")
     })
 }
 
@@ -464,7 +464,7 @@ pub(super) async fn receive_write_body(
         Ok(Some(bytes)) => Ok(bytes),
         Ok(None) => Err(Box::new(respond_body_too_large(limit))),
         Err(RequestBodyError::Short(error)) => {
-            tracing::debug!(error = %kt::error_chain(&error), "rejected short request body {uri}");
+            tracing::debug!(error = %compat::error_chain(&error), "rejected short request body {uri}");
             Err(Box::new(error.into_response()))
         }
         Err(RequestBodyError::Read(error)) => Err(Box::new(respond_unhandled_route_error(

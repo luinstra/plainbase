@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentFile, ContentPathPolicy, ContentRead, ContentStat,
     ContentStore, CreateResult, ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt;
 use plainbase_domain::model::{
     DuplicateId, IdentityIssue, LinkOutcome, PathSlugCollision, RedirectConflict,
 };
@@ -201,7 +201,7 @@ fn shape_dump(node: &TreeNode, indent: &str) -> String {
                 .collect();
             // For the shape golden, sort by UTF-16 code units independently of the returned child order.
             // The separate navigation ordering test can be updated with review when collation changes.
-            children.sort_by(|left, right| kt::cmp_utf16(left, right));
+            children.sort_by(|left, right| compat::cmp_utf16(left, right));
             std::iter::once(line)
                 .chain(children)
                 .collect::<Vec<_>>()
@@ -232,14 +232,17 @@ fn tree_shape_golden_types_membership_and_field_values_incl_url_match() -> TestR
         env!("CARGO_MANIFEST_DIR"),
         "/../../../server/src/test/resources/golden/tree-shape.txt"
     ));
-    let expected = kt::lines(golden)
+    let expected = compat::lines(golden)
         .filter(|line| !line.starts_with('#'))
         .collect::<Vec<_>>()
         .join("\n");
-    assert_eq!(kt::lines(kt::trim(&expected)).count(), 54);
+    assert_eq!(compat::lines(compat::trim(&expected)).count(), 54);
     let root = TreeNode::Folder(rebuild_tree(demo_docs())?);
     // Per-run page IDs stay out of the shape golden.
-    assert_eq!(kt::trim(&shape_dump(&root, "")), kt::trim(&expected));
+    assert_eq!(
+        compat::trim(&shape_dump(&root, "")),
+        compat::trim(&expected)
+    );
     Ok(())
 }
 
@@ -1789,7 +1792,7 @@ impl IdentityRefusal {
             error.to_string(),
             format!(
                 "identity resolution awarded {id} to b.md in 'docs', and the bind REFUSED it: \
-             held by RootedPath(root=docs, path=z-anchor.md). The resolver and the bind gate disagree about who owns that id \
+             held by 'z-anchor.md' in root 'docs'. The resolver and the bind gate disagree about who owns that id \
              - no supersession is safe under that."
             )
         );

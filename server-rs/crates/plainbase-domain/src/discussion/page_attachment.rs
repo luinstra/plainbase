@@ -1,17 +1,17 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/PageAttachment.kt`.
+//! Lists the discussions attached to one page, in keyset pages over the derived rows.
 
 use super::{DiscussionId, DiscussionRow, DiscussionRows, RowReadError};
 use crate::page::{IndexedPage, PageIndex};
 use crate::root::{RootName, RootedPageId};
 
-/// Kotlin `PagedDiscussionRows`: one keyset page of rows, and the cursor to pass as `after` for the next page.
+/// One keyset page of rows, and the cursor to pass as `after` for the next page.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PagedDiscussionRows {
     pub rows: Vec<DiscussionRow>,
     pub next: Option<DiscussionId>,
 }
 
-/// Kotlin `object PageAttachment`: the discussions attached to one page, read in keyset pages.
+/// The discussions attached to one page, read in keyset pages.
 #[derive(Debug)]
 pub struct PageAttachment;
 
@@ -35,10 +35,10 @@ pub enum PageAttachmentError {
 }
 
 impl PageAttachment {
-    /// Kotlin `RAW_BATCH_SIZE`: the most rows one store read returns.
+    /// The most rows one store read returns.
     const RAW_BATCH_SIZE: i32 = 200;
 
-    /// Kotlin `PageAttachment.rows`: up to `limit` rows that belong to `page`, after the `after` cursor.
+    /// Up to `limit` rows that belong to `page`, after the `after` cursor.
     ///
     /// A row belongs to the page when its page id is the page's, or when its path is the page's and its page id
     /// names no page in `snapshot` (a page that was deleted, or one the snapshot never had). A row whose page id
@@ -91,7 +91,7 @@ impl PageAttachment {
     }
 }
 
-/// Kotlin `belongsToPage`. A null page id counts as "names no live page", which is Kotlin's `!= false` on a null test.
+/// Whether `row` belongs to `page` (see [`PageAttachment::rows`]). A missing page id counts as naming no live page.
 fn belongs_to_page(
     row: &DiscussionRow,
     root: &RootName,
@@ -121,8 +121,8 @@ mod tests {
     use crate::discussion::DiscussionPersistenceFailure;
     use crate::page::{Frontmatter, PageId, RootSection};
 
-    /// Stands in for `JdbcDiscussionRows`: `on_page_raw` applies the filter, order and cursor of the SQL in
-    /// `JdbcDiscussionRows.onPageRaw` (`root=? AND (page_id=? OR page_path=?) AND state IN (...) AND id>? ORDER BY id LIMIT ?`).
+    /// Stands in for `SqliteDiscussionRows`: `on_page_raw` applies the filter, order and cursor of the SQL in
+    /// `SqliteDiscussionRows::on_page_raw` (`root=? AND (page_id=? OR page_path=?) AND state IN (...) AND id>? ORDER BY id LIMIT ?`).
     struct FakeRows {
         rows: Vec<DiscussionRow>,
         fail: bool,
@@ -223,13 +223,11 @@ mod tests {
         FakeRows { rows, fail: false }
     }
 
-    /// Kotlin `id(value)` in DiscussionDbTest.
     fn discussion(value: u32) -> DiscussionId {
         DiscussionId::require(&format!("01900000-0000-7000-8000-{value:012x}"))
             .expect("fixture id is canonical v7")
     }
 
-    /// Kotlin `pageId(value)` in DiscussionDbTest.
     fn page_id_of(value: u32) -> PageId {
         PageId::require(&format!("01900000-0000-4000-8000-{value:012x}"))
             .expect("fixture id is a uuid")
@@ -239,7 +237,7 @@ mod tests {
         TreePath::require(raw).expect("fixture path is valid")
     }
 
-    /// Kotlin `page(id, path)` in DiscussionDbTest: every collection empty, the URL path is the file path.
+    /// An indexed page with every collection empty, whose URL path is its file path.
     fn indexed_page(id: PageId, raw: &str) -> IndexedPage {
         let file = path(raw);
         let name = raw.rsplit('/').next().unwrap_or(raw);
@@ -264,7 +262,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `PageIndex(listOf(RootSection(ROOT, pages, emptyList(), emptySet())))`.
+    /// An index of `pages` in the primary root, with no folders or assets.
     fn snapshot(pages: Vec<IndexedPage>) -> PageIndex {
         let section = RootSection {
             root: RootName::PRIMARY,
@@ -275,7 +273,7 @@ mod tests {
         PageIndex::new(vec![section]).expect("fixture pages are unique")
     }
 
-    /// Kotlin `saveRow` in DiscussionDbTest, as the row a store read returns, without the stamp `PageAttachment` never reads.
+    /// An `ok` row as a store read returns it, without the stamp `PageAttachment` never reads.
     fn discussion_row(
         id: DiscussionId,
         page_id: Option<PageId>,

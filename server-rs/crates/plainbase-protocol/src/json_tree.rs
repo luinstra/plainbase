@@ -3,7 +3,7 @@
 use std::fmt;
 
 use indexmap::IndexMap;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 /// UTF-16 text that preserves unpaired surrogate units for later request validation.
 // Neither decoding nor writing replaces lone UTF-16 surrogates.
@@ -527,7 +527,7 @@ fn encode_literal(text: &JsonText, out: &mut Vec<u16>) -> Result<(), JsonTreeErr
     };
     // Try signed 64-bit integers first, allowing a sign and BMP decimal digits. Then try unsigned 64-bit integers,
     // doubles, strict booleans, and finally a quoted string.
-    let encoded = if let Some(number) = kt::to_long_or_null(&content) {
+    let encoded = if let Some(number) = compat::to_long_or_null(&content) {
         number.to_string()
     } else if let Some(number) = to_ulong(&content) {
         number.to_string()
@@ -552,7 +552,7 @@ fn to_ulong(text: &str) -> Option<u64> {
         return None;
     }
     digits.chars().try_fold(0_u64, |value, c| {
-        let digit = kt::to_int_or_null(c.encode_utf8(&mut [0; 4]))?;
+        let digit = compat::to_int_or_null(c.encode_utf8(&mut [0; 4]))?;
         value
             .checked_mul(10)?
             .checked_add(u64::try_from(digit).ok()?)

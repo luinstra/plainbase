@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/search/Fts5SearchProvider.kt`.
+//! The embedded search engine: SQLite FTS5 indexing, generation-swap rebuilds and ranked search.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{RootName, RootedPageId};
@@ -15,8 +15,8 @@ use plainbase_domain::search::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, Statement, params};
 
+use crate::app_db::{self, store_error};
 use crate::search::{Fts5RebuildExclusions, SearchDb, transaction};
-use crate::sqldelight::{self, store_error};
 
 /// The embedded engine: SQLite FTS5 over [`SearchDb`]. What each port operation maps to:
 ///
@@ -44,7 +44,7 @@ use crate::sqldelight::{self, store_error};
 /// heading_id).
 // SQL failures and invalid or null stored values return Err. Each `SearchProvider` method describes its caller's
 // error handling; `PageId::from_byte_array` describes it for stored page ids.
-// `SearchDb::write` serializes every writer call, as the JVM server's writer monitor does.
+// `SearchDb::write` serializes every writer call.
 pub struct Fts5SearchProvider {
     db: Arc<SearchDb>,
 }
@@ -88,8 +88,7 @@ struct FtsIndex {
 }
 
 impl FtsIndex {
-    // Debug preserves the JVM server's floating-point SQL text ("10.0") for these weights;
-    // Display would print "10".
+    // Debug keeps the floating-point SQL text ("10.0") for these weights; Display would print "10".
     fn weights_sql(&self) -> String {
         self.weights
             .iter()
@@ -191,13 +190,13 @@ impl SearchProvider for Fts5SearchProvider {
                 // database written by the historical multi-transaction rebuild). Clearing them first means the
                 // (generation, root, page_id) key below can never collide.
                 delete_generations(connection, "!= ?", active)?;
-                // Match the JVM server's wrapping i64 addition; plain `+` would panic on overflow in a debug build.
+                // The generation wraps past i64::MAX; plain `+` would panic on overflow in a debug build.
                 let next = active.wrapping_add(1);
                 if let Some(retired) = &retired {
                     Fts5RebuildExclusions::stage(connection, retired)?;
                 }
                 // A failing page stream returns before the commit, so the transaction rolls the new generation back
-                // and the old one stays active, as the Kotlin sequence's exception does.
+                // and the old one stays active.
                 for page in pages {
                     insert_page(connection, next, &page.map_err(RebuildError::Producer)?)?;
                 }
@@ -233,7 +232,7 @@ impl SearchProvider for Fts5SearchProvider {
             let mut rows = statement
                 .query([active_generation(connection)?])
                 .map_err(store_error)?;
-            // Match the JVM server's query without ORDER BY, preserving SQLite's row order.
+            // The query has no ORDER BY; preserve SQLite's row order.
             // IndexMap retains the first position of a repeated key while replacing its value.
             let mut state = IndexMap::new();
             while let Some(row) = rows.next().map_err(store_error)? {
@@ -242,8 +241,8 @@ impl SearchProvider for Fts5SearchProvider {
                     id: stored_page_id(connection, row)?,
                 };
                 let value = PageSearchState {
-                    content_hash: sqldelight::named_text(connection, row, "content_hash")?,
-                    path: TreePath::require(&sqldelight::named_text(connection, row, "path")?)
+                    content_hash: app_db::named_text(connection, row, "content_hash")?,
+                    path: TreePath::require(&app_db::named_text(connection, row, "path")?)
                         .map_err(store_error)?,
                 };
                 state.insert(key, value);
@@ -313,7 +312,7 @@ fn run_query(
 
     // `d.root` is part of the hit, not decoration: the row says which root's bytes produced this snippet, and assembly
     // can only tell a stale-root hit from an honest one by comparing it to the snapshot.
-    // SQLite orders every tiebreak column, using BINARY collation for text, as in the JVM server.
+    // SQLite orders every tiebreak column, using BINARY collation for text.
     let mut statement = connection
         .prepare_cached(&format!(
             "SELECT d.page_id, d.heading_id,\n       \
@@ -330,7 +329,7 @@ fn run_query(
         ))
         .map_err(store_error)?;
     let next = bind_predicates(&mut statement, matched, query)?;
-    // Bind limit and offset as signed 32-bit integers without clamping, as the JVM server does.
+    // Bind limit and offset as signed 32-bit integers without clamping.
     statement
         .raw_bind_parameter(next, query.limit)
         .map_err(store_error)?;
@@ -365,20 +364,20 @@ fn run_query(
 }
 
 fn read_hit(connection: &Connection, row: &Row<'_>) -> Result<SearchHit, StoreError> {
-    // snippet() yields TEXT, or NULL only for a NULL body, which Kotlin refuses with a NullPointerException.
+    // snippet() yields TEXT, or NULL only for a NULL body, which is refused as a store error.
     let marked = row
         .get_ref("snip")
         .map_err(store_error)?
         .as_bytes()
         .map_err(store_error)?;
-    let (snippet, highlights) = SnippetMarkers::to_highlights(&kt::decode_to_string(marked));
+    let (snippet, highlights) = SnippetMarkers::to_highlights(&compat::decode_to_string(marked));
     Ok(SearchHit {
         page_id: stored_page_id(connection, row)?,
         root: stored_root(connection, row)?,
-        heading_id: sqldelight::xerial_text(connection, row, "heading_id")?,
+        heading_id: app_db::coerced_text(connection, row, "heading_id")?,
         snippet,
         highlights,
-        // xerial getDouble reads NULL (SQLite's result for a NaN bm25) as 0.0; the negated bm25 is otherwise REAL.
+        // NULL (SQLite's result for a NaN bm25) reads as 0.0; the negated bm25 is otherwise REAL.
         score: row
             .get::<_, Option<f64>>("score")
             .map_err(store_error)?
@@ -392,14 +391,14 @@ fn with_body_fallbacks(
     index: &FtsIndex,
     hits: Vec<SearchHit>,
 ) -> Result<Vec<SearchHit>, StoreError> {
-    // Blank uses the JVM server's whitespace set: U+001C to U+001F count, U+0085 does not.
+    // Unlike `str::trim().is_empty()`, `compat::is_blank` counts U+001C to U+001F as blank and U+0085 as not.
     // The SQL trim below deliberately strips only tab, newline and space.
-    if !hits.iter().any(|hit| kt::is_blank(&hit.snippet)) {
+    if !hits.iter().any(|hit| compat::is_blank(&hit.snippet)) {
         return Ok(hits);
     }
     let generation = active_generation(connection)?;
     let mut prefixes: HashMap<RootedPageId, String> = HashMap::new();
-    // substr and length count code points in SQLite, for the Kotlin server and this one alike.
+    // SQLite's substr and length count code points.
     let mut statement = connection
         .prepare_cached(&format!(
             "SELECT substr(f.body, 1, {FALLBACK_CHARACTERS}), length(f.body) > {FALLBACK_CHARACTERS}\n\
@@ -412,7 +411,7 @@ fn with_body_fallbacks(
         .map_err(store_error)?;
     hits.into_iter()
         .map(|hit| {
-            if !kt::is_blank(&hit.snippet) {
+            if !compat::is_blank(&hit.snippet) {
                 return Ok(hit);
             }
             let key = RootedPageId {
@@ -452,13 +451,13 @@ fn fallback_prefix(
         return Ok(String::new());
     };
     // substr yields TEXT or BLOB; the WHERE clause already refused a NULL body.
-    let mut prefix = kt::decode_to_string(
+    let mut prefix = compat::decode_to_string(
         row.get_ref(0)
             .map_err(store_error)?
             .as_bytes()
             .map_err(store_error)?,
     );
-    // xerial getBoolean is getInt != 0; the comparison yields only 0 or 1.
+    // The truncation flag is a nonzero integer; the comparison yields only 0 or 1.
     if row
         .get::<_, Option<i64>>(1)
         .map_err(store_error)?
@@ -496,7 +495,7 @@ fn bind_predicates(
 }
 
 fn active_generation(connection: &Connection) -> Result<i64, StoreError> {
-    // xerial getLong reads NULL as 0, and Kotlin answers 0 for no row; the CAST leaves only INTEGER or NULL.
+    // NULL and a missing row both read as 0; the CAST leaves only INTEGER or NULL.
     Ok(connection
         .prepare_cached(
             "SELECT CAST(value AS INTEGER) FROM search_meta WHERE key = 'active_generation'",
@@ -514,7 +513,7 @@ fn insert_page(
     generation: i64,
     page: &PageDocuments,
 ) -> Result<(), StoreError> {
-    // Bind the page id as its 16 msb||lsb bytes, a BLOB, as the JVM server does.
+    // Bind the page id as its 16 msb||lsb bytes, a BLOB.
     let page_id = page.page_id.to_byte_array();
     let root = page.root.value();
     connection
@@ -541,7 +540,7 @@ fn insert_page(
                 section.status
             ])
             .map_err(store_error)?;
-        // xerial answers Kotlin's generated-key request with last_insert_rowid().
+        // The section_doc row's generated id.
         let doc_id = connection.last_insert_rowid();
         // Lists collapse to newline-joined text: `\n` is a tokenizer separator and the only control character (with
         // \t) the indexed-text invariant lets through.
@@ -611,15 +610,13 @@ fn delete_generations(
     Ok(())
 }
 
-// The JVM server's xerial getBytes and getString coerce wrong storage classes, accepting a 16-byte TEXT page_id.
-// Use the shared xerial readers before domain decoding to preserve that acceptance.
+// The shared readers coerce wrong storage classes before domain decoding, so a 16-byte TEXT page_id is accepted.
 fn stored_page_id(connection: &Connection, row: &Row<'_>) -> Result<PageId, StoreError> {
-    PageId::from_byte_array(&sqldelight::named_bytes(connection, row, "page_id")?)
-        .map_err(store_error)
+    PageId::from_byte_array(&app_db::named_bytes(connection, row, "page_id")?).map_err(store_error)
 }
 
 fn stored_root(connection: &Connection, row: &Row<'_>) -> Result<RootName, StoreError> {
-    RootName::require(&sqldelight::named_text(connection, row, "root")?).map_err(store_error)
+    RootName::require(&app_db::named_text(connection, row, "root")?).map_err(store_error)
 }
 
 /// The MATCH builder: the engine half of the frozen promise that a bare query is PLAIN TEXT and no input ever surfaces
@@ -668,10 +665,10 @@ impl MatchExpression {
     }
 
     // Strip ALL C0 except \t/\n (the SectionSplitter policy), NOT just the non-whitespace ones: U+001C to U+001F are
-    // Java-whitespace but not Unicode White_Space, so the splitter would leave them INSIDE a quoted token where
+    // `compat::is_whitespace` but not Unicode White_Space, so the splitter would leave them INSIDE a quoted token where
     // unicode61 reads them as phrase adjacency ("a b", not AND).
     fn tokens(text: &str) -> Option<Vec<String>> {
-        // Filtering chars matches the JVM server's UTF-16 filtering: every unit below U+0020 is a whole BMP char,
+        // Filtering chars equals filtering UTF-16 units: every unit below U+0020 is a whole BMP char,
         // and no surrogate unit is below U+0020.
         let stripped: String = text
             .chars()
@@ -686,10 +683,10 @@ impl MatchExpression {
     }
 }
 
-/// Unicode whitespace, Kotlin's `Regex("(?U)\\s+")`: `(?U)` because plain `\s` is ASCII-only and U+00A0 etc. must
-/// split too. Java's `(?U)\s` is the White_Space property, which is neither `\s` nor Kotlin `isWhitespace`.
-// This set includes U+0085 and excludes U+001C to U+001F, unlike `kt::is_whitespace`. It is JDK 25's set,
-// read from the JDK by the oracle beside `tests/fixtures/fts5/unicode-whitespace.txt`.
+/// The Unicode White_Space property, which splits query tokens: U+00A0 and the other non-ASCII spaces split too, so
+/// an ASCII-only `\s` would be wrong.
+// This set includes U+0085 and excludes U+001C to U+001F, unlike `compat::is_whitespace`. It is pinned to the 25
+// code points recorded in `tests/fixtures/fts5/unicode-whitespace.txt`, the set Plainbase 0.7 split queries on.
 fn is_unicode_white_space(c: char) -> bool {
     matches!(
         c,
@@ -721,11 +718,10 @@ pub(crate) struct SnippetMarkers;
 impl SnippetMarkers {
     pub(crate) fn to_highlights(marked: &str) -> (String, Vec<Highlight>) {
         let mut text = String::with_capacity(marked.len());
-        // Offsets count UTF-16 code units, as the JVM server's StringBuilder length does, because they reach the
-        // wire. Each char adds its whole UTF-16 width, so every offset is a code-point boundary. Kotlin also snaps an
-        // offset that falls between a surrogate pair outward; that needs a lone surrogate around a sentinel, which a
+        // Offsets count UTF-16 code units because they reach the wire. Each char adds its whole UTF-16 width, so every
+        // offset is a code-point boundary. An offset could only split a surrogate pair beside a lone surrogate, which a
         // `&str` cannot hold (and FTS5's UTF-8 output never puts a one-byte sentinel inside a code point), so there is
-        // nothing to snap here.
+        // nothing to snap outward.
         let mut length = 0;
         let mut ranges = Vec::new();
         let mut open: Option<usize> = None;
@@ -910,8 +906,8 @@ mod tests {
         RootName::require("extra").unwrap()
     }
 
-    /// One page whose sections are (heading id, body) pairs after the page-level document. `page(n)` fills the Kotlin
-    /// fixture's defaults; tests override fields with struct update syntax.
+    /// One page whose sections are (heading id, body) pairs after the page-level document. `page(n)` fills the
+    /// defaults; tests override fields with struct update syntax.
     struct Page {
         n: u32,
         path: String,
@@ -1014,7 +1010,7 @@ mod tests {
         text.encode_utf16().collect()
     }
 
-    /// Kotlin `substring(start, end)`: UTF-16 offsets.
+    /// The text between a highlight's UTF-16 offsets.
     fn substring(text: &str, highlight: &Highlight) -> String {
         String::from_utf16(&utf16(text)[highlight.start as usize..highlight.end as usize]).unwrap()
     }
@@ -1711,7 +1707,7 @@ mod tests {
             let terms: Vec<_> = hit
                 .highlights
                 .iter()
-                .map(|h| kt::lowercase(&substring(&hit.snippet, h)))
+                .map(|h| compat::lowercase(&substring(&hit.snippet, h)))
                 .collect();
             assert_eq!(terms, vec!["rolling"]);
         });
@@ -1740,7 +1736,7 @@ mod tests {
                 assert_well_formed_highlights(hit);
                 for h in &hit.highlights {
                     assert_eq!(
-                        kt::lowercase(&substring(&hit.snippet, h)),
+                        compat::lowercase(&substring(&hit.snippet, h)),
                         term,
                         "term={term} snippet={}",
                         hit.snippet
@@ -1766,8 +1762,7 @@ mod tests {
                 ],
                 None,
             );
-            // The Kotlin assertion is only that the snippet is non-null, which a Rust `String` always is; the port
-            // keeps the single matching hit with its legal empty highlights.
+            // The single matching hit carries legal empty highlights.
             let results = search(provider, &query("metadata-only"));
             assert!(single(&results.hits, |_| true).highlights.is_empty());
         });
@@ -1818,7 +1813,7 @@ mod tests {
             Some("\"abc\"*")
         );
         assert_eq!(MatchExpression::primary("\u{0}\u{1}\u{2}"), None);
-        // U+001C-U+001F are Java-whitespace but NOT Unicode White_Space: the splitter ignores them, so leaving them
+        // U+001C-U+001F are `compat::is_whitespace` but NOT Unicode White_Space: the splitter ignores them, so leaving them
         // inside a token would hand unicode61 a phrase adjacency ("a b").
         assert_eq!(
             MatchExpression::primary("a\u{1C}b").as_deref(),
@@ -1854,11 +1849,10 @@ mod tests {
         assert_eq!(MatchExpression::trigram("  "), None);
     }
 
-    /// The adversarial generator: hostile fragments and raw code points, concatenated. Kotlin's lone surrogates
-    /// cannot sit in a Rust string; each becomes `?`, the byte xerial binds for one (sqlite-jdbc 3.53.4.0
-    /// `NativeDB.bind_text` encodes with `String.getBytes(UTF_8)`, which writes 0x3F for a lone surrogate on JDK 25),
-    /// so a lone half reaches SQLite as the same byte. A Kotlin high half drawn right before a low half forms an astral
-    /// character instead, which `?` cannot reproduce; the raw code-point branch covers astral input.
+    /// The adversarial generator: hostile fragments and raw code points, concatenated. A lone surrogate cannot sit in
+    /// a Rust string, so the generator draws `?` instead, the byte Plainbase 0.7 bound for one, and a lone half reaches
+    /// SQLite as the same byte. A high half drawn right before a low half would form an astral character instead,
+    /// which `?` cannot reproduce; the raw code-point branch covers astral input.
     fn adversarial_query() -> impl Strategy<Value = String> {
         const FRAGMENTS: &[&str] = &[
             "\"",
@@ -1997,10 +1991,8 @@ mod tests {
         );
     }
 
-    // The tests below are not in the Kotlin suite.
-
-    /// A sentinel beside an astral character: each counts two UTF-16 units, so the ranges are the ones Kotlin's
-    /// surrogate-split tests expect after their snap, and touching ranges coalesce.
+    /// A sentinel beside an astral character: each counts two UTF-16 units, so no range splits the surrogate pair,
+    /// and touching ranges coalesce.
     #[test]
     fn snippet_offsets_count_utf_16_units_across_astral_characters_and_touching_ranges_merge() {
         assert_eq!(
@@ -2024,7 +2016,7 @@ mod tests {
     }
 
     #[test]
-    fn match_tokens_split_on_exactly_the_jdk_unicode_white_space_set() {
+    fn match_tokens_split_on_exactly_the_unicode_white_space_set() {
         let expected: IndexSet<char> = UNICODE_WHITESPACE
             .lines()
             .map(|line| char::from_u32(u32::from_str_radix(line, 16).unwrap()).unwrap())
@@ -2035,7 +2027,7 @@ mod tests {
             .filter(|&c| is_unicode_white_space(c))
             .collect();
         assert_eq!(actual, expected);
-        // U+0085 splits and U+001F is stripped as C0, where Kotlin isWhitespace would decide both the other way.
+        // U+0085 splits and U+001F is stripped as C0, where `compat::is_whitespace` would decide both the other way.
         assert_eq!(
             MatchExpression::trigram("a\u{85}b").as_deref(),
             Some("\"a\" \"b\"")
@@ -2043,15 +2035,15 @@ mod tests {
     }
 
     #[test]
-    fn weights_render_as_kotlin_double_text() {
+    fn weights_render_as_floating_point_sql_text() {
         assert_eq!(PRIMARY_INDEX.weights_sql(), "10.0, 5.0, 1.0, 2.0, 2.0, 2.0");
         assert_eq!(TRIGRAM_INDEX.weights_sql(), "5.0, 1.0");
     }
 
-    /// A U+001F snippet is blank to Kotlin isBlank and falls back to the page's first body; a U+0085 snippet is not
+    /// A U+001F snippet is blank to `compat::is_blank` and falls back to the page's first body; a U+0085 snippet is not
     /// blank and is served as is. The SQL trim keeps both, so only the blank test decides.
     #[test]
-    fn a_blank_snippet_follows_kotlin_is_blank_not_the_sql_trim() {
+    fn a_blank_snippet_follows_compat_is_blank_not_the_sql_trim() {
         with_provider(|provider, _| {
             provider
                 .index(&[Page {
@@ -2076,7 +2068,7 @@ mod tests {
     }
 
     #[test]
-    fn rebuild_wraps_the_generation_past_i64_max_as_kotlin_long_does() {
+    fn rebuild_wraps_the_generation_past_i64_max() {
         with_provider(|provider, db| {
             db.write(|connection| {
                 connection
@@ -2107,10 +2099,10 @@ mod tests {
         });
     }
 
-    /// Stored values of the wrong storage class decode as xerial coerces them: a 16-byte TEXT page id and a 16-digit
+    /// Stored values of the wrong storage class are coerced before decoding: a 16-byte TEXT page id and a 16-digit
     /// INTEGER page id are their text bytes, and a BLOB root is its UTF-8 text.
     #[test]
-    fn wrong_storage_classes_decode_as_xerial_coerces_them() {
+    fn wrong_storage_classes_are_coerced_before_decoding() {
         with_provider(|provider, db| {
             db.write(|connection| {
                 connection
@@ -2213,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn bm25_scores_match_jvm_bits_exactly() {
+    fn bm25_scores_match_the_recorded_bits_exactly() {
         let pages = fixture_pages(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/fts5-bm25/corpus.txt"
@@ -2260,7 +2252,7 @@ mod tests {
                     // Fused multiply-add changes SQLite's bm25 in the last bit; decimal tolerances hide it.
                     if hit.score.to_bits() != expected.3 {
                         mismatches.push(format!(
-                            "{text}: {:?}, actual={:016x}, JVM={:016x}",
+                            "{text}: {:?}, actual={:016x}, recorded={:016x}",
                             hit.heading_id,
                             hit.score.to_bits(),
                             expected.3
@@ -2367,7 +2359,7 @@ mod tests {
         }
 
         fn contract_adversarial_corpus() -> Vec<String> {
-            // A lone UTF-16 surrogate binds as '?' through xerial's UTF-8 encoder, which a Rust str cannot contain.
+            // A lone UTF-16 surrogate, which a Rust str cannot contain, is recorded as the '?' Plainbase 0.7 bound for it.
             let corpus: Vec<String> = serde_json::from_str(include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/fts5-contract/adversarial.json"
@@ -2835,7 +2827,7 @@ mod tests {
                 ]));
                 let raw = (0x20u32..=0x10FFFF)
                     .prop_map(|cp| char::from_u32(cp).unwrap_or('\u{FFFD}').to_string());
-                // xerial replaces lone surrogates with '?'; raw code points still exercise valid astral pairs.
+                // '?' stands in for a lone surrogate; raw code points still exercise valid astral pairs.
                 let piece = prop_oneof![1 => raw, 1 => Just("?".to_owned()), 2 => proptest::sample::select(fragments)];
                 let strategy =
                     proptest::collection::vec(piece, 0..=16).prop_map(|pieces| pieces.concat());
@@ -3427,7 +3419,10 @@ mod tests {
             assert!(!cluster.snippet.contains(['\u{1}', '\u{2}']));
             assert!(!cluster.highlights.is_empty());
             for h in &cluster.highlights {
-                assert_eq!(kt::lowercase(&substring(&cluster.snippet, h)), "cluster");
+                assert_eq!(
+                    compat::lowercase(&substring(&cluster.snippet, h)),
+                    "cluster"
+                );
             }
             let state = provider.indexed_state().unwrap();
             assert_eq!(state.len(), 2);

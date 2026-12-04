@@ -19,15 +19,15 @@ use plainbase_cli::ServingObjectStore;
 use plainbase_cli::cli::{CommandOutput, CommandOutputError, WriteIntent};
 use plainbase_cli::runtime::ServerOpeners;
 use plainbase_config::{ConfigLoader, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_fs::close_file;
 use plainbase_http::HttpServer;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{StopCause, StopLatch};
+use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::{SearchDb, SearchDbCleanupFailure, SearchDbConnection};
-use plainbase_store::sqldelight::{AppDb, DatabaseFactory};
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use tokio::task::JoinSet;
@@ -1007,7 +1007,7 @@ impl OwnershipFixtureRecord {
 }
 
 fn cleanup_rank(label: &str) -> u8 {
-    match kt::lowercase(label).as_str() {
+    match compat::lowercase(label).as_str() {
         "http" | "occupied port" => 0,
         "watcher" | "watchers" => 1,
         "scheduler" => 2,

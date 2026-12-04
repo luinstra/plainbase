@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionIndex.kt`.
+//! The rebuildable discussion index port: page counts and publishing a discussion's derived row.
 
 use std::error::Error;
 
@@ -45,7 +45,6 @@ pub trait DiscussionIndex: Send + Sync {
 mod tests {
     use super::*;
 
-    // Not in the Kotlin suite.
     #[test]
     fn port_is_object_safe_and_send_sync() {
         fn assert_send_sync<T: ?Sized + Send + Sync>() {}

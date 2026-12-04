@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/ThemeConfig.kt`.
+//! The selected themes and the theme keys rejected while decoding.
 
 use plainbase_domain::theming::ThemeSelection;
 

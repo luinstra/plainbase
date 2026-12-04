@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootBootPreparation.kt`.
+//! Root preparation before the DATA_DIR lock: local stores, history selection and boot probes.
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -9,9 +9,9 @@ use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use plainbase_config::{PlainbaseConfig, StorageBackend};
+use plainbase_domain::compat;
 use plainbase_domain::content::ContentPathPolicy;
 use plainbase_domain::history::{HistoryError, HistoryProvider};
-use plainbase_domain::kt;
 use plainbase_domain::root::{
     BreakCause, Root, RootAvailability, RootName, RootRegistry, RootRegistryError, UnavailableCause,
 };
@@ -90,7 +90,10 @@ impl fmt::Display for RootBootPreparationError {
                 f,
                 "no prepared LOCAL store for root '{root}': the required LOCAL input was omitted"
             ),
-            Self::MissingKey(root) => write!(f, "Key {root} is missing in the map."),
+            Self::MissingKey(root) => write!(
+                f,
+                "no boot input for root '{root}' in a per-root map built from the registry"
+            ),
             Self::History(failure) => fmt::Display::fmt(failure, f),
         }
     }
@@ -137,7 +140,7 @@ pub fn prepare_root_boot_inputs(
 ) -> Result<RootBootInputs, RootBootPreparationError> {
     let registry = RootRegistry::of(config.roots.list().to_vec())?;
     let ignore_rules = IgnoreRules::default();
-    let availability = Arc::new(RootAvailability::new(Arc::new(kt::SystemClock)));
+    let availability = Arc::new(RootAvailability::new(Arc::new(compat::SystemClock)));
     let signals = Arc::new(BootRootSignals::new());
     let policies = content_policies(
         &registry,
@@ -396,7 +399,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/root_boot_preparation/object-env.tsv"
         ));
-        let storage: Vec<(&str, &str)> = kt::lines(fixture)
+        let storage: Vec<(&str, &str)> = compat::lines(fixture)
             .filter_map(|line| line.split_once('\t'))
             .collect();
         assert_eq!(storage.len(), 5);

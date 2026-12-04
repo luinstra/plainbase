@@ -5,7 +5,7 @@ use std::net::{Ipv4Addr, TcpStream};
 use std::sync::LazyLock;
 use std::time::Duration;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use regex::bytes::Regex;
 
 const RESPONSE_LIMIT: usize = 16_384;
@@ -46,7 +46,7 @@ pub fn desktop_http(
                 io::ErrorKind::UnexpectedEof,
                 format!(
                     "connection ended before response: {}",
-                    kt::decode_to_string(&response)
+                    compat::decode_to_string(&response)
                 ),
             ));
         }
@@ -58,11 +58,11 @@ pub fn desktop_http(
     if read_body
         || (method == "GET"
             && path == "/healthz"
-            && kt::decode_to_string(&response).contains("200 OK"))
+            && compat::decode_to_string(&response).contains("200 OK"))
     {
         let available = RESPONSE_LIMIT - response.len();
         let remaining = match CONTENT_LENGTH.captures(&response) {
-            Some(capture) => kt::decode_to_string(&capture[1])
+            Some(capture) => compat::decode_to_string(&capture[1])
                 .parse::<i32>()
                 .map(|length| length as u64)
                 .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
@@ -76,5 +76,5 @@ pub fn desktop_http(
         }
         input.take(remaining).read_to_end(&mut response)?;
     }
-    Ok(kt::decode_to_string(&response))
+    Ok(compat::decode_to_string(&response))
 }

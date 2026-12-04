@@ -7,7 +7,7 @@ use axum::extract::{FromRequest, Request, State};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
-use plainbase_domain::kt::{self, Clock};
+use plainbase_domain::compat::{self, Clock};
 use plainbase_domain::principal::{CredentialError, MintedSession, encode_token_secret};
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::{root::ServerTopLevel, service::LoginOutcome};
@@ -132,13 +132,13 @@ pub fn has_auth_json_content_type(headers: &HeaderMap) -> bool {
     let Some(raw) = values.next().filter(|_| values.next().is_none()) else {
         return false;
     };
-    let raw = kt::decode_to_string(raw.as_bytes());
+    let raw = compat::decode_to_string(raw.as_bytes());
     let mut remainder = raw.as_str();
     let media = take_media_range(&mut remainder, |_, _| {});
     remainder.is_empty()
         && media.split_once('/').is_some_and(|(kind, subtype)| {
-            kt::trim(kind).eq_ignore_ascii_case("application")
-                && kt::trim(subtype).eq_ignore_ascii_case("json")
+            compat::trim(kind).eq_ignore_ascii_case("application")
+                && compat::trim(subtype).eq_ignore_ascii_case("json")
         })
 }
 
@@ -182,7 +182,7 @@ fn session_set_cookie(value: Option<&str>, secure: bool) -> Result<HeaderValue, 
         let max_age = Duration::from_secs(SESSION_COOKIE_MAX_AGE)
             .try_into()
             .map_err(|_| AuthRouteError::CookieExpiry)?;
-        let expires = kt::SystemClock
+        let expires = compat::SystemClock
             .now()
             .checked_add(max_age)
             .ok_or(AuthRouteError::CookieExpiry)?;
@@ -221,7 +221,9 @@ pub(super) fn credential_text(value: &[u16]) -> String {
 
 pub(super) fn require_non_blank(fields: &[(&'static str, &[u16])]) -> Result<(), AuthRouteError> {
     for &(field, value) in fields {
-        if char::decode_utf16(value.iter().copied()).all(|unit| unit.is_ok_and(kt::is_whitespace)) {
+        if char::decode_utf16(value.iter().copied())
+            .all(|unit| unit.is_ok_and(compat::is_whitespace))
+        {
             return Err(AuthRouteError::Blank(field));
         }
     }

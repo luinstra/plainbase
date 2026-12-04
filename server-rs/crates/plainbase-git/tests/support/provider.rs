@@ -1,5 +1,5 @@
-//! Port of `providerOver` in `server/src/test/kotlin/com/plainbase/frameworks/git/GitTestHarness.kt`, plus the
-//! constructor-built provider and the gate refusal reader the provider tests share.
+//! `provider_over`, the harness-default provider over a repository, plus the constructor-built provider and the gate
+//! refusal reader the provider tests share.
 //!
 //! Include it beside `git_repo.rs` as a sibling module named `git_repo`, which supplies the harness defaults.
 
@@ -7,8 +7,8 @@ use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::history::{CommitIdentity, HistoryError};
-use plainbase_domain::kt::Clock;
 use plainbase_git::{
     GitCliHistoryProvider, GitError, GitExecutor, MaintenanceHook, RepoPathResolver,
 };

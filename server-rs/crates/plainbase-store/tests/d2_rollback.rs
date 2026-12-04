@@ -1,5 +1,5 @@
 //! Real-SQLite twins of the domain's transaction-body tests, which run over an in-memory fake store. Each twin
-//! wires the services exactly as its Kotlin test does: the SQL repositories over one app database file, the real
+//! wires real services: the SQL repositories over one app database file, the real
 //! Argon2 hasher with fast parameters, and the real token minters. The commit decisions are read from SQLite's own
 //! statement trace, so a rollback test cannot pass while the store commits.
 
@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use plainbase_domain::repository::{
     RoleRepository, SessionRepository, SessionRow, SetupTokenRepository, StoreError,
@@ -23,16 +23,15 @@ use plainbase_domain::service::{
 use plainbase_security::{
     Argon2PasswordHasher, SessionTokenMinter, SetupTokenMinter, TokenHasher, dummy_password_hash,
 };
-use plainbase_store::sqldelight::{
-    AppDb, SQL_SOURCES, SqlDelightSessionRepository, SqlDelightSetupTokenRepository,
-    SqlDelightUserRepository,
+use plainbase_store::app_db::{
+    AppDb, SQL_SOURCES, SqliteSessionRepository, SqliteSetupTokenRepository, SqliteUserRepository,
 };
 use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use time::OffsetDateTime;
 
 /// The four auth sources these services touch, each with its first label: the DDL is the text before it. The other
-/// schema is unnecessary here; seven sources carry SQLDelight imports or type annotations SQLite rejects.
+/// schema is unnecessary here; seven sources carry `import` lines or type annotations SQLite rejects.
 const AUTH_TABLES: [(&str, &str); 4] = [
     ("Users", "insert"),
     ("SubjectRole", "selectByIdentity"),
@@ -117,12 +116,12 @@ impl AppFixture {
     }
 }
 
-/// Kotlin `Argon2PasswordHasher(memoryKb = 256, iterations = 1)`: fast parameters for tests.
+/// Argon2 with 256 KiB and one iteration: fast parameters for tests.
 fn argon2() -> Argon2PasswordHasher {
     Argon2PasswordHasher::with_params(256, 1, 1, 16, 32).expect("valid test Argon2 parameters")
 }
 
-/// Kotlin `"pw".toCharArray()`: the UTF-16 units.
+/// A password as the UTF-16 units the password ports take.
 fn units(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
@@ -138,19 +137,19 @@ fn session_service_over(db: &Arc<AppDb>) -> Arc<SessionService> {
     Arc::new(SessionService::new(
         Arc::new(SessionTokenMinter::default()),
         Arc::new(TokenHasher),
-        Arc::new(SqlDelightSessionRepository::new(Arc::clone(db))),
+        Arc::new(SqliteSessionRepository::new(Arc::clone(db))),
         Arc::new(SystemClock),
     ))
 }
 
-/// The production wiring of a `SetupService` over `db` and `sessions`, minus HTTP. Kotlin's `RoleRepository`
-/// argument has no field: the ADMIN grant reaches roles through the unit of work.
+/// The production wiring of a `SetupService` over `db` and `sessions`, minus HTTP. There is no role repository
+/// field: the ADMIN grant reaches roles through the unit of work.
 fn ports(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupServicePorts {
     SetupServicePorts {
         minter: Arc::new(SetupTokenMinter::default()),
         hasher: Arc::new(TokenHasher),
-        setup_tokens: Arc::new(SqlDelightSetupTokenRepository::new(Arc::clone(db))),
-        users: Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        setup_tokens: Arc::new(SqliteSetupTokenRepository::new(Arc::clone(db))),
+        users: Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         sessions: Arc::clone(sessions),
         password_hasher: Arc::new(argon2()),
         id_provider: Arc::new(UuidV7IdProvider),
@@ -159,13 +158,13 @@ fn ports(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupServicePorts {
     }
 }
 
-/// Kotlin `setupServiceFixture`: a real `SetupService` and its `SessionService` over one shared database.
+/// A real `SetupService` and its `SessionService` over one shared database.
 fn setup_service_fixture(db: &Arc<AppDb>) -> (SetupService, Arc<SessionService>) {
     let sessions = session_service_over(db);
     (SetupService::new(ports(db, &sessions)), sessions)
 }
 
-/// Kotlin `setupOver`: a `SetupService` over the database with the `SessionService` the test chooses.
+/// A `SetupService` over the database with the `SessionService` the test chooses.
 fn setup_over(db: &Arc<AppDb>, sessions: &Arc<SessionService>) -> SetupService {
     SetupService::new(ports(db, sessions))
 }
@@ -177,7 +176,7 @@ fn a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let (setup, _) = setup_service_fixture(&fixture.db);
-    let users = SqlDelightUserRepository::new(Arc::clone(&fixture.db));
+    let users = SqliteUserRepository::new(Arc::clone(&fixture.db));
 
     // First admin claims "alice".
     let first = setup.mint_bootstrap_token()?;
@@ -202,8 +201,7 @@ fn a_bootstrap_consume_with_an_already_taken_username_username_exists_409_not_a_
 // A failed session revocation must roll back the password change.
 
 /// Wraps the database's runner and hands each body a scope whose `sessions().revoke_all_for_user` fails.
-// The JVM server injects the failure through a held SessionRepository on its thread-local transaction connection.
-// Here only the scope's repositories join, so inject the failure into the scope.
+// Only the scope's repositories join the transaction, so inject the failure into the scope.
 struct FailingRevoke(Arc<AppDb>);
 
 impl TransactionRunner for FailingRevoke {
@@ -299,7 +297,7 @@ fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old
 // Disabling a user during password verification must prevent a new session.
 
 /// Wraps the real Argon2 hasher; the first `verify` call parks on `entered` and `release` (the open verify window).
-/// Later calls pass straight through, as Kotlin's spent latches let them.
+/// Later calls pass straight through.
 struct BlockingVerifyHasher {
     delegate: Argon2PasswordHasher,
     entered: Barrier,
@@ -331,14 +329,14 @@ impl PasswordHasher for BlockingVerifyHasher {
     }
 }
 
-/// A login over the database whose verify parks in `blocking`, as the Kotlin test wires it.
+/// A login over the database whose verify parks in `blocking`.
 fn parked_login(
     db: &Arc<AppDb>,
     blocking: &Arc<BlockingVerifyHasher>,
     sessions: &Arc<SessionService>,
 ) -> LoginService {
     LoginService::new(
-        Arc::new(SqlDelightUserRepository::new(Arc::clone(db))),
+        Arc::new(SqliteUserRepository::new(Arc::clone(db))),
         Arc::clone(blocking) as Arc<dyn PasswordHasher>,
         Arc::clone(sessions),
         Arc::clone(db) as Arc<dyn TransactionRunner>,
@@ -367,7 +365,6 @@ fn a_disable_revoke_committed_during_the_verify_window_leaves_no_valid_session_f
         blocking.entered.wait(); // the login is now parked inside verify, user still enabled
         // Commit the disable and revoke entirely INSIDE the verify window (the adversary
         // GuardedAdminFacade.disableUser shape: set_disabled and revoke_all_for_user, atomic).
-        // The JVM server's bare users.setDisabled joins its thread-local transaction connection.
         // A bare call here is refused on the transaction's thread, so both writes go through the scope.
         let adversary = transactions.in_transaction(|uow| {
             uow.users()
@@ -390,7 +387,7 @@ fn a_password_change_revoke_committed_during_the_verify_window_leaves_no_valid_s
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let db = &fixture.db;
-    let users = SqlDelightUserRepository::new(Arc::clone(db));
+    let users = SqliteUserRepository::new(Arc::clone(db));
     let session_service = session_service_over(db);
 
     let (setup, _) = setup_service_fixture(db);

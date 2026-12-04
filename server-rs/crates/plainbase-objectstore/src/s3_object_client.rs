@@ -17,8 +17,8 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Body, Frame, Incoming, SizeHint};
 use indexmap::IndexMap;
 use plainbase_config::PlainbaseConfig;
+use plainbase_domain::compat;
 use plainbase_domain::content::PercentCoding;
-use plainbase_domain::kt;
 use plainbase_fs::close_file;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
@@ -203,7 +203,7 @@ pub struct S3ObjectClient {
     endpoint: Uri,
     signer: SigV4Signer,
     io: Arc<ObjectIo>,
-    clock: Arc<dyn kt::Clock>,
+    clock: Arc<dyn compat::Clock>,
     sleeper: Arc<dyn Fn(u64) -> ThrottleSleep + Send + Sync>,
     closed: CancellationToken,
     active_exchanges: AtomicUsize,
@@ -240,7 +240,7 @@ impl S3ObjectClient {
         Self::with_clock_and_sleeper(
             config,
             io,
-            Arc::new(kt::SystemClock),
+            Arc::new(compat::SystemClock),
             Arc::new(|millis| Box::pin(tokio::time::sleep(Duration::from_millis(millis)))),
         )
     }
@@ -249,7 +249,7 @@ impl S3ObjectClient {
     pub fn with_clock_and_sleeper(
         config: S3ClientConfig,
         io: Arc<ObjectIo>,
-        clock: Arc<dyn kt::Clock>,
+        clock: Arc<dyn compat::Clock>,
         sleeper: Arc<dyn Fn(u64) -> ThrottleSleep + Send + Sync>,
     ) -> Result<Self, ClientError> {
         let endpoint: Uri = config
@@ -485,7 +485,7 @@ impl S3ObjectClient {
                 return Err(unexpected("LIST", prefix, response).await?);
             }
             // S3/R2 LIST XML is UTF-8 irrespective of the declared response charset.
-            Ok(kt::decode_to_string(
+            Ok(compat::decode_to_string(
                 &read_body(response, "LIST", prefix, self.config.max_response_bytes).await?,
             ))
         })
@@ -817,7 +817,7 @@ fn etag_of<B>(response: &Response<B>, method: &str) -> Result<String, ClientErro
     response
         .headers()
         .get(http::header::ETAG)
-        .map(|h| kt::decode_to_string(h.as_bytes()))
+        .map(|h| compat::decode_to_string(h.as_bytes()))
         .ok_or_else(|| {
             ClientError::ObjectStore(ObjectStoreException::new(format!(
                 "{method} returned no ETag"
@@ -830,7 +830,7 @@ fn declared_length<B>(response: &Response<B>) -> Option<i64> {
     response
         .headers()
         .get(http::header::CONTENT_LENGTH)
-        .and_then(|h| kt::to_long_or_null(&kt::decode_to_string(h.as_bytes())))
+        .and_then(|h| compat::to_long_or_null(&compat::decode_to_string(h.as_bytes())))
 }
 
 async fn stream_download(
@@ -965,7 +965,7 @@ async fn unexpected(
     }
     // Drop the unread remainder. Diagnostic bodies are truncated, whereas content bodies refuse.
     // A cap ending mid-codepoint must not append a spurious replacement character to an operator message.
-    let text = kt::decode_to_string(&bytes[..complete_utf8_end(&bytes)]);
+    let text = compat::decode_to_string(&bytes[..complete_utf8_end(&bytes)]);
     // Limit operator text to 500 UTF-16 units and replace a trailing split surrogate with '?'.
     let detail: String = char::decode_utf16(text.encode_utf16().take(500))
         .map(|c| c.unwrap_or('?'))
@@ -1024,7 +1024,7 @@ mod tests {
 
     #[derive(Debug)]
     struct FixedClock;
-    impl kt::Clock for FixedClock {
+    impl compat::Clock for FixedClock {
         fn now(&self) -> time::OffsetDateTime {
             time::OffsetDateTime::from_unix_timestamp(1_783_252_800).unwrap()
         }
@@ -1077,7 +1077,7 @@ mod tests {
             let port = endpoint.rsplit(':').next().unwrap();
             assert_eq!(
                 error.to_string(),
-                format!("Port must be between 0 and 65535, or 0 if not set. Provided: {port}")
+                format!("port {port} is outside 0 to 65535")
             );
         }
     }
@@ -1093,13 +1093,10 @@ mod tests {
         let client = throttle_client(config(&peer), &io, &sleeps);
         let error = io.run(client.get("key", None)).unwrap_err();
         assert!(matches!(error, ClientError::UrlParser { .. }), "{error:?}");
-        assert_eq!(
-            error.to_string(),
-            "Fail to parse url: http://127.0.0.1:99999/x"
-        );
+        assert_eq!(error.to_string(), "Invalid URL: http://127.0.0.1:99999/x");
         assert_eq!(
             std::error::Error::source(&error).unwrap().to_string(),
-            "Port must be between 0 and 65535, or 0 if not set. Provided: 99999"
+            "port 99999 is outside 0 to 65535"
         );
         assert_eq!(peer.requests.lock().unwrap().len(), 1);
         assert!(sleeps.lock().unwrap().is_empty());
@@ -2588,7 +2585,7 @@ mod tests {
             .to_string();
         assert!(message.contains("403 Forbidden"));
         assert!(message.contains("AccessDenied"));
-        assert!(kt::utf16_len(&message) < 600);
+        assert!(compat::utf16_len(&message) < 600);
         assert!(!message.contains("SECRET-TAIL"));
     }
 

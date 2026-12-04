@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SearchService.kt`.
+//! Search: the query parameter grammar, the engine query and hit assembly against the published snapshot.
 
 use std::fmt;
 use std::sync::Arc;
@@ -7,8 +7,8 @@ use indexmap::IndexMap;
 
 use super::index_builder::IndexBuilder;
 use super::policy_service::ServiceError;
+use crate::compat;
 use crate::content::{ContentPathPolicy, TreePath, allows_root_file};
-use crate::kt;
 use crate::page::{Citation, Heading, IndexedPage, PageId, PageIndex};
 use crate::root::{RootAvailability, RootName, RootedPageId, Snapshot};
 use crate::search::{Highlight, SearchHit, SearchProvider, SearchQuery, SearchResults};
@@ -78,13 +78,13 @@ pub struct SearchHitPayload {
     pub heading_path: Vec<String>,
     pub snippet: String,
     pub highlights: Vec<Highlight>,
-    // The protocol layer owns the score's JSON text: the JVM server and serde_json format doubles
-    // differently. Copy the numeric value unchanged.
+    // The protocol layer owns the score's JSON text: serde_json's default double formatting is not the wire
+    // format. Copy the numeric value unchanged.
     pub score: f64,
     pub citation: Citation,
 }
 
-// Match the JVM server's score equality: all NaNs compare equal and `0.0` differs from `-0.0`.
+// Score equality treats all NaNs as equal and `0.0` as different from `-0.0`.
 // IEEE `==` does neither.
 impl PartialEq for SearchHitPayload {
     fn eq(&self, other: &Self) -> bool {
@@ -105,7 +105,7 @@ impl PartialEq for SearchHitPayload {
 
 impl Eq for SearchHitPayload {}
 
-/// `Double.compare(a, b) == 0`: any NaN equals any NaN, and otherwise the bit patterns must match.
+/// Any NaN equals any NaN; otherwise the bit patterns must match.
 fn same_score(a: f64, b: f64) -> bool {
     if a.is_nan() {
         b.is_nan()
@@ -129,8 +129,8 @@ impl SearchService {
     pub const MAX_OFFSET: i32 = 10_000;
     pub const DEFAULT_OFFSET: i32 = 0;
 
-    /// The Kotlin constructor with `availability` at its default, `RootAvailability(kotlin.time.Clock.System)`, a new
-    /// holder on the system clock. The composition root passes the shared holder through [`Self::with_availability`].
+    /// A service with its own availability holder on the system clock. The composition root passes the shared holder
+    /// through [`Self::with_availability`].
     pub fn new(
         provider: Arc<dyn SearchProvider>,
         index_builder: Arc<IndexBuilder>,
@@ -139,7 +139,7 @@ impl SearchService {
         Self::with_availability(
             provider,
             index_builder,
-            Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+            Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
             policies,
         )
     }
@@ -191,8 +191,8 @@ impl SearchService {
         let snapshot = self.index_builder.current();
         // ONE availability snapshot per request, threaded: the same discipline as the page snapshot beside it.
         // A hit whose root is not serving is DROPPED here: a vanished root's section is carried forward, so its pages are
-        // still in `byRootedId` and would otherwise be served, stale, from a root that answers 503 everywhere else. A
-        // DETACHED root needs no arm: it has no section, so its hits already drop at the `byRootedId` join.
+        // still in `by_rooted_id` and would otherwise be served, stale, from a root that answers 503 everywhere else. A
+        // DETACHED root needs no arm: it has no section, so its hits already drop at the `by_rooted_id` join.
         let available = self.availability.current();
         Ok(Outcome::Results(hydrate(
             query.text,
@@ -239,8 +239,8 @@ fn grammar(
     limit: Option<&str>,
     offset: Option<&str>,
 ) -> Result<Request, GrammarError> {
-    // Trim U+001C to U+001F and retain U+0085, as the JVM server does; `str::trim` does the reverse.
-    let query = kt::trim(q.unwrap_or_default());
+    // `compat::trim` strips U+001C to U+001F and keeps U+0085 (`str::trim` does the reverse), as Plainbase 0.7 did.
+    let query = compat::trim(q.unwrap_or_default());
     let limit_value = bounded_int(
         limit,
         SearchService::MIN_LIMIT,
@@ -256,8 +256,8 @@ fn grammar(
     if query.is_empty() {
         return Err(GrammarError::QueryRequired);
     }
-    // The 512-unit limit counts UTF-16 units, as the JVM server does: a supplementary character costs two.
-    if kt::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
+    // The frozen 512-unit limit counts UTF-16 units: a supplementary character costs two.
+    if compat::utf16_len(query) > SearchService::MAX_QUERY_UTF16_UNITS {
         return Err(GrammarError::QueryTooLong);
     }
     let Some(limit) = limit_value else {
@@ -274,19 +274,19 @@ fn grammar(
 }
 
 /// The integer rule: an absent parameter takes `default`. Otherwise it must be a strict integer within `min..=max`, else `None`.
-// Accept one leading `+` or `-` and non-ASCII decimal digits, matching the JVM server.
+// Accept one leading `+` or `-` and non-ASCII decimal digits, as Plainbase 0.7 did.
 // Refuse out-of-range values rather than wrapping; the range check cannot overflow.
 #[must_use = "an invalid integer must refuse the query"]
 fn bounded_int(text: Option<&str>, min: i32, max: i32, default: i32) -> Option<i32> {
     match text {
         None => Some(default),
-        Some(text) => kt::to_int_or_null(text).filter(|value| (min..=max).contains(value)),
+        Some(text) => compat::to_int_or_null(text).filter(|value| (min..=max).contains(value)),
     }
 }
 
 /// The assembly over one engine answer, against one snapshot and one availability state. The reads and their order
-/// are Kotlin's. The function is separate from [`SearchService::search`] only so the assembly can be tested without an
-/// index builder.
+/// match Plainbase 0.7. The function is separate from [`SearchService::search`] only so the assembly can be tested
+/// without an index builder.
 fn hydrate(
     query: String,
     limit: i32,
@@ -300,8 +300,8 @@ fn hydrate(
         .hits
         .into_iter()
         .filter_map(|hit| {
-            // pageAt keys on (root, id), not on the page id alone (see [`assemble`]'s root rule): the same id may be live
-            // under several roots, so one root's hit must never be paired with another root's page.
+            // `page_at` keys on (root, id), not on the page id alone (see [`assemble`]'s root rule): the same id may be
+            // live under several roots, so one root's hit must never be paired with another root's page.
             let page = snapshot.page_at(&RootedPageId {
                 root: hit.root.clone(),
                 id: hit.page_id,
@@ -660,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn grammar_rejects_each_violation_with_the_kotlin_message_before_any_query() {
+    fn grammar_rejects_each_violation_with_its_rule_message_before_any_query() {
         let required = "q is required and must be non-empty after trimming";
         let too_long = "a".repeat(513);
         let message = |q: Option<&str>, limit: Option<&str>, offset: Option<&str>| {
@@ -710,7 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn q_is_trimmed_with_the_kotlin_whitespace_set() {
+    fn q_is_trimmed_with_the_compat_whitespace_set() {
         let trimmed =
             grammar(Some("\u{001C} a \u{001F}"), None, None).expect("a visible query remains");
         assert_eq!(trimmed.query, "a");
@@ -723,12 +723,12 @@ mod tests {
             Some("q is required and must be non-empty after trimming")
         );
 
-        let kept = grammar(Some("\u{0085}"), None, None).expect("U+0085 is not Kotlin whitespace");
+        let kept = grammar(Some("\u{0085}"), None, None).expect("U+0085 is not compat whitespace");
         assert_eq!(kept.query, "\u{0085}");
     }
 
     #[test]
-    fn int_parameters_follow_kotlin_to_int_or_null() {
+    fn int_parameters_follow_compat_to_int_or_null() {
         let limit_of = |text: &str| grammar(Some("q"), Some(text), None).map(|r| r.limit).ok();
         let offset_of = |text: &str| grammar(Some("q"), None, Some(text)).map(|r| r.offset).ok();
 
@@ -743,7 +743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_hit_compares_its_score_like_kotlin_double_compare() {
+    fn a_payload_hit_score_compares_nans_equal_and_signed_zeros_distinct() {
         let payload_hit = |score: f64| SearchHitPayload {
             page_id: alpha_id(),
             root: RootName::PRIMARY,
@@ -906,7 +906,7 @@ mod tests {
             Box::new(Plain)
         }
 
-        /// Kotlin's unstubbed `mockk<SearchProvider>()`: counts searches, and refuses every other call.
+        /// Counts searches, and refuses every other call.
         #[derive(Default)]
         struct Counting(AtomicUsize);
         impl SearchProvider for Counting {
@@ -963,7 +963,7 @@ mod tests {
                 listeners: Vec::new(),
                 page_listeners: Vec::new(),
                 search_indexer: None,
-                availability: Arc::new(RootAvailability::new(Arc::new(kt::SystemClock))),
+                availability: Arc::new(RootAvailability::new(Arc::new(compat::SystemClock))),
                 retirements: retirements.clone(),
                 limbo: Arc::new(RootLimbo::default()),
                 epochs: Arc::new(ObservationEpoch::new(
@@ -978,9 +978,9 @@ mod tests {
             Arc::new(IndexBuilder::new(sources, &rank, ports).expect("one registered root"))
         }
 
-        // Kotlin rebuilds first (`harness.builder.rebuild()`); `MemIdMap` models no bindings, so that rebuild fails
-        // here. It is left out: validation never reads the snapshot, which is what this test pins. The last two
-        // assertions are a control the Kotlin test does not have: one valid request reaches the provider once.
+        // No rebuild runs first: `MemIdMap` models no bindings, so a rebuild would fail here, and validation never
+        // reads the snapshot, which is what this test pins. The last two assertions are a control: one valid request
+        // reaches the provider once.
         #[test]
         fn a1_validation_rejects_before_any_engine_call_the_provider_is_never_queried_for_an_invalid_request()
          {

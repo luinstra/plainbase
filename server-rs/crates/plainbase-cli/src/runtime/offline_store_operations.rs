@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/OfflineStoreOperations.kt`.
+//! Store construction and mirror hydration shared by the offline commands.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::Root;
 use plainbase_fs::IgnoreRules;
 use plainbase_objectstore::{ObjectContentStore, ObjectHydrateError, ObjectStoreClient};
-use plainbase_store::sqldelight::DatabaseFactory;
+use plainbase_store::app_db::DatabaseFactory;
 
 use crate::lifecycle::CloseObject;
 use crate::runtime::{

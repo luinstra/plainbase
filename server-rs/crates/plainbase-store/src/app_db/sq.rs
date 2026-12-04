@@ -1,12 +1,12 @@
-//! Rust-only SQL queries for the app database.
+//! The app database's labeled SQL queries, loaded from the checked-in `.sq` sources.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use plainbase_domain::repository::StoreError;
 
-/// The SQLDelight sources are authoritative until Kotlin is removed. File names omit the .sq extension.
-/// Queries have no SQLDelight type annotations; SQLite accepts their named parameters unchanged.
+/// The `.sq` sources, named by file without the extension. Their labeled queries carry no `AS <Type>`
+/// annotations, so SQLite accepts them and their named parameters unchanged.
 pub const SQL_SOURCES: &[(&str, &str)] = &[
     (
         "ApiTokens",
@@ -129,7 +129,7 @@ pub fn query(source: &str, label: &str) -> Result<&'static str, StoreError> {
 fn labeled_queries(sql: &str) -> impl Iterator<Item = (&str, &str)> {
     let mut offset = 0;
     let mut consumed = 0;
-    // These are checked-in LF-delimited ASCII labels, not Kotlin String offsets or user SQL.
+    // These are checked-in LF-delimited ASCII labels, not UTF-16 offsets or user SQL.
     sql.split_inclusive('\n').filter_map(move |line| {
         let start = offset;
         offset += line.len();

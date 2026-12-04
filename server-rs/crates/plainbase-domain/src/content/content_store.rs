@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/ContentStore.kt`.
+//! The content store port: scans, reads, writes and watches over a root's tree of files.
 
 use std::error::Error;
 
@@ -201,8 +201,8 @@ pub trait ContentStore: Send + Sync {
     /// `on_break` is the observation-epoch seam, and it is the reason `on_change` stays UNINTERPRETED. An observation
     /// epoch turns "this scan does not see a page the last one did" into a DELETE, and that is only sound while the
     /// watch has had no GAP in it - so what the epoch needs from a watcher is not the kind of each event (an unmount, a
-    /// rename-flip's `rm -rf`, a watcher fault all raise delete events, and on macOS the JDK watcher is a POLLER, so its
-    /// "delete event" is a scan-diff and the proof would be circular) but the honest admission that events were MISSED.
+    /// rename-flip's `rm -rf`, a watcher fault all raise delete events, and a polling watcher's "delete
+    /// event" is a scan-diff, so the proof would be circular) but the honest admission that events were MISSED.
     /// Every [`BreakCause`] revokes the root's observation wholesale. A backend that cannot report its own gaps must not
     /// call this at all: silence would be a claim of continuity it cannot make, so a store with nothing to say here
     /// simply never earns an epoch (the object backend's absence authority is its bucket LIST, not its poller).
@@ -217,7 +217,7 @@ pub trait ContentStore: Send + Sync {
     fn watch(&self, callbacks: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError>;
 }
 
-/// Kotlin's `ContentStore` companion object. It sits on the trait object because a trait with associated constants
+/// Constants shared by every content store. They sit on the trait object because a trait with associated constants
 /// cannot be a `dyn` type.
 impl dyn ContentStore {
     /// The watcher close forecast used for shutdown diagnostics. Implementations must still join their worker after
@@ -225,8 +225,6 @@ impl dyn ContentStore {
     pub const WATCH_CLOSE_BOUND_MILLIS: i64 = 10_000;
 
     /// The synthetic path [`ContentStore::watch`] delivers on an event-queue overflow (consumers just schedule).
-    // Kotlin's `OVERFLOW` is one value; this builds an equal one per call, which nothing can tell apart because no
-    // caller compares it by identity (`rg "OVERFLOW"` over src/main finds only `onChange(ContentStore.OVERFLOW)`).
     pub fn overflow() -> TreePath {
         // The fixed overflow marker is a valid single path segment.
         TreePath::require("(overflow)").expect("(overflow) is a valid tree path")
@@ -240,7 +238,7 @@ pub type WatchCallbackResult = Result<(), Box<dyn Error + Send + Sync>>;
 /// The four callbacks of [`ContentStore::watch`]. They run on the watcher's own threads.
 pub struct WatchCallbacks {
     pub on_change: Box<dyn Fn(&TreePath) -> WatchCallbackResult + Send + Sync>,
-    /// The worker's failure: `Io` for an `IOException` from the watch service, `Other` for anything else.
+    /// The worker's failure: `Io` for an I/O error from the watch service, `Other` for anything else.
     pub on_failure: Box<dyn Fn(RootStoreError) -> WatchCallbackResult + Send + Sync>,
     pub on_coverage: Box<dyn Fn(WatchCoverage) -> WatchCallbackResult + Send + Sync>,
     pub on_break: Box<dyn Fn(BreakCause) -> WatchCallbackResult + Send + Sync>,
@@ -253,7 +251,7 @@ impl std::fmt::Debug for WatchCallbacks {
 }
 
 impl WatchCallbacks {
-    /// Kotlin's defaults: `on_failure`, `on_coverage` and `on_break` do nothing.
+    /// Callbacks whose `on_failure`, `on_coverage` and `on_break` do nothing.
     pub fn new(
         on_change: impl Fn(&TreePath) -> WatchCallbackResult + Send + Sync + 'static,
     ) -> WatchCallbacks {
@@ -266,7 +264,7 @@ impl WatchCallbacks {
     }
 }
 
-/// The handle [`ContentStore::watch`] returns: Kotlin's `AutoCloseable`.
+/// The handle [`ContentStore::watch`] returns.
 pub trait WatchHandle: Send + Sync {
     /// Stops the watch and joins its worker, waiting past [`<dyn ContentStore>::WATCH_CLOSE_BOUND_MILLIS`] if it must.
     /// Repeated calls do nothing more. Dropping the handle does not close it; shutdown calls this explicitly so
@@ -296,8 +294,8 @@ pub enum WatchCoverage {
 /// APPLYING proposal APPLYING, leave a dirty journal row dirty, answer `base_drifted = true`) rather than propagate it,
 /// and two blanket catch-alls already sitting on these paths would otherwise launder an honest 503 back into one of the
 /// very codes ADR-0011 forbids.
-// Bytes compare by content, matching the JVM server's identity-or-content equality. Equal values hash equally,
-// but Rust's hash differs from the JVM server's wrapping content hash and must never be persisted.
+// Bytes compare by content. Equal values hash equally, but the hash is not a persistent value and must never be
+// stored.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StoreRead {
     Bytes(Vec<u8>),
@@ -324,9 +322,8 @@ pub enum StoreRead {
 /// The adapter used to decide this from `available()`, and after an ext4 inode-reused replacement `available()` says
 /// LIVE - so a read for a page sitting safe on an unmounted disk answered 404 ("drop your citations") and a CAS write
 /// answered `page_deleted`. The index knew better the whole time; nobody asked it.
-// Bytes compare by content, matching the JVM server's identity-or-content equality. The write pipeline and
-// discussion page resolver compare only field-less variants or match on the variant. Equal bytes hash equally,
-// but the hash differs from the JVM server's content hash and is not a persistent value.
+// Bytes compare by content. The write pipeline and discussion page resolver compare only field-less variants or
+// match on the variant. Equal bytes hash equally, but the hash is not a persistent value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ContentRead {
     Bytes(Vec<u8>),
@@ -347,8 +344,8 @@ pub enum ContentRead {
 }
 
 /// The outcome of [`ContentStore::compare_and_swap_write`].
-// Mismatch bytes compare by content; the JVM server uses array identity. The write pipeline and AdoptionPass
-// only match variants, so their behavior does not depend on this equality difference.
+// Mismatch bytes compare by content. The write pipeline and AdoptionPass only match variants, so their behavior
+// does not depend on this equality.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CasResult {
     /// The on-disk hash matched `base_hash` and the rename completed; `new_hash` is the written bytes' hash.
@@ -378,7 +375,7 @@ pub enum CasResult {
 }
 
 impl CasResult {
-    /// Kotlin's positional `Unreadable(cause)`: `target_mutated` takes its default, false (nothing landed).
+    /// `Unreadable` with `target_mutated` false (nothing landed).
     pub fn unreadable(cause: impl Into<String>) -> CasResult {
         CasResult::Unreadable {
             cause: cause.into(),
@@ -417,7 +414,7 @@ pub enum CreateResult {
 }
 
 impl CreateResult {
-    /// Kotlin's positional `Unreadable(cause)`: `target_mutated` takes its default, false (nothing landed).
+    /// `Unreadable` with `target_mutated` false (nothing landed).
     pub fn unreadable(cause: impl Into<String>) -> CreateResult {
         CreateResult::Unreadable {
             cause: cause.into(),
@@ -431,7 +428,6 @@ impl CreateResult {
 pub struct ContentStat {
     pub path: TreePath,
     pub is_directory: bool,
-    /// Kotlin `Long`.
     pub size_bytes: i64,
 }
 
@@ -475,7 +471,7 @@ mod tests {
     }
 
     #[test]
-    fn the_companion_names_the_overflow_path_and_the_close_forecast() {
+    fn the_shared_constants_name_the_overflow_path_and_the_close_forecast() {
         assert_eq!(<dyn ContentStore>::overflow().value(), "(overflow)");
         assert_eq!(<dyn ContentStore>::WATCH_CLOSE_BOUND_MILLIS, 10_000);
     }
@@ -491,7 +487,7 @@ mod tests {
         assert!((callbacks.on_break)(BreakCause::WatcherDied).is_ok());
     }
 
-    // Not in the Kotlin suite. Callers hold the port and the watch handle as trait objects.
+    // Callers hold the port and the watch handle as trait objects.
     #[test]
     fn the_port_and_the_watch_handle_are_object_safe() {
         let store: Option<&dyn ContentStore> = None;

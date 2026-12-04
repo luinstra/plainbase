@@ -1,10 +1,10 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/DiscussionWatcher.kt`.
+//! Watches each root's `.plainbase/discussions` collection and signals discussion changes to its sink.
 
 use crate::file_watcher::{DiscussionWatchDirectoryChanged, WatchLogProfile, panic_error};
 use crate::{FileWatcher, FileWatcherOptions, WatchBackend, WatchMode, absolute_normalized};
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchHandle};
 use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::service::RootStoreError;
 use std::cell::Cell;
 use std::error::Error;
@@ -97,7 +97,7 @@ impl RootWatch {
     }
 
     /// Registering a directory opens it for reading. Unlike an attribute read, a directory that vanishes after its
-    /// attributes were read is a failure here, as it is for Kotlin's registration.
+    /// attributes were read is a failure here, as it is for registration.
     fn readable(&self, path: &Path) -> Result<(), std::io::Error> {
         fs::read_dir(path)
             .map(drop)
@@ -114,7 +114,7 @@ impl RootWatch {
         let app = self.path.join(".plainbase");
         let collection = app.join("discussions");
         let running = self.watcher.is_some() && !self.failed.load(Ordering::Acquire);
-        // Kotlin registers the app before it reads the collection, and only a directory without a live
+        // The app is registered before the collection is read, and only a directory without a live
         // registration for its current identity is registered again.
         let inspected = (|| {
             let app_identity = self.attributes(&app)?;
@@ -231,7 +231,7 @@ impl RootWatch {
                 self.watcher = Some(watcher);
                 return true;
             }
-            // FileWatcher reports a failure of an existing service before closing it, as Kotlin's fallback does.
+            // FileWatcher reports a failure of an existing service itself, before closing it.
             Err(_) if service_created => {}
             Err(error) => warn(
                 &error,
@@ -256,7 +256,7 @@ impl RootWatch {
         if let Some(watcher) = self.watcher.take()
             && let Err(error) = watcher.close()
         {
-            // Kotlin closes a failed service in its fallback path and a working one at shutdown, with distinct text.
+            // A failed service and a working one closed at shutdown log distinct text.
             if self.failed.load(Ordering::Acquire) {
                 tracing::warn!(
                     "closing the failed discussion watch service failed: {}",
@@ -483,7 +483,7 @@ impl DiscussionWatcher {
                 "a discussion watcher cannot join its own callback thread",
             )));
         }
-        // Nothing in the Rust server interrupts threads, so shutdown wakes the waits and finishes joining.
+        // Nothing in the server interrupts threads, so shutdown wakes the waits and finishes joining.
         for worker in workers.drain(..) {
             let _ = worker.join();
         }
@@ -1595,7 +1595,7 @@ mod tests {
     }
 
     /// One permission case under a process-global subscriber, so every thread is captured. It does nothing unless
-    /// `discussion_permission_logs_follow_the_kotlin_tick_cadence` runs it in a child process.
+    /// `discussion_permission_logs_follow_the_tick_cadence` runs it in a child process.
     #[test]
     fn discussion_permission_log_child() {
         use std::os::unix::fs::PermissionsExt;
@@ -1646,7 +1646,7 @@ mod tests {
     }
 
     #[test]
-    fn discussion_permission_logs_follow_the_kotlin_tick_cadence() {
+    fn discussion_permission_logs_follow_the_tick_cadence() {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
             eprintln!(
@@ -1696,7 +1696,7 @@ mod tests {
                 denied.display()
             );
             let mark = |text: &str| format!("{SUPERVISOR}\tINFO\tprobe\t{text}");
-            // Kotlin warns on the caller at start, then each failing tick resumes and warns again.
+            // The watcher warns on the caller at start, then each failing tick resumes and warns again.
             let mut expected = vec![warn("caller")];
             for tick in 1..=last {
                 match restore_after {

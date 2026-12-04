@@ -1,6 +1,5 @@
-//! The batched `last_commits` read and the `log` and `diff` reads of the git history provider over a real `git`, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitCliHistoryProviderTest.kt`. Head commits are read back
-//! through the raw-git oracle.
+//! The batched `last_commits` read and the `log` and `diff` reads of the git history provider over a real `git`. Head
+//! commits are read back through the raw-git oracle.
 
 #[path = "support/git_oracle.rs"]
 pub mod git_oracle;
@@ -22,9 +21,9 @@ use git_repo::{
     utf8,
 };
 use indexmap::IndexMap;
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{Commit, HistoryError};
-use plainbase_domain::kt;
 use plainbase_git::GitError;
 use provider::{ProviderOver, provider_over};
 
@@ -378,7 +377,7 @@ fn diff_of_an_unknown_sha_surfaces_an_unknown_revision_exception_route_404_never
     let HistoryError::Command(command) = &failure else {
         panic!(
             "a failed diff reaches the port as a command failure, got {}",
-            kt::error_chain(&failure)
+            compat::error_chain(&failure)
         );
     };
     let Some(GitError::UnknownRevision {
@@ -387,7 +386,7 @@ fn diff_of_an_unknown_sha_surfaces_an_unknown_revision_exception_route_404_never
     else {
         panic!(
             "an unknown sha is the unknown-revision failure, got {}",
-            kt::error_chain(&failure)
+            compat::error_chain(&failure)
         );
     };
     assert_eq!(step, "diff deadbeef..HEAD");
@@ -423,7 +422,7 @@ fn diff_surfaces_an_operational_failure_as_a_plain_git_command_exception_not_unk
     let HistoryError::Command(command) = &failure else {
         panic!(
             "a failed diff reaches the port as a command failure, got {}",
-            kt::error_chain(&failure)
+            compat::error_chain(&failure)
         );
     };
     // Operational, so the 500 command failure, not the 404 ref error.

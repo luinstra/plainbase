@@ -17,11 +17,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::{self, SystemClock};
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentPathPolicy, ContentStat, ContentStore, CreateResult, Nfc,
     ScanResult, StoreRead, TreePath, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt::{self, SystemClock};
 use plainbase_domain::model::{DuplicateId, IdentityIssue, PatchRefused};
 use plainbase_domain::page::{Detection, FrontmatterBlock, PageId, PageIndex, PageIndexView};
 use plainbase_domain::principal::EditGrant;
@@ -45,9 +45,9 @@ use plainbase_domain::service::{
 use plainbase_fs::{IgnoreRules, LocalContentStore};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteUrlAliasRepository,
 };
 use plainbase_testkit::{
     AbsenceBuilderOptions, AbsenceWorld, allow_all_policies, local_root, write_page,
@@ -464,7 +464,7 @@ fn intent_log_a_simulated_mid_batch_abort_leaves_a_log_from_which_completed_pend
         for intent in &intents {
             let (page, id) = intent;
             let bytes = fs::read(resolve_by_nfc(h.root(), &page.path.value())?)?;
-            if kt::decode_to_string(&bytes).contains(&format!("id: {id}")) {
+            if compat::decode_to_string(&bytes).contains(&format!("id: {id}")) {
                 completed.push(intent);
             } else {
                 pending.push(intent);
@@ -1055,8 +1055,7 @@ fn a_bind_refusal_after_identity_resolution_aborts_instead_of_improvising_a_diff
             other => panic!("expected the bind refusal, got {other:?}"),
         };
         assert!(message.contains("the bind REFUSED it"), "{message}");
-        assert!(message.contains("root=other"), "{message}");
-        assert!(message.contains("path=held.md"), "{message}");
+        assert!(message.contains("'held.md' in root 'other'"), "{message}");
         assert!(h.id_map.bindings()?.is_empty());
         Ok(())
     })
@@ -1776,7 +1775,7 @@ fn assert_rooted_search_hit(
 struct Harness {
     tree: TempDir,
     db: Arc<AppDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
 }
 
 /// The harness's defaults for one pass: main's own fresh store, a main-only registry, no other source, the harness's
@@ -1859,9 +1858,9 @@ impl Harness {
                 patcher: Arc::new(FrontmatterPatcher::default()),
                 id_map: self.id_map.clone(),
                 alias_registry: Arc::new(UrlAliasRegistry::new(Arc::new(
-                    SqlDelightUrlAliasRepository::new(self.db.clone()),
+                    SqliteUrlAliasRepository::new(self.db.clone()),
                 ))?),
-                checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(self.db.clone())),
+                checkpoint: Arc::new(SqlitePageCheckpointRepository::new(self.db.clone())),
                 citations: CitationFactory,
                 registered_roots: [RootName::PRIMARY].into(),
                 listeners: Vec::new(),
@@ -1916,7 +1915,7 @@ fn with_tree(
     let db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
     let harness = Harness {
         tree,
-        id_map: Arc::new(SqlDelightIdMapRepository::new(db.clone())),
+        id_map: Arc::new(SqliteIdMapRepository::new(db.clone())),
         db,
     };
     let outcome = block(&harness);
@@ -2263,7 +2262,7 @@ impl IdProvider for Colliding {
 
 /// The real id map, except that every bind is refused as held by `held_by`.
 struct RefusingIdMap {
-    inner: Arc<SqlDelightIdMapRepository>,
+    inner: Arc<SqliteIdMapRepository>,
     held_by: RootedPath,
 }
 
@@ -2474,6 +2473,6 @@ fn assert_single_id_insertion(original: &[u8], patched: &[u8], id: PageId) {
     assert!(
         matched,
         "the inserted bytes {:?} are not the id insertion for {id}",
-        kt::decode_to_string(insertion)
+        compat::decode_to_string(insertion)
     );
 }

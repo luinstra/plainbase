@@ -15,6 +15,7 @@ use std::time::Duration;
 use git_oracle::GitOracle;
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::ConfigLoader;
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, Author, AuthorKind, BootTombstone, CollectionVisit, Comment, CommentId,
@@ -26,7 +27,6 @@ use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
     HistoryProviders,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::root::{RootAvailability, RootName, RootRegistry};
@@ -38,7 +38,7 @@ use plainbase_domain::service::{
 use plainbase_fs::{LocalDiscussionStore, close_file};
 use plainbase_git::{GitExecutor, NoOpHistoryProvider};
 use plainbase_store::discussion::{
-    DiscussionBoot, DiscussionBootInputs, DiscussionDb, JdbcDiscussionRows,
+    DiscussionBoot, DiscussionBootInputs, DiscussionDb, SqliteDiscussionRows,
 };
 use time::{Date, Month, OffsetDateTime};
 
@@ -191,7 +191,7 @@ fn disable_boot_preserves_authoritative_bytes_and_history_and_reenable_reparses_
             (extra.clone(), extra_history),
         ]));
         let db = Arc::new(DiscussionDb::new(&data.join("discussions.db")).unwrap());
-        let rows = Arc::new(JdbcDiscussionRows::new(Arc::clone(&db)));
+        let rows = Arc::new(SqliteDiscussionRows::new(Arc::clone(&db)));
         let reads = Arc::new(DiscussionFullReads::new(store.clone()));
         let reparser =
             DiscussionReparser::new(scope, rows.clone(), store.clone(), Arc::clone(&reads));

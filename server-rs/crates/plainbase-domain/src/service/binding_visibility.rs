@@ -52,8 +52,7 @@ pub struct BindingVisibility;
 impl BindingVisibility {
     // Sets and the witness map are only probed, never iterated, so ordering does not affect ownership. IndexMap
     // lets BindingLatch::proven and is_owner share the same witness map without conversion.
-    /// Kotlin defaults `eligible` to always-true. Rust has no default arguments, so callers pass `&|_| true` for that
-    /// default.
+    /// A caller with no eligibility filter passes `&|_| true` as `eligible`.
     pub fn is_live(
         owner: &IdBinding,
         witnessed: &HashSet<RootedPath>,
@@ -89,9 +88,8 @@ impl BindingVisibility {
     ///    surfaced as a rebuild CRASH on a corpus where two files swap ids.
     ///
     /// Widen this to "the file does not carry the id" and the swap crash returns; narrow it to "the file carries a
-    /// different id" and a newcomer at a vacated path keeps a moved page's id. Three rows in
-    /// `IndexBuilderRescanTest` and `AdoptionPassTest` pin all three; back out any one clause and exactly one of
-    /// them goes red.
+    /// different id" and a newcomer at a vacated path keeps a moved page's id. Rows in the rescan and adoption tests
+    /// pin all three; back out any one clause and one of them goes red.
     ///
     /// An UNWITNESSED owner is unchanged and fail-closed: absence is not evidence, so it stays an owner and
     /// [`is_live`](Self::is_live)/[`Supersession`](crate::repository::Supersession) decide ownership without a path-reuse override.
@@ -121,7 +119,7 @@ impl BindingVisibility {
     }
 
     // The witnessed membership is a closure so that `is_owner` answers it from the map's keys without building a set
-    // per call: Kotlin passes `witnessed.keys`, a free view, and a copy here would make each pass quadratic.
+    // per call: a copy of the keys would make each pass quadratic.
     fn live(
         owner: &IdBinding,
         is_witnessed: impl Fn(&RootedPath) -> bool,
@@ -157,7 +155,7 @@ impl BindingVisibility {
 }
 
 // The ownership classification table and supersession gate, tested DIRECTLY: this is where the truth table lives;
-// the pass-level cases in IndexBuilderMultiRootTest and AdoptionPassTest prove each pass actually routes through it.
+// the pass-level cases in the index builder and adoption pass tests prove each pass actually routes through it.
 // `scanned_roots` says which roots the pass WALKED and `witnessed` says which PAGES it actually READ; every bug in the
 // data-loss class lives in the gap between those two sentences.
 #[cfg(test)]

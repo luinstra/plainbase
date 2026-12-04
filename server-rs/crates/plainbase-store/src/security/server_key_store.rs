@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/ServerKeyStore.kt`.
+//! The persisted proxy-CSRF HMAC key in the app database's `app_meta` table.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use plainbase_domain::repository::StoreError;
 use rusqlite::named_params;
 use zeroize::Zeroizing;
 
-use crate::sqldelight::{AppDb, query, store_error, xerial_required_text};
+use crate::app_db::{AppDb, query, required_coerced_text, store_error};
 
 const PROXY_CSRF_HMAC_KEY: &str = "proxy_csrf_hmac_key";
 const KEY_BYTES: usize = 32;
@@ -34,7 +34,7 @@ pub fn load_or_create_proxy_csrf_key_with_random(
             .map_err(store_error)?;
         rows.next()
             .map_err(store_error)?
-            .map(|row| xerial_required_text(c, row, "value"))
+            .map(|row| required_coerced_text(c, row, "value"))
             .transpose()
     })?;
     if let Some(stored) = stored {
@@ -68,7 +68,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::sqldelight::tokens_audit_test_db as test_db;
+    use crate::app_db::tokens_audit_test_db as test_db;
     use rusqlite::Connection;
 
     fn stored(db: &AppDb) -> String {
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_key_acceptance_and_fail_forward_match_kotlin() {
+    fn stored_key_acceptance_and_fail_forward_match_the_recorded_cases() {
         let mut count = 0;
         for (name, encoded, keep) in cases() {
             count += 1;
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blob_stored_key_is_decoded_like_xerial_get_string() {
+    fn a_blob_stored_key_is_decoded_as_text() {
         let db = test_db();
         let (_, encoded, _) = cases().find(|(name, _, _)| *name == "canonical").unwrap();
         db.autocommit::<_, StoreError>(|c| {
@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn key_survives_reopening_the_database_without_randomness() {
-        let file = crate::sqldelight::tests::DatabaseFile::copy_of_schema();
+        let file = crate::app_db::tests::DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = AppDb::new(move || Connection::open(&path), Duration::from_millis(3000));
         let first = load_or_create_proxy_csrf_key(&db).unwrap();

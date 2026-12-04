@@ -17,7 +17,7 @@ use http::{HeaderMap, HeaderValue, Method, Request, Response, Uri};
 use http_body_util::{Either, Empty};
 use hyper::body::{Body, Incoming};
 use hyper_util::rt::TokioIo;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
@@ -97,7 +97,7 @@ pub enum ClientError {
     ObjectStore(#[from] crate::ObjectStoreException),
     #[error("{0}")]
     Protocol(String),
-    #[error("Fail to parse url: {url}")]
+    #[error("Invalid URL: {url}")]
     UrlParser {
         url: String,
         #[source]
@@ -107,24 +107,13 @@ pub enum ClientError {
     Cancelled,
 }
 
-/// Why the URL parser refused a port, with the established operator diagnostics.
+/// Why the URL parser refused a port.
 #[derive(Debug, thiserror::Error)]
 pub enum UrlPortError {
-    #[error("For input string: \"{0}\"")]
+    #[error("invalid port \"{0}\"")]
     NotANumber(String),
-    #[error("Port must be between 0 and 65535, or 0 if not set. Provided: {0}")]
+    #[error("port {0} is outside 0 to 65535")]
     OutOfRange(i32),
-}
-
-impl UrlPortError {
-    /// The error class label used in `s3-smoke` diagnostics.
-    #[must_use]
-    pub fn jvm_class(&self) -> &'static str {
-        match self {
-            Self::NotANumber(_) => "NumberFormatException",
-            Self::OutOfRange(_) => "IllegalArgumentException",
-        }
-    }
 }
 
 impl ClientError {
@@ -723,7 +712,7 @@ fn redirect_target(
 }
 
 fn resolve_location(current: &Uri, location: &str) -> Result<Uri, ClientError> {
-    let original = kt::trim(location);
+    let original = compat::trim(location);
     let reference_is_empty = original.is_empty();
     let location = original.split('#').next().unwrap_or("");
     let scheme = current.scheme_str().unwrap_or("http");
@@ -1221,13 +1210,13 @@ mod tests {
             let mut headers = HeaderMap::new();
             headers.insert(LOCATION, location.parse().unwrap());
             let error = redirect_target(&Method::GET, &current, 302, &headers).unwrap_err();
-            assert_eq!(error.to_string(), format!("Fail to parse url: {location}"));
+            assert_eq!(error.to_string(), format!("Invalid URL: {location}"));
             assert!(
                 error
                     .source()
                     .unwrap()
                     .to_string()
-                    .starts_with("Port must be between 0 and 65535, or 0 if not set. Provided: ")
+                    .ends_with(" is outside 0 to 65535")
             );
             assert!(host_header(&location.parse().unwrap()).is_err());
             assert!(same_authority(&current, &location.parse().unwrap()).is_err());
@@ -1272,14 +1261,7 @@ mod tests {
             let ClientError::UrlParser { cause, .. } = &error else {
                 panic!("{row}: {error:?}");
             };
-            assert_eq!(
-                format!(
-                    "ERR URLParserException: {error} <- {}: {cause}",
-                    cause.jvm_class()
-                ),
-                fields[2],
-                "{row}"
-            );
+            assert_eq!(format!("{error} <- {cause}"), fields[2], "{row}");
         }
     }
 

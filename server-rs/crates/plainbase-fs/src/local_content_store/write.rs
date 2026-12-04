@@ -1,5 +1,4 @@
 //! Local content store writes.
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalContentStore.kt`.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
@@ -268,8 +267,8 @@ impl LocalContentStore {
                 {
                     Err(path_io_error(target, error))
                 }
-                // Unix filesystem link errors are FileSystemException on the JVM. Both those and
-                // unsupported-operation errors select the fallback, rather than claiming root loss.
+                // OS link errors and unsupported-operation errors select the fallback,
+                // rather than claiming root loss.
                 Err(_) if asset => {
                     // Assets have no dirty-page recovery. An empty reservation could wedge uploads forever.
                     tracing::warn!(
@@ -447,7 +446,7 @@ fn temporary_write_with_close<T>(
     let mut temp = None;
     let result = (|| {
         let parent = parent_of(target)?;
-        // tempfile uses mode 0600, as the JVM's createTempFile does. Keep raw filename bytes intact.
+        // tempfile creates the temp file with mode 0600. Keep raw filename bytes intact.
         let (mut file, tmp) = tempfile::Builder::new()
             .prefix(prefix)
             .suffix(".tmp")

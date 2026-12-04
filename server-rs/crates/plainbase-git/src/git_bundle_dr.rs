@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitBundleDr.kt`.
+//! Disaster recovery for object-mode history: ships the mirror's `.git` to the bucket as a bundle and restores it.
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -15,8 +15,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use plainbase_domain::compat;
 use plainbase_domain::history::CommitIdentity;
-use plainbase_domain::kt;
 use plainbase_domain::service::{Alarm, RootStoreError};
 use plainbase_fs::{DirectoryStreamError, GlobError, close_file, with_directory_stream_glob};
 use plainbase_lifecycle::CompletionWait;
@@ -33,8 +33,8 @@ use crate::{
     GitError, GitExecutor, GitPlumbing, GitRepoLocks, GitResult, RepoPathError, RepoPathResolver,
 };
 
-/// What [`GitBundleDr::new`] wires together. The JVM server's constructor parameters become fields here, because that
-/// many positional parameters fail the `too_many_arguments` lint.
+/// What [`GitBundleDr::new`] wires together: a struct, because that many positional parameters fail the
+/// `too_many_arguments` lint.
 pub struct GitBundleDrPorts<C: ObjectStoreClient + ?Sized> {
     pub exec: GitExecutor,
     pub object_store: Arc<ObjectContentStore<C>>,
@@ -47,7 +47,7 @@ pub struct GitBundleDrPorts<C: ObjectStoreClient + ?Sized> {
     /// The server identity, as both author and committer, for the boot reconcile commit; never a human or agent
     /// identity.
     pub identity: CommitIdentity,
-    pub clock: Arc<dyn kt::Clock>,
+    pub clock: Arc<dyn compat::Clock>,
     /// The same raw-on-disk repo-relative path function supplied to the object-history selection.
     pub repo_path: RepoPathResolver,
     /// Where this type's own per-operation temp indexes live (the reconcile commit); created lazily.
@@ -203,8 +203,8 @@ impl ShipRejected {
 }
 
 /// The production [`ShipDispatcher`]: one thread named `plainbase-bundle-dr-ship`, fed by a channel. The thread starts
-/// with the first job, as the JVM's single-thread executor's did, so a thread that cannot start refuses that job. It
-/// logs through the tracing dispatcher of the caller that built it.
+/// with the first job, so a thread that cannot start refuses that job. It logs through the tracing dispatcher of the
+/// caller that built it.
 pub struct ShipThread {
     dispatch: tracing::Dispatch,
     /// The only sender: dropping it, at shutdown or with this value, ends the worker once its queue drains.
@@ -620,8 +620,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         fs::create_dir_all(&self.ports.tmp_dir)?;
         let tmp_bundle_path = self.ports.tmp_dir.join(TMP_BUNDLE_FILENAME);
         // STREAM the (possibly large) bundle straight to the tmp file, never into memory. A panic takes the error's
-        // path. The JVM server also turned an out-of-memory failure here into the boot refusal; Rust aborts the
-        // process on allocation failure instead.
+        // path; allocation failure aborts the process instead.
         let fetched = catch_unwind(AssertUnwindSafe(|| {
             self.ports
                 .object_store
@@ -697,11 +696,11 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             None,
         )?;
         let text = result.stdout_text();
-        let reference = kt::lines(&text)
-            .find(|line| !kt::is_blank(line))
+        let reference = compat::lines(&text)
+            .find(|line| !compat::is_blank(line))
             .and_then(|line| {
                 // A whitespace-run split of a trimmed line, so no token is empty.
-                kt::trim(line)
+                compat::trim(line)
                     .split(is_regex_whitespace)
                     .filter(|token| !token.is_empty())
                     .nth(1)
@@ -857,7 +856,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             return None;
         }
         let text = result.stdout_text();
-        let reference = kt::trim(&text);
+        let reference = compat::trim(&text);
         (!reference.is_empty() && reference.starts_with("refs/")).then(|| reference.to_owned())
     }
 
@@ -903,7 +902,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         } else if self.is_unborn_and_empty() {
             if let Err(failure) = delete_recursively(&git_dir) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not delete the unborn/empty .git before restore; leaving it in place"
                 );
             }
@@ -915,7 +914,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             ));
             if let Err(failure) = move_without_replacing(&git_dir, &renamed_aside) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not rename aside the incomplete .git before restore; deleting it instead"
                 );
                 delete_recursively(&git_dir)?;
@@ -951,14 +950,14 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             Ok(husks) => husks,
             Err(DirectoryStreamError::Io(failure)) => {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not list the mirror to reap pre-restore husks; skipping this reap"
                 );
                 return Ok(());
             }
             Err(DirectoryStreamError::Glob(failure)) => return Err(failure.into()),
         };
-        // Newest first by embedded time, ties by name. A minted name is ASCII, so byte order is the JVM's string order.
+        // Newest first by embedded time, ties by name. A minted name is ASCII, so byte order is character order.
         husks.sort_by(|(left_epoch, left), (right_epoch, right)| {
             right_epoch
                 .cmp(left_epoch)
@@ -967,7 +966,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         for (_, husk) in husks.into_iter().skip(HUSK_KEEP_COUNT) {
             if let Err(failure) = delete_recursively(&husk) {
                 tracing::warn!(
-                    error = %kt::error_chain(&failure),
+                    error = %compat::error_chain(&failure),
                     "could not reap the pre-restore husk {}; leaving it in place",
                     path_text(&husk)
                 );
@@ -991,8 +990,8 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         // must be empty: refs can be absent while a crashed fetch left dangling but recoverable objects, which also
         // take the preserve path.
         let clean_no_refs = result.exit_code == 1
-            && kt::is_blank(&result.stdout_text())
-            && kt::is_blank(&result.stderr);
+            && compat::is_blank(&result.stdout_text())
+            && compat::is_blank(&result.stderr);
         clean_no_refs && self.object_database_empty()
     }
 
@@ -1111,7 +1110,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             }
         };
         tracing::warn!(
-            error = %kt::error_chain(&refused),
+            error = %compat::error_chain(&refused),
             "bundle ship dispatch rejected (shutting down?); the graceful-shutdown flush covers the latest state"
         );
         warn_if_unscheduled(unscheduled);
@@ -1141,8 +1140,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     /// a WARN, escalating to ERROR after [`SHIP_FAILURE_ESCALATION_THRESHOLD`] in a row, and leaves the DR bundle stale
     /// until a ship succeeds. Callable off-thread once `record_commit` or the debounce alarm decided a ship is due. A
     /// panicking ship is contained like a failing one, so the reservation is always released. Allocation failure aborts
-    /// the process instead; the JVM server contained an out-of-memory upload here. This runs on the caller's thread and
-    /// nothing stops it.
+    /// the process instead. This runs on the caller's thread and nothing stops it.
     pub fn ship_best_effort(self: &Arc<Self>) {
         self.ship_best_effort_with(None);
     }
@@ -1166,8 +1164,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
                 Ok(Err(failure)) => Some(Box::new(failure)),
                 Err(payload) => Some(Box::new(CaughtPanic::of(&*payload))),
             };
-        // Releases the reservation and re-arms on every way out from here, a panicking log subscriber included, as the
-        // JVM server's `finally` did.
+        // Releases the reservation and re-arms on every way out from here, a panicking log subscriber included.
         let _settlement = ShipSettlement {
             dr: self,
             failed: failure.is_some(),
@@ -1181,12 +1178,12 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             };
             if failures >= SHIP_FAILURE_ESCALATION_THRESHOLD {
                 tracing::error!(
-                    error = %kt::error_chain(&**failure),
+                    error = %compat::error_chain(&**failure),
                     "bundle ship failed {failures} times in a row ({failure}); the DR bundle is stale until a ship succeeds"
                 );
             } else {
                 tracing::warn!(
-                    error = %kt::error_chain(&**failure),
+                    error = %compat::error_chain(&**failure),
                     "bundle ship failed ({failure}); the next commit or cadence tick retries"
                 );
             }
@@ -1300,8 +1297,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         lock_unpoisoned(&self.cadence).closed = true;
         let mut failures = Vec::new();
         guarded_step(&mut failures, || self.alarm.close());
-        // Nothing in the Rust server interrupts threads, so the JVM server's interrupt capture between these steps has
-        // no counterpart; the ship stop is the only way close cuts a running ship short.
+        // Nothing in the server interrupts threads: the ship stop is the only way close cuts a running ship short.
         let mut drained = false;
         guarded_step(&mut failures, || {
             self.ship_dispatcher.shutdown();
@@ -1345,7 +1341,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             GitState::Complete => {
                 if let Some(failure) = failure_of(catch_unwind(AssertUnwindSafe(|| self.ship()))) {
                     tracing::warn!(
-                        error = %kt::error_chain(&*failure),
+                        error = %compat::error_chain(&*failure),
                         "graceful-shutdown bundle ship failed ({failure}); the DR bundle stays as of the last successful ship"
                     );
                 }
@@ -1396,12 +1392,12 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
     }
 }
 
-/// Logs a debounce or retry schedule the alarm refused. The JVM server left the cadence marked armed after such a
-/// refusal, which could suppress every later debounced ship; here it stays disarmed, so the next commit arms it again.
+/// Logs a debounce or retry schedule the alarm refused. The cadence stays disarmed, so the next commit arms it again;
+/// leaving it marked armed after such a refusal could suppress every later debounced ship.
 fn warn_if_unscheduled(unscheduled: Option<BoxError>) {
     if let Some(failure) = unscheduled {
         tracing::warn!(
-            error = %kt::error_chain(&*failure),
+            error = %compat::error_chain(&*failure),
             "could not schedule the next bundle ship; the next commit schedules it again"
         );
     }
@@ -1477,14 +1473,14 @@ fn lock_unpoisoned<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
     lock.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Deletes the entry at `path` as the JVM server's delete-if-exists did: a directory only when it is empty, any other
-/// entry (a symbolic link included, never followed) by itself, and nothing when it is already gone.
+/// Deletes the entry at `path`: a directory only when it is empty, any other entry (a symbolic link included, never
+/// followed) by itself, and nothing when it is already gone.
 fn delete_if_exists(path: &Path) -> io::Result<()> {
     delete_entry(path, |dir| fs::remove_dir(dir))
 }
 
-/// Deletes whatever entry sits at `path` as the JVM server's recursive delete did: a directory with its contents, any
-/// other entry (a symbolic link included, never followed) by itself, and nothing when it is already gone.
+/// Deletes whatever entry sits at `path`: a directory with its contents, any other entry (a symbolic link included,
+/// never followed) by itself, and nothing when it is already gone.
 fn delete_recursively(path: &Path) -> io::Result<()> {
     delete_entry(path, |dir| fs::remove_dir_all(dir))
 }
@@ -1501,8 +1497,8 @@ fn delete_entry(path: &Path, remove_dir: fn(&Path) -> io::Result<()>) -> io::Res
     }
 }
 
-/// Moves `source` to `target` the way the JVM server's non-replacing move did: refused when any entry, even a dangling
-/// link, already sits at the target, where `std::fs::rename` would replace it.
+/// Moves `source` to `target` without replacing: refused when any entry, even a dangling link, already sits at the
+/// target, where `std::fs::rename` would replace it.
 fn move_without_replacing(source: &Path, target: &Path) -> io::Result<()> {
     if target.symlink_metadata().is_ok() {
         return Err(io::Error::new(
@@ -1531,33 +1527,34 @@ fn minted_husk_epoch(path: &Path) -> Option<i64> {
     if !shaped {
         return None;
     }
-    kt::to_long_or_null(digits)
+    compat::to_long_or_null(digits)
 }
 
 /// The number on the first `count-objects -v` line that is exactly `<label><ASCII digits>`, or `None` when no line is,
 /// or the number overflows. Git prints this block in ASCII with LF endings.
 fn object_count(text: &str, label: &str) -> Option<i64> {
-    let digits = kt::lines(text).find_map(|line| {
+    let digits = compat::lines(text).find_map(|line| {
         line.strip_prefix(label)
             .filter(|digits| !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
     })?;
-    kt::to_long_or_null(digits)
+    compat::to_long_or_null(digits)
 }
 
-/// The whitespace of a JVM regex `\s`: space, tab, newline, vertical tab, form feed and carriage return.
+/// Space, tab, newline, vertical tab, form feed and carriage return: `char::is_ascii_whitespace` plus vertical tab, and
+/// none of the non-ASCII spaces `char::is_whitespace` accepts.
 fn is_regex_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\u{000B}' | '\u{000C}' | '\r')
 }
 
-// `OffsetDateTime` spans the years -9999 to 9999, so its epoch milliseconds always fit in i64; the division floors, as
-// the JVM server's epoch milliseconds do for an instant before 1970.
+// `OffsetDateTime` spans the years -9999 to 9999, so its epoch milliseconds always fit in i64; the division floors for
+// an instant before 1970.
 fn epoch_millis(now: OffsetDateTime) -> i64 {
     now.unix_timestamp_nanos().div_euclid(1_000_000) as i64
 }
 
-// Paths in messages read as the JVM server decoded them.
+// Paths in messages decode invalid UTF-8 as replacement characters.
 fn path_text(path: &Path) -> String {
-    kt::decode_to_string(path.as_os_str().as_encoded_bytes())
+    compat::decode_to_string(path.as_os_str().as_encoded_bytes())
 }
 
 const TMP_BUNDLE_FILENAME: &str = "history.bundle";
@@ -1716,8 +1713,8 @@ mod tests {
         fn exit(&self, _: &tracing::span::Id) {}
     }
 
-    // Not in the Kotlin suite: the production ship worker runs jobs in submission order on its named thread, under
-    // the tracing dispatcher of the caller that built it.
+    // The production ship worker runs jobs in submission order on its named thread, under the tracing dispatcher of
+    // the caller that built it.
     #[test]
     fn ship_thread_runs_jobs_in_order_on_its_named_thread_under_the_builders_dispatcher() {
         let ship_thread = tracing::subscriber::with_default(Marker, ShipThread::new);
@@ -1747,8 +1744,7 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite: once shut down the worker refuses jobs, and it reports termination only after its
-    // running job ends. A worker that never started is terminated as soon as it is shut down.
+    // Once shut down the worker refuses jobs, and it reports termination only after its running job ends. A worker that never started is terminated as soon as it is shut down.
     #[test]
     fn ship_thread_refuses_jobs_after_shutdown_and_terminates_only_when_its_running_job_ends() {
         let ship_thread = ShipThread::new();
@@ -1779,7 +1775,7 @@ mod tests {
         never_started.join().unwrap();
     }
 
-    // Not in the Kotlin suite: a job that panics ends the worker, and joining it returns the panic's text.
+    // A job that panics ends the worker, and joining it returns the panic's text.
     #[test]
     fn ship_thread_join_returns_a_panicking_jobs_text() {
         let ship_thread = ShipThread::new();
@@ -1839,9 +1835,9 @@ mod tests {
         }
     }
 
-    // The JVM suite interrupted the calling thread; here the bundle ship's stop is requested, the only way anything in
-    // the Rust server cuts a git short. Nothing in the Rust server interrupts threads, so the interrupt flag's
-    // restoration has no counterpart. A concurrent plain run on the same executor must not see the stop.
+    // The bundle ship's stop is requested, the only way anything in the server cuts a git short; nothing interrupts
+    // threads, so there is no interrupt flag to restore. A concurrent plain run on the same executor must not see the
+    // stop.
     #[test]
     fn interrupting_the_caller_kills_the_entire_git_process_tree_and_restores_its_interrupt_flag() {
         let fixture = FakeGit::new(include_str!(concat!(
@@ -2083,9 +2079,8 @@ mod tests {
         assert!(!result.stderr.contains("interrupted"), "{result:?}");
     }
 
-    // The JVM suite held its overflowing helper thread and then interrupted the caller; here a pipe holder outside the
-    // group keeps the invocation pending after the overflow, and the bundle ship's stop arrives then. Nothing in the
-    // Rust server interrupts threads, so the interrupt flag's restoration has no counterpart.
+    // A pipe holder outside the group keeps the invocation pending after the overflow, and the bundle ship's stop
+    // arrives then.
     #[test]
     fn stdout_overflow_wins_before_a_later_interruption() {
         if started_escaped_pipe_owner() {
@@ -2109,10 +2104,9 @@ mod tests {
         );
     }
 
-    // The JVM suite held a completed helper after the deadline and then interrupted the caller; here the pipe holder
-    // keeps the timed-out invocation pending and the bundle ship's stop arrives then. The deadline is ten seconds where
-    // the JVM test used one, so the re-executed holder starts before the deadline kills its group even on a loaded run.
-    // Helper-thread counts have no counterpart: the executor drains its pipes on the calling thread.
+    // The pipe holder keeps the timed-out invocation pending and the bundle ship's stop arrives then. The ten-second
+    // deadline lets the re-executed holder start before the deadline kills its group even on a loaded run. The
+    // executor drains its pipes on the calling thread, so there are no helper threads to count.
     #[test]
     fn timeout_wins_before_a_later_interruption() {
         if started_escaped_pipe_owner() {
@@ -2138,10 +2132,8 @@ mod tests {
         assert!(pending[0].1.ends_with("cause=TIMEOUT"), "{pending:?}");
     }
 
-    // The JVM suite held a descendant's confirmation through its completion observer and interrupted the caller twice;
-    // here the stop is requested before the group is killed, the pipe holder keeps the invocation pending, and a second
+    // The stop is requested before the group is killed, the pipe holder keeps the invocation pending, and a second
     // request changes nothing: the invocation keeps waiting for the holder and its one cause is the interruption.
-    // Nothing in the Rust server interrupts threads, so the interrupt flag's restoration has no counterpart.
     #[test]
     fn repeated_interruption_keeps_one_sticky_cause_while_confirmation_continues() {
         if started_escaped_pipe_owner() {

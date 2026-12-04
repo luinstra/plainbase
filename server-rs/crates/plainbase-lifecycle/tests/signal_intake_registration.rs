@@ -8,10 +8,10 @@ use plainbase_lifecycle::{SignalIntake, StopCause, StopLatch, TerminationSignal}
 use signal_hook::consts::SIGTERM;
 use signal_hook::low_level::raise;
 
-/// The JVM shutdown hook became the signal intake. A SIGTERM raised in this process reaches the armed intake; without
-/// a real registration its default disposition would end the test process instead.
+/// A SIGTERM raised in this process reaches the armed intake; without a real registration its default disposition
+/// would end the test process instead.
 #[test]
-fn install_hook_registers_a_real_jvm_shutdown_hook() {
+fn start_registers_a_real_termination_signal_handler() {
     let boot_runs = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&boot_runs);
     let intake = SignalIntake::start(&TerminationSignal::ALL, move |_| {

@@ -328,7 +328,7 @@ async fn capture_extraction(
     let extraction = response.extensions_mut().remove::<PrincipalExtraction>();
     let bytes =
         request_watchdog(to_bytes(response.into_body(), usize::MAX), REQUEST_DEADLINE).await??;
-    assert_eq!(plainbase_domain::kt::decode_to_string(&bytes), "ok");
+    assert_eq!(plainbase_domain::compat::decode_to_string(&bytes), "ok");
     extraction.ok_or_else(|| "the capture route did not record an extraction".into())
 }
 

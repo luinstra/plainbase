@@ -40,7 +40,7 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::{LocalContentStore, LocalDiscussionStore, close_file, root_liveness_probe};
 use plainbase_git::NoOpHistoryProvider;
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightRetirementRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteRetirementRepository};
 use plainbase_testkit::{
     DiscussionExecutorOptions, DiscussionWorld, DiscussionWorldOptions, ManualAlarm,
 };
@@ -661,7 +661,7 @@ fn discussion_probes_never_break_the_observation_epoch() {
     fs::create_dir(&replacement).unwrap();
     write_file(&world.root_path.join("before.md"), b"old tree");
     let app = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
-    let retirements = Arc::new(SqlDelightRetirementRepository::new(app.clone()));
+    let retirements = Arc::new(SqliteRetirementRepository::new(app.clone()));
     let epoch = Arc::new(ObservationEpoch::new(
         retirements.clone(),
         Arc::new(RootConvergence::default()),

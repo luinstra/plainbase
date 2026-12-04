@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/McpTools.kt`.
+//! The MCP tool inventory, descriptions and input schemas advertised to clients.
 
 use serde_json::{Value, json};
 
@@ -22,7 +22,7 @@ impl McpTools {
     pub const START_DISCUSSION: &str = "start_discussion";
     pub const ADD_COMMENT: &str = "add_comment";
 
-    // Preserve the JVM server's insertion order with a fixed, unique tool inventory.
+    // A fixed, unique tool inventory, in the order clients see it advertised.
     pub const ALL: [&str; 11] = [
         Self::SEARCH,
         Self::READ_PAGE,
@@ -55,7 +55,7 @@ pub const START_DISCUSSION_DESCRIPTION: &str = "Start a discussion on page_id wi
 pub const ADD_COMMENT_DESCRIPTION: &str =
     "Add a comment to a discussion by id; optional root disambiguates multiple candidates.";
 
-// Preserve authored JSON key order, including nested properties, as the JVM server does.
+// Preserve authored JSON key order, including nested properties.
 // serde_json's preserve_order feature keeps each insertion below rather than sorting keys.
 fn string_property(description: &str) -> Value {
     json!({"type": "string", "description": description})
@@ -65,7 +65,7 @@ fn enum_property(values: &[&str], description: &str) -> Value {
     json!({"type": "string", "enum": values, "description": description})
 }
 
-// The maximum must hold the JVM server's 9_999_999_999 bound without narrowing.
+// The maximum must hold the 9_999_999_999 bound without narrowing.
 fn integer_property(minimum: i32, maximum: i64, description: &str) -> Value {
     json!({"type": "integer", "minimum": minimum, "maximum": maximum, "description": description})
 }
@@ -106,7 +106,7 @@ fn discussion_anchor_property() -> Value {
 }
 
 // The SDK fixes type to "object". We author properties and required only; the advertised schema
-// is encoded by the MCP SDK's McpJson (explicitNulls = false), so null $schema and $defs are omitted.
+// omits null fields, so null $schema and $defs never appear.
 fn tool_schema(properties: Value, required: &[&str]) -> Value {
     json!({
         "properties": properties,
@@ -287,7 +287,7 @@ mod tests {
         for absent in inventory["absent"].as_array().unwrap() {
             assert!(!McpTools::ALL.contains(&absent.as_str().unwrap()));
         }
-        // Literals copied from McpSurfaceTest, independent of McpTools.kt and the schema oracle.
+        // Literals recorded from Plainbase 0.7's tests, independent of this module and the schema oracle.
         let page_schema = frozen_schema(
             r#"{
                 "id":{"type":"string","description":"The canonical-shape page UUID."},
@@ -339,8 +339,8 @@ mod tests {
         }
     }
 
-    // McpSurfaceTest's frozenSchema: a ToolSchema with only properties and required set, as McpJson
-    // advertises it. Value equality ignores key order, like Kotlin's JsonObject equality.
+    // A tool schema with only properties and required set, as it is advertised. Value equality ignores
+    // key order.
     fn frozen_schema(properties: &str, required: &[&str]) -> Value {
         json!({
             "properties": serde_json::from_str::<Value>(properties).unwrap(),
@@ -382,9 +382,9 @@ mod tests {
         assert_eq!(alternatives[2]["properties"]["block_start"]["minimum"], 0);
     }
 
-    // Rust-only byte pin against the McpJson oracle beside schemas.tsv (see its regenerate.sh).
+    // Byte pin against the oracle output in schemas.tsv (see its regenerate.sh).
     #[test]
-    fn every_schema_and_description_matches_jvm_bytes_in_inventory_order() {
+    fn every_schema_and_description_matches_the_recorded_bytes_in_inventory_order() {
         assert_eq!(SCHEMAS.lines().count(), 11);
         for (name, row) in McpTools::ALL.into_iter().zip(SCHEMAS.lines()) {
             let mut fields = row.splitn(3, '\t');

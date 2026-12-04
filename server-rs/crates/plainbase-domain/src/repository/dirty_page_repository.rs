@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/DirtyPageRepository.kt`.
+//! The write-ahead dirty-page journal port and its row types.
 
 use crate::page::PageId;
 use crate::repository::StoreError;
@@ -57,10 +57,10 @@ pub enum Stage {
 }
 
 impl Stage {
-    /// Every stage in declaration order (Kotlin `entries`).
+    /// Every stage in declaration order.
     pub const ENTRIES: [Stage; 3] = [Stage::Writing, Stage::Committing, Stage::Indexing];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The stage's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             Stage::Writing => "WRITING",
@@ -69,9 +69,9 @@ impl Stage {
         }
     }
 
-    /// The stage whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
-    // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError`.
-    // The JVM adapter lets its decode exception escape; `is_dirty` uses EXISTS and parses no stage.
+    /// The stage whose name is exactly `name`, or `None` for any other text.
+    // Unknown stored names are errors, not absent rows: the store must turn `None` into a `StoreError` and
+    // propagate it; `is_dirty` uses EXISTS and parses no stage.
     // Startup reconciliation reads `all()` before its per-page error handler, so a decode failure fails boot.
     // On the write path, `get` failures reach the HTTP 500 `internal_error` or MCP `internal` tool-error handler.
     // In object mode, serve, reindex and adopt supply `dirtyPaths` closures over `all()` to hydration, which

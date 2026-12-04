@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/PathsCliTest.kt`.
+//! Process-level CLI contracts: `paths`, help, usage, version and argument acceptance.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt::decode_to_string;
+use plainbase_domain::compat::decode_to_string;
 use plainbase_fs::{DataDirLock, Marker};
 use serde::Deserialize;
 use serde_json::Value;
@@ -368,9 +368,7 @@ fn smoke_construction_error_exits_one_and_prints_once_with_logging_off() {
         let stderr = std::str::from_utf8(&result.stderr).unwrap();
         assert!(stderr.starts_with("s3-smoke failed: "), "{level}: {stderr}");
         assert_eq!(
-            stderr
-                .matches("Port must be between 0 and 65535, or 0 if not set. Provided: 99999")
-                .count(),
+            stderr.matches("port 99999 is outside 0 to 65535").count(),
             1,
             "{level}: {stderr}"
         );

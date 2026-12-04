@@ -1,6 +1,6 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/IgnoreRules.kt`.
+//! The content scan's skip rules: dot-prefixed entries and configured `content.ignore` globs.
 
-use crate::{GlobError, GlobPathError, JdkGlob};
+use crate::{GlobError, GlobPathError, IgnoreGlob};
 
 /// Decides which directory entries a content scan skips.
 ///
@@ -9,16 +9,16 @@ use crate::{GlobError, GlobPathError, JdkGlob};
 /// content-root-relative, slash-joined path.
 #[derive(Debug, Clone, Default)]
 pub struct IgnoreRules {
-    matchers: Vec<JdkGlob>,
+    matchers: Vec<IgnoreGlob>,
 }
 
 impl IgnoreRules {
-    /// Compiles every glob eagerly, as the Kotlin constructor does.
+    /// Compiles every glob eagerly, so an invalid glob fails here rather than on first use.
     pub fn new(ignore_globs: Vec<String>) -> Result<Self, GlobError> {
         Ok(Self {
             matchers: ignore_globs
                 .iter()
-                .map(|glob| JdkGlob::new(glob))
+                .map(|glob| IgnoreGlob::new(glob))
                 .collect::<Result<_, _>>()?,
         })
     }
@@ -37,7 +37,7 @@ impl IgnoreRules {
     }
 
     /// The configured legacy glob half, excluding the always-hidden dot-entry rule.
-    // The JVM watcher closes and propagates invalid-path failures during construction;
+    // The watcher closes and propagates invalid-path failures during construction;
     // during event handling it logs them and continues instead.
     // Preserve a typed path error so each caller can retain its own containment behavior.
     pub fn is_glob_ignored(&self, relative_path: &str) -> Result<bool, GlobPathError> {

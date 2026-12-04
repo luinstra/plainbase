@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/ContentPathPolicy.kt`.
+//! Which content paths a root scans, indexes, serves and writes.
 
 use std::fmt;
 use std::sync::{Arc, LazyLock};
@@ -53,7 +53,7 @@ impl ContentPathPolicy {
         (self.file_eligibility)(path)
     }
 
-    /// `None` asks about the root itself, which Kotlin passes as a nullable `TreePath`.
+    /// `None` asks about the root itself.
     pub fn may_traverse(&self, path: Option<&TreePath>) -> bool {
         (self.traversal_eligibility)(path)
     }
@@ -72,7 +72,7 @@ fn is_hidden(path: &TreePath) -> bool {
 
 /// Root-policy lookups fail closed when wiring omits or misnames a root.
 ///
-/// Kotlin `Map<RootName, ContentPathPolicy>.allowsFile(path)`. The two Kotlin overloads have distinct names here.
+/// Whether the policy of `path`'s root allows the file; see [`allows_root_file`] for a separate root and path.
 pub fn allows_rooted_file(
     policies: &IndexMap<RootName, Arc<ContentPathPolicy>>,
     path: &RootedPath,
@@ -82,7 +82,7 @@ pub fn allows_rooted_file(
         .is_some_and(|policy| policy.allows_file(&path.path))
 }
 
-/// Kotlin `Map<RootName, ContentPathPolicy>.allowsFile(root, path)`. Fails closed like [`allows_rooted_file`].
+/// Whether `root`'s policy allows the file at `path`. Fails closed like [`allows_rooted_file`].
 pub fn allows_root_file(
     policies: &IndexMap<RootName, Arc<ContentPathPolicy>>,
     root: &RootName,

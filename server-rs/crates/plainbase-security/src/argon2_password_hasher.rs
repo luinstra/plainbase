@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/Argon2PasswordHasher.kt`.
+//! Argon2id password hashing and verification over bounded PHC strings.
 
 use std::sync::Arc;
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
@@ -45,7 +45,6 @@ pub enum Argon2PasswordHasherError {
 }
 
 /// Argon2id in PHC format: `$argon2id$v=19$m=...,t=...,p=...$<salt>$<hash>`.
-/// Kotlin chose pure-Java Bouncy Castle to avoid JNA's native-image hazards; Rust uses Argon2 directly.
 pub struct Argon2PasswordHasher {
     memory_kb: i32,
     iterations: i32,
@@ -110,7 +109,7 @@ impl Argon2PasswordHasher {
         })
     }
 
-    /// Supplies the constructor's SecureRandom equivalent; the default uses the OS CSPRNG.
+    /// Replaces the salt random source; the default uses the OS CSPRNG.
     pub fn with_random(
         mut self,
         random: impl Fn(&mut [u8]) -> Result<(), CredentialError> + Send + Sync + 'static,
@@ -175,7 +174,7 @@ fn password_hash_failure(error: argon2::Error) -> CredentialError {
     CredentialError::PasswordHash(error.to_string())
 }
 
-// No derived equality: salt and hash are byte arrays, as in Kotlin's plain Phc class.
+// No derived equality: the stored hash is compared only in constant time, during verification.
 struct Phc {
     memory_kb: i32,
     iterations: i32,
@@ -186,18 +185,18 @@ struct Phc {
 
 #[must_use]
 fn parse_phc(encoded: &str) -> Option<Phc> {
-    // The PHC length limit counts UTF-16 units, as the JVM server does, not UTF-8 bytes.
-    if kt::utf16_len(encoded) > MAX_PHC_CHARS {
+    // The PHC length limit counts UTF-16 units, not UTF-8 bytes.
+    if compat::utf16_len(encoded) > MAX_PHC_CHARS {
         return None;
     }
     let parts: Vec<_> = encoded.split('$').collect();
-    // Match the JVM server's six-part and algorithm checks, leaving parts[0] unchecked.
+    // Check the part count and algorithm only, leaving parts[0] unchecked.
     if parts.len() != PHC_PART_COUNT || parts[1] != "argon2id" {
         return None;
     }
-    // Version numbers accept a leading '+' and BMP Unicode decimal digits for JVM compatibility.
+    // Version numbers accept a leading '+' and BMP Unicode decimal digits, as stored hashes may use.
     // The literal v= prefix is required; a bare 19 must never pass.
-    if kt::to_int_or_null(parts[2].strip_prefix("v=")?)? != PHC_VERSION {
+    if compat::to_int_or_null(parts[2].strip_prefix("v=")?)? != PHC_VERSION {
         return None;
     }
     let [memory_kb, iterations, parallelism] = parse_params(parts[3])?;
@@ -238,17 +237,16 @@ fn parse_params(segment: &str) -> Option<[i32; 3]> {
         if params[index].is_some() {
             return None;
         }
-        // Preserve JVM signed-integer parsing, including Unicode digits and overflow refusal.
-        params[index] = Some(kt::to_int_or_null(value)?);
+        // Signed i32 parsing that accepts BMP Unicode digits and refuses overflow (`compat::to_int_or_null`).
+        params[index] = Some(compat::to_int_or_null(value)?);
     }
     Some([params[0]?, params[1]?, params[2]?])
 }
 
 #[must_use]
 fn decode_base64(value: &str) -> Option<Vec<u8>> {
-    // The JVM server emits unpadded standard base64, accepts complete padding,
-    // and rejects partial padding and nonzero trailing bits. Indifferent padding would accept AQ=.
-    // This preserves compatibility with its earlier java.util.Base64 encoder without padding.
+    // Emit unpadded standard base64, accept complete padding, and reject partial padding and nonzero
+    // trailing bits. Indifferent padding would accept AQ=. Hashes stored by Plainbase 0.7 are unpadded.
     let engine = if value.contains('=') {
         &STANDARD
     } else {
@@ -283,8 +281,8 @@ fn compute(
         Some(hash_length),
     )?;
     // Encode without an immutable String, which cannot be cleared and would retain the password.
-    // The caller supplies UTF-16, including lone surrogates. JDK UTF-8 encoding replaces
-    // malformed units with '?' rather than U+FFFD; valid surrogate pairs encode as one scalar.
+    // The caller supplies UTF-16, including lone surrogates. Each lone surrogate encodes as '?', not
+    // U+FFFD, so existing password hashes still verify; valid surrogate pairs encode as one scalar.
     let mut bytes = password_buffer(plain.len())?;
     for decoded in char::decode_utf16(plain.iter().copied()) {
         let mut buffer = Zeroizing::new([0; 4]);
@@ -301,8 +299,6 @@ fn compute(
     Ok(out)
 }
 
-// Kotlin's native tests prove its reflection-sensitive provider survives GraalVM; the same correctness
-// assertions here run directly as native Rust, without JVM provider machinery.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,7 +356,7 @@ mod tests {
     }
 
     const PASSWORD: &str = "correct horse battery staple";
-    // Generated by the actual Kotlin Argon2PasswordHasher with a SecureRandom that emits 0..saltLength.
+    // Recorded from Plainbase 0.7's hasher with a random source that emits 0..saltLength.
     const ASCII_PHC: &str = "$argon2id$v=19$m=256,t=1,p=1$AAECAwQFBgcICQoLDA0ODw$izTkpYiKsEjpYsB0oxTVRU9PJb2Iq+jj0CE4hnLB0aQ";
 
     fn hasher() -> Argon2PasswordHasher {
@@ -664,7 +660,7 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_known_answers_verify_and_rust_emits_the_same_phc() {
+    fn recorded_known_answers_verify_and_hash_emits_the_same_phc() {
         let hasher = fast_hasher().with_random(fixed_random);
         let prefix = "$argon2id$v=19$m=256,t=1,p=1$AAECAwQFBgcICQoLDA0ODw$";
         for (plain, digest) in [
@@ -693,7 +689,7 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_known_answers_cover_lanes_memory_rounding_and_output_bounds() {
+    fn recorded_known_answers_cover_lanes_memory_rounding_and_output_bounds() {
         for (params, golden) in [
             (
                 [32, 1, 4, 8, 4],
@@ -731,7 +727,7 @@ mod tests {
         ] {
             assert!(!hasher.verify(&plain, &encoded).unwrap(), "{encoded}");
         }
-        // The JVM decode oracle also pinned both final-quantum sizes and both alphabets.
+        // The recorded decode oracle also pinned both final-quantum sizes and both alphabets.
         for (encoded, accepted) in [
             ("AQ", true),
             ("AR", false),
@@ -751,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn phc_matches_kotlin_prefix_unicode_numbers_and_utf16_length_limit() {
+    fn phc_accepts_a_prefix_unicode_numbers_and_the_utf16_length_limit() {
         let hasher = fast_hasher();
         let plain = units(PASSWORD);
         for encoded in [
@@ -761,7 +757,7 @@ mod tests {
         ] {
             assert!(hasher.verify(&plain, &encoded).unwrap(), "{encoded}");
         }
-        let remaining = MAX_PHC_CHARS - kt::utf16_len(ASCII_PHC);
+        let remaining = MAX_PHC_CHARS - compat::utf16_len(ASCII_PHC);
         let prefix = format!(
             "{}{}",
             "🚀".repeat(remaining / 2),
@@ -823,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn constructor_errors_preserve_kotlin_messages_and_validation_order() {
+    fn constructor_errors_preserve_their_messages_and_validation_order() {
         for (params, expected) in [
             (
                 [0, 0, 0, 0, 0],

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/FrontmatterBlock.kt`.
+//! Byte-level detection of a page's frontmatter block.
 
 /// The single, authoritative frontmatter-block detector. The renderer and the surgical patcher both use
 /// it: there is exactly one frontmatter grammar in the tree, and it is this one.
@@ -25,7 +25,7 @@ pub struct FrontmatterBlock;
 ///
 /// `bom_length` (3 when a UTF-8 BOM precedes the opener, else 0) and `body_start` (the offset where the
 /// Markdown body begins) are common to both: the patcher reads `body_start` uniformly, which for
-/// [`Absent`] is just the post-BOM offset. Kotlin `FrontmatterBlock.Detection`.
+/// [`Absent`] is just the post-BOM offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Detection {
     Present(Present),
@@ -52,8 +52,7 @@ impl Detection {
 
 /// A detected frontmatter block. The block region (delimiters included) spans the half-open byte range
 /// `bom_length..body_start`; the inner value region (between the delimiter lines, exclusive) spans
-/// `inner_start..inner_end`; `body_start` points just past the closing delimiter line. Kotlin
-/// `FrontmatterBlock.Detection.Present`.
+/// `inner_start..inner_end`; `body_start` points just past the closing delimiter line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Present {
     pub bom_length: usize,
@@ -63,8 +62,7 @@ pub struct Present {
 }
 
 /// No frontmatter block. `body_start()` equals `bom_length`: the whole input after any BOM is body, so a
-/// call site that only needs "where does the body start" treats both cases alike. Kotlin
-/// `FrontmatterBlock.Detection.Absent`.
+/// call site that only needs "where does the body start" treats both cases alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Absent {
     pub bom_length: usize,
@@ -78,12 +76,11 @@ impl Absent {
 }
 
 impl FrontmatterBlock {
-    // Byte equality preserves the JVM server's delimiter checks regardless of signedness; no byte ordering is used.
+    // Delimiter checks use byte equality only, so byte signedness never matters; no byte ordering is used.
     /// The UTF-8 byte-order mark, stripped (in offset accounting only) before delimiter detection.
     const BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
     const LF: u8 = b'\n';
-    // A bare CR ends a line, as it does in the Kotlin byte scanner. Nothing here uses
-    // `str::lines`.
+    // A bare CR ends a line. Nothing here uses `str::lines`, which would not split on it.
     const CR: u8 = b'\r';
 
     /// Runs the grammar over `input`, returning the detected block (or an [`Absent`] result).
@@ -176,7 +173,7 @@ mod tests {
         FrontmatterBlock::detect(s.as_bytes())
     }
 
-    /// Kotlin `shouldBeInstanceOf<FrontmatterBlock.Detection.Present>()`.
+    /// Unwraps a [`Present`] detection, failing the test otherwise.
     fn present(d: Detection) -> Present {
         match d {
             Detection::Present(present) => present,
@@ -184,7 +181,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `shouldBeInstanceOf<FrontmatterBlock.Detection.Absent>()`.
+    /// Unwraps an [`Absent`] detection, failing the test otherwise.
     fn absent(d: Detection) -> Absent {
         match d {
             Detection::Absent(absent) => absent,
@@ -288,8 +285,7 @@ mod tests {
         assert_eq!(&source[d.body_start..], "body\r");
     }
 
-    // The cases below are not in the Kotlin suite. Their expected values were produced by running the
-    // compiled Kotlin `FrontmatterBlock.detect` on the same bytes.
+    // The expected values below were recorded from Plainbase 0.7's detector on the same bytes.
 
     #[test]
     fn offsets_count_bytes_not_utf16_units() {
@@ -299,8 +295,8 @@ mod tests {
         assert_eq!(&source[18..], "b\n");
     }
 
-    /// The detector half of the three FrontmatterBridgeTest tests, with their inputs. The Kotlin tests
-    /// assert through the frontmatter reader and the renderer, which are not ported yet.
+    /// The detector half of three frontmatter bridge cases, with their inputs. The reader and renderer halves
+    /// are not covered here.
     #[test]
     fn the_bridge_inputs_split_where_the_reader_and_renderer_expect() {
         // trailing-space opener: no block, the whole input is body.

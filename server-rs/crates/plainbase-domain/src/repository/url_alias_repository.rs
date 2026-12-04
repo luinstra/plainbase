@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/UrlAliasRepository.kt`.
+//! The URL alias registry port and its row type.
 
 use crate::repository::StoreError;
 use crate::root::{RootedPageId, RootedPath};

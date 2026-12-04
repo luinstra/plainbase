@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/PlainbaseConfig.kt`.
+//! The application configuration snapshot and its defaults.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -11,7 +11,7 @@ use crate::{AuthConfig, ConfigSource, GitConfig, RootsConfig, StorageConfig, The
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlainbaseConfig {
     // Keep declared paths without observing the filesystem. As in domain RootBackend,
-    // PathBuf equality ignores interior '.' components, unlike Java Path equality on unnormalized inputs.
+    // PathBuf equality ignores interior '.' components, so unnormalized inputs differing only there compare equal.
     pub content_dir: PathBuf,
     pub data_dir: PathBuf,
     pub host: String,
@@ -29,8 +29,8 @@ pub struct PlainbaseConfig {
     /// Warn when object mode ignores explicitly selected CONTENT_DIR.
     pub content_dir_source: ConfigSource,
     /// Parsed topology or legacy synthesis. Defaults run only at construction; clone/struct updates
-    /// of content_dir or storage retain the prior topology, as Kotlin copy does.
-    // Cloning retains the roots snapshot's identity, as copying does in the JVM server.
+    /// of content_dir or storage retain the prior topology.
+    // Cloning retains the roots snapshot's identity (the same `Arc`).
     pub roots: Arc<RootsConfig>,
     pub theme: ThemeConfig,
 }
@@ -45,7 +45,7 @@ impl PlainbaseConfig {
     pub const MANAGED_ROOTS_FILE: &'static str = "roots.toml";
     /// Pre-conversion roots file kept for rollback and recovery.
     pub const LEGACY_MANAGED_ROOTS_FILE: &'static str = "roots.conf";
-    /// The JVM server's last-known-good copy of `roots.conf`, which a converted data directory may still hold.
+    /// Plainbase 0.7's last-known-good copy of `roots.conf`, which a converted data directory may still hold.
     pub const LEGACY_MANAGED_ROOTS_BACKUP_FILE: &'static str = "roots.conf.bak";
     /// Loopback bind default (ADR-0008).
     pub const DEFAULT_HOST: &'static str = "127.0.0.1";
@@ -63,7 +63,7 @@ impl PlainbaseConfig {
     /// Default watch/reconcile interval in seconds.
     pub const DEFAULT_S3_POLL_SECONDS: i64 = 60;
 
-    /// Kotlin's four required arguments with every optional argument defaulted.
+    /// The four required values, with every other field defaulted.
     pub fn new(content_dir: PathBuf, data_dir: PathBuf, host: String, port: i32) -> Self {
         let storage = StorageConfig::default();
         let roots = Arc::new(RootsConfig::synthesized(&content_dir, &storage));
@@ -184,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn constructor_defaults_paths_and_object_fallback_match_kotlin() {
+    fn constructor_sets_defaults_paths_and_object_fallback() {
         let mut config = PlainbaseConfig::new(
             "/content".into(),
             "/state/../data".into(),

@@ -6,8 +6,8 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit, Mac};
+use plainbase_domain::compat;
 use plainbase_domain::content::PercentCoding;
-use plainbase_domain::kt;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -92,7 +92,7 @@ impl SigV4Signer {
             .iter()
             .map(|(name, value)| {
                 // Header trimming includes U+001C..U+001F and excludes U+0085.
-                let value = kt::trim(value);
+                let value = compat::trim(value);
                 // Collapse only spaces and tabs, not all whitespace.
                 let mut normalized = String::with_capacity(value.len());
                 let mut in_run = false;
@@ -104,11 +104,11 @@ impl SigV4Signer {
                     in_run = space;
                 }
                 // The domain helper supplies the required root-locale lowercase tables.
-                (kt::lowercase(name), normalized)
+                (compat::lowercase(name), normalized)
             })
             .collect();
         // Sort lowercase names by UTF-16 units; stable sorting preserves case-collision order.
-        canonical_headers.sort_by(|a, b| kt::cmp_utf16(&a.0, &b.0));
+        canonical_headers.sort_by(|a, b| compat::cmp_utf16(&a.0, &b.0));
         let signed_header_names = canonical_headers
             .iter()
             .map(|(name, _)| name.as_str())
@@ -296,7 +296,7 @@ mod tests {
             AMZ_DATE,
         );
         assert_eq!(
-            kt::lines(&signed.canonical_request).nth(1).unwrap(),
+            compat::lines(&signed.canonical_request).nth(1).unwrap(),
             "/test%24file.text"
         );
         assert_eq!(
@@ -309,7 +309,7 @@ mod tests {
     fn published_get_lifecycle_vector_a_query_parameter_with_an_empty_value() {
         let signed = sign_query(&[("lifecycle", "")]);
         assert_eq!(
-            kt::lines(&signed.canonical_request).nth(2).unwrap(),
+            compat::lines(&signed.canonical_request).nth(2).unwrap(),
             "lifecycle="
         );
         assert_eq!(
@@ -323,7 +323,7 @@ mod tests {
         // Unsorted input ensures this vector observes query sorting.
         let signed = sign_query(&[("prefix", "J"), ("max-keys", "2")]);
         assert_eq!(
-            kt::lines(&signed.canonical_request).nth(2).unwrap(),
+            compat::lines(&signed.canonical_request).nth(2).unwrap(),
             "max-keys=2&prefix=J"
         );
         assert_eq!(
@@ -348,7 +348,7 @@ mod tests {
             &empty_payload,
             AMZ_DATE,
         );
-        let lines: Vec<_> = kt::lines(&signed.canonical_request).collect();
+        let lines: Vec<_> = compat::lines(&signed.canonical_request).collect();
         assert_eq!(lines[3], format!("host:{HOST}"));
         assert_eq!(lines[4], "if-match:\"abc\" def");
         assert_eq!(lines[8], "host;if-match;x-amz-content-sha256;x-amz-date");
@@ -379,7 +379,7 @@ mod tests {
             ("list-type", "2"),
         ]);
         assert_eq!(
-            kt::lines(&signed.canonical_request).nth(2).unwrap(),
+            compat::lines(&signed.canonical_request).nth(2).unwrap(),
             "continuation-token=1%2FwJalr%2BXUtnFEMI%3D&list-type=2"
         );
     }
@@ -440,7 +440,7 @@ mod tests {
     fn query_sorts_encoded_names_then_encoded_values_and_keeps_duplicates() {
         let signed = sign_query(&[("a", "z"), ("é", "/"), ("a", "é"), ("a", "é")]);
         assert_eq!(
-            kt::lines(&signed.canonical_request).nth(2).unwrap(),
+            compat::lines(&signed.canonical_request).nth(2).unwrap(),
             "%C3%A9=%2F&a=%C3%A9&a=%C3%A9&a=z"
         );
         assert_eq!(SigV4Signer::uri_encode_path("/a//b/"), "//a//b/");

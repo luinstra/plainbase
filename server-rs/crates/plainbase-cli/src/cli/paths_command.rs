@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/PathsCommand.kt`.
+//! The `paths` command: reports the selected state paths without decoding config or acquiring state.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -200,8 +200,8 @@ fn refuse(output: &dyn PathsByteOutput, message: &str) -> i32 {
     1
 }
 
-/// Keeps a diagnostic on one line. Every escaped character is a single UTF-16 unit on the JVM, so walking
-/// scalars escapes exactly the same characters.
+/// Keeps a diagnostic on one line. Every escaped character is a single UTF-16 unit, so walking scalars
+/// escapes exactly the characters a UTF-16 walk would.
 fn escape_diagnostic(message: &str) -> String {
     let mut escaped = String::with_capacity(message.len());
     for ch in message.chars() {

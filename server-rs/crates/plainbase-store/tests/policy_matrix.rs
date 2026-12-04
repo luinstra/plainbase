@@ -8,8 +8,8 @@ use std::error::Error;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use plainbase_domain::compat::Clock;
 use plainbase_domain::discussion::IdentityDigest;
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{
     Agent, CredentialError, Human, MintedToken, Principal, SubjectKey, TokenMinter,
@@ -21,8 +21,8 @@ use plainbase_domain::service::{
     ServiceError, WriteClass,
 };
 use plainbase_security::TokenHasher;
-use plainbase_store::sqldelight::{
-    SqlDelightApiTokenRepository, SqlDelightAuditRepository, SqlDelightRoleRepository,
+use plainbase_store::app_db::{
+    SqliteApiTokenRepository, SqliteAuditRepository, SqliteRoleRepository,
 };
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -99,8 +99,8 @@ fn run_case(index: usize, name: &str, check_count: usize) -> Result<(), Box<dyn 
     assert_eq!(case.name, name);
     assert_eq!(case.checks.len(), check_count);
     let db = policy_db::memory_db();
-    let roles = Arc::new(SqlDelightRoleRepository::new(db.clone()));
-    let tokens = Arc::new(SqlDelightApiTokenRepository::new(db.clone()));
+    let roles = Arc::new(SqliteRoleRepository::new(db.clone()));
+    let tokens = Arc::new(SqliteApiTokenRepository::new(db.clone()));
     let clock = Arc::new(FixedClock(
         OffsetDateTime::from_unix_timestamp_nanos(i128::from(corpus.epoch_millis) * 1_000_000)
             .unwrap(),
@@ -110,7 +110,7 @@ fn run_case(index: usize, name: &str, check_count: usize) -> Result<(), Box<dyn 
     let policy = PolicyService::new(
         roles.clone(),
         tokens.clone(),
-        Arc::new(SqlDelightAuditRepository::new(db)),
+        Arc::new(SqliteAuditRepository::new(db)),
         Arc::new(move || {
             PageId::require(&format!(
                 "{prefix}{:012}",

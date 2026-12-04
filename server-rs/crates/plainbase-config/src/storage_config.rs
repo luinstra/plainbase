@@ -1,8 +1,8 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/config/StorageConfig.kt`.
+//! Content storage backend selection and object-storage settings.
 
 use std::fmt;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 
 use crate::PlainbaseConfig;
 
@@ -29,14 +29,14 @@ impl StorageBackend {
     /// Absent and blank values use LOCAL.
     // The config loader reports errors as "<command>: <message>" for commands.
     pub fn parse(raw: Option<&str>) -> Result<Self, StorageBackendError> {
-        // Trim uses the JVM server's whitespace set, which differs from Rust's.
-        let token = kt::trim(raw.unwrap_or(""));
+        // Unlike `str::trim`, U+001C to U+001F count as whitespace and U+0085 does not.
+        let token = compat::trim(raw.unwrap_or(""));
         if token.is_empty() {
             return Ok(Self::Local);
         }
         Self::ENTRIES
             .into_iter()
-            // LOCAL and OBJECT have only ASCII case equivalents in the JDK tables.
+            // LOCAL and OBJECT have no non-ASCII case equivalents, so ASCII folding is enough.
             .find(|backend| token.eq_ignore_ascii_case(backend.name()))
             .ok_or_else(|| StorageBackendError::Unknown {
                 token: token.to_owned(),
@@ -111,7 +111,7 @@ mod tests {
     use crate::config_input_catalog::oracle;
 
     #[test]
-    fn backend_parsing_and_refusals_match_the_jvm_dump() {
+    fn backend_parsing_and_refusals_match_the_oracle_dump() {
         for (raw, expected) in oracle::rows("storage") {
             let actual = match StorageBackend::parse(raw.as_deref()) {
                 Ok(backend) => format!("OK:{backend}"),
@@ -122,7 +122,7 @@ mod tests {
     }
 
     #[test]
-    fn storage_defaults_match_kotlin() {
+    fn storage_defaults_and_missing_credentials_message() {
         assert_eq!(
             StorageConfig::default(),
             StorageConfig {

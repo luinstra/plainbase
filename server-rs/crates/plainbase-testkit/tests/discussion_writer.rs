@@ -14,6 +14,7 @@ use std::thread;
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::Clock;
 use plainbase_domain::content::{ContentRead, TreePath};
 use plainbase_domain::discussion::{
     Actor, Anchor, AnchorSelection, ApplicableUpdate, Author, AuthorKind, BootTombstone,
@@ -29,7 +30,6 @@ use plainbase_domain::discussion::{
 use plainbase_domain::history::{
     Commit, CommitIdentity, CommitOutcome, FileDiff, HistoryChange, HistoryError, HistoryProvider,
 };
-use plainbase_domain::kt::Clock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::principal::{Human, Principal, SubjectKey, discussion_grant_for_tests};
 use plainbase_domain::repository::{Role, RoleRepository};
@@ -42,9 +42,8 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::close_file;
 use plainbase_git::NoOpHistoryProvider;
-use plainbase_store::sqldelight::{
-    DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-    SqlDelightRoleRepository,
+use plainbase_store::app_db::{
+    DatabaseFactory, SqliteApiTokenRepository, SqliteAuditRepository, SqliteRoleRepository,
 };
 use plainbase_testkit::{DiscussionWorld, DiscussionWorldOptions};
 use rusqlite::Connection;
@@ -816,14 +815,14 @@ fn an_author_appearing_after_policy_facts_cannot_be_edited_or_retracted_without_
         for command in [edit(numbered_comment(2), "unauthorized"), retract()] {
             let fixture = WriterFixture::new();
             let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
-            let roles = Arc::new(SqlDelightRoleRepository::new(db.clone()));
+            let roles = Arc::new(SqliteRoleRepository::new(db.clone()));
             roles
                 .upsert("builtin", "u-1", Role::Viewer, WriterClock.now())
                 .unwrap();
             let policy = PolicyService::new(
                 roles,
-                Arc::new(SqlDelightApiTokenRepository::new(db.clone())),
-                Arc::new(SqlDelightAuditRepository::new(db.clone())),
+                Arc::new(SqliteApiTokenRepository::new(db.clone())),
+                Arc::new(SqliteAuditRepository::new(db.clone())),
                 Arc::new(|| page().page_id),
                 Arc::new(WriterClock),
                 true,

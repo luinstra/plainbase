@@ -1,9 +1,9 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/SessionService.kt`.
+//! Server-side human sessions: mint, authenticate and revoke.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::kt::Clock;
+use crate::compat::Clock;
 use crate::principal::{HashCookie, Human, MintedSession, SessionTokenMinter, TokenSecretHasher};
 use crate::repository::{SessionRepository, SessionRow, StoreError};
 
@@ -69,7 +69,7 @@ impl SessionService {
         )
     }
 
-    /// A service with explicit idle and absolute TTLs, Kotlin's `idleTtl` and `absoluteTtl` arguments.
+    /// A service with explicit idle and absolute TTLs.
     pub fn with_ttls(
         minter: Arc<dyn SessionTokenMinter>,
         hasher: Arc<dyn TokenSecretHasher>,
@@ -111,9 +111,9 @@ impl SessionService {
             user_id: user_id.to_owned(),
             csrf_token: minted.csrf_token.to_vec(),
             created_at: now,
-            // Unlike the JVM server, these sums panic past year 9999. There, 9999-12-31T23:59:59Z plus 30 days
-            // is +10000-01-30T23:59:59Z (JVM standard library 2.4.20). Production uses the default TTLs and
-            // system clock, so this mismatch is reachable only within 30 days of year 10000.
+            // These sums panic past year 9999, where Plainbase 0.7 gave 9999-12-31T23:59:59Z plus 30 days as
+            // +10000-01-30T23:59:59Z. Production uses the default TTLs and system clock, so this difference is
+            // reachable only within 30 days of year 10000.
             idle_expires_at: now + self.idle_ttl,
             absolute_expires_at: now + self.absolute_ttl,
             revoked_at: None,
@@ -216,7 +216,7 @@ mod tests {
     use time::OffsetDateTime;
 
     use super::*;
-    use crate::kt::SystemClock;
+    use crate::compat::SystemClock;
     use crate::service::setup_service::tests::{FakeSessionMinter, FakeStore, Sha256Hasher};
 
     const HOUR: Duration = Duration::from_secs(60 * 60);
@@ -232,11 +232,11 @@ mod tests {
     }
 
     fn t0() -> OffsetDateTime {
-        // Kotlin `Instant.fromEpochMilliseconds(1_700_000_000_000)`.
+        // 1_700_000_000_000 ms after the epoch.
         OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap()
     }
 
-    /// Kotlin `withService`: the service with 7-day idle and 30-day absolute TTLs over a fresh store, the store, and the
+    /// The service with 7-day idle and 30-day absolute TTLs over a fresh store, the store, and the
     /// handle that moves the clock.
     fn with_service(
         start: OffsetDateTime,
@@ -254,7 +254,7 @@ mod tests {
         (service, repo, instant)
     }
 
-    // SessionServiceTest.kt
+    // Session lifecycle.
 
     #[test]
     fn mint_then_authenticate_resolves_to_human_builtin_user_id() -> Result<(), StoreError> {
@@ -324,7 +324,7 @@ mod tests {
         Ok(())
     }
 
-    // ConcurrentRevokeSessionTest.kt
+    // Concurrent revoke.
 
     /// A repository whose `touch_if_active` always reports "no longer active": the lost-race linearization point.
     struct RaceLosingRepo(Arc<FakeStore>);

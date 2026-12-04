@@ -1,8 +1,6 @@
-//! Ports of the bundle DR tests over a real git and the hybrid object fixture, from
-//! `server/src/test/kotlin/com/plainbase/frameworks/git/GitBundleDrGitStateTest.kt` and `GitBundleDrShipTest.kt`, with
-//! Rust-only tests for the restore fetch's panic path, a failing reconcile resolver, the reconcile's ship, close
-//! joining a running scheduled ship, an alarm action that runs after close, refused alarm schedules, and a failed ship
-//! whose log subscriber panics.
+//! The bundle DR's git state and ship cadence over a real git and the hybrid object fixture, including the restore
+//! fetch's panic path, a failing reconcile resolver, the reconcile's ship, close joining a running scheduled ship, an
+//! alarm action that runs after close, refused alarm schedules, and a failed ship whose log subscriber panics.
 
 #[path = "../../plainbase-objectstore/tests/support/fake_object_store.rs"]
 pub mod fake_object_store;
@@ -29,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_git::{
     GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks, GitState,
@@ -69,7 +67,7 @@ fn install_fake_git(dir: &Path, script: &str) -> PathBuf {
 fn raw_git(root: &Path, args: &[&OsStr]) -> String {
     let output = raw_git_command(root, args).output().unwrap();
     assert!(output.status.success(), "git {args:?} failed: {output:?}");
-    kt::decode_to_string(&output.stdout)
+    compat::decode_to_string(&output.stdout)
 }
 
 fn porcelain_status(root: &Path) -> String {
@@ -229,7 +227,7 @@ fn restore_a_complete_but_unreadable_mirror_dubious_ownership_aborts_the_boot_ne
 
     assert!(error.to_string().contains("ownership"));
     // Also the whole operator text, which startup prints as its refusal.
-    let mirror_root = kt::decode_to_string(hybrid.mirror_root.as_os_str().as_encoded_bytes());
+    let mirror_root = compat::decode_to_string(hybrid.mirror_root.as_os_str().as_encoded_bytes());
     assert_eq!(
         error.to_string(),
         UNREADABLE_MIRROR_REFUSAL
@@ -277,10 +275,10 @@ fn hole_a_blocking_4_reconcile_force_removes_a_tip_file_absent_from_authority_in
     assert_eq!(oracle.tree_paths(&oracle.commit("HEAD")), ["keep.md"]);
 
     // The live index was resynced after the reconcile's ref mutation, so `git status` shows no phantom differences.
-    assert_eq!(kt::trim(&porcelain_status(&hybrid.mirror_root)), "");
+    assert_eq!(compat::trim(&porcelain_status(&hybrid.mirror_root)), "");
 }
 
-// Not in the Kotlin suite: the restore fetch contains a panic as it contains an error. The stale tmp bundle is
+// The restore fetch contains a panic as it contains an error. The stale tmp bundle is
 // deleted, the boot refusal carries the panic's text, and no repo is initialized.
 #[test]
 fn a_panicking_bundle_fetch_deletes_the_tmp_bundle_and_refuses_the_boot_with_the_panic_text() {
@@ -308,7 +306,7 @@ fn a_panicking_bundle_fetch_deletes_the_tmp_bundle_and_refuses_the_boot_with_the
     assert!(!hybrid.mirror_root.join(".git").exists());
 }
 
-// Not in the Kotlin suite: a reconcile whose repo path resolver cannot answer propagates that failure. The temp index
+// A reconcile whose repo path resolver cannot answer propagates that failure. The temp index
 // is deleted, HEAD does not move and the restore-pending sentinel stays, so the next boot owes the reconcile again.
 #[test]
 fn a_failing_reconcile_resolver_propagates_with_the_temp_index_deleted_and_the_sentinel_kept() {
@@ -386,8 +384,7 @@ fn cadence_record_commit_ships_on_the_first_commit_defers_2_19_ships_at_the_20_c
     }
     assert_eq!(alarm.delays(), [SHIP_MAX_LATENCY_MILLIS]);
     assert_eq!(alarm.accepted(), 1);
-    // The 19th deferred commit: still armed, no re-arm. The JVM test compared the stored action's identity; one
-    // schedule in all says the same.
+    // The 19th deferred commit: still armed, no re-arm, so there is one schedule in all.
     assert!(!bundle_dr.record_commit());
     assert_eq!(alarm.delays().len(), 1);
 
@@ -401,7 +398,7 @@ fn cadence_record_commit_ships_on_the_first_commit_defers_2_19_ships_at_the_20_c
     bundle_dr.close().unwrap();
 }
 
-// Not in the Kotlin suite: a reconcile that lands a commit ships the refreshed bundle on the calling thread before it
+// A reconcile that lands a commit ships the refreshed bundle on the calling thread before it
 // returns, and says so at INFO. The bucket's bundle then names the reconcile commit.
 #[test]
 fn a_landed_reconcile_commit_ships_the_refreshed_bundle_before_reconcile_returns() {
@@ -445,7 +442,7 @@ fn a_landed_reconcile_commit_ships_the_refreshed_bundle_before_reconcile_returns
     );
 }
 
-// Not in the Kotlin suite: close waits for a scheduled ship already running on the ship worker, and once closed a
+// Close waits for a scheduled ship already running on the ship worker, and once closed a
 // commit dispatches nothing.
 #[test]
 fn close_joins_an_in_flight_scheduled_ship_and_a_later_commit_is_not_dispatched() {
@@ -501,7 +498,7 @@ fn close_joins_an_in_flight_scheduled_ship_and_a_later_commit_is_not_dispatched(
     assert!(!bundle_dr.record_commit());
 }
 
-// Not in the Kotlin suite: a debounce action that runs after close, as an alarm can fire late, dispatches no ship.
+// A debounce action that runs after close, as an alarm can fire late, dispatches no ship.
 #[test]
 fn an_alarm_action_that_runs_after_close_dispatches_no_ship() {
     let hybrid = HybridFixture::default();
@@ -560,7 +557,7 @@ impl tracing::Subscriber for PanickingSubscriber {
     fn exit(&self, _: &tracing::span::Id) {}
 }
 
-// Not in the Kotlin suite: a failed ship whose warning panics in the log subscriber still releases its reservation and
+// A failed ship whose warning panics in the log subscriber still releases its reservation and
 // arms its retry, so the cadence cannot wedge with a ship reserved forever.
 #[test]
 fn a_panicking_log_subscriber_on_a_failed_ship_still_releases_the_reservation_and_arms_the_retry() {
@@ -589,8 +586,8 @@ fn a_panicking_log_subscriber_on_a_failed_ship_still_releases_the_reservation_an
     assert!(bundle_dr.record_commit());
 }
 
-// Not in the Kotlin suite: a commit whose debounce schedule the alarm refuses leaves the cadence disarmed and logs it,
-// so the next commit schedules again. The JVM server stayed armed and scheduled nothing.
+// A commit whose debounce schedule the alarm refuses leaves the cadence disarmed and logs it,
+// so the next commit schedules again instead of staying armed with nothing scheduled.
 #[test]
 fn a_refused_debounce_schedule_on_a_commit_disarms_and_logs_so_the_next_commit_schedules_again() {
     let hybrid = HybridFixture::default();
@@ -620,7 +617,7 @@ fn a_refused_debounce_schedule_on_a_commit_disarms_and_logs_so_the_next_commit_s
     );
 }
 
-// Not in the Kotlin suite: after a refused dispatch releases the reservation, a refused retry schedule leaves the
+// After a refused dispatch releases the reservation, a refused retry schedule leaves the
 // cadence disarmed and logs it, so the next commit schedules again.
 #[test]
 fn a_refused_retry_schedule_after_a_rejected_dispatch_disarms_and_logs_so_the_next_commit_schedules_again()
@@ -661,7 +658,7 @@ fn a_refused_retry_schedule_after_a_rejected_dispatch_disarms_and_logs_so_the_ne
     );
 }
 
-// Not in the Kotlin suite: a failed ship whose retry schedule the alarm refuses leaves the cadence disarmed and logs it,
+// A failed ship whose retry schedule the alarm refuses leaves the cadence disarmed and logs it,
 // so the next commit schedules again; and a debounce action accepted before the refusal still ships when it runs.
 #[test]
 fn a_refused_retry_schedule_after_a_failed_ship_disarms_and_logs_and_an_earlier_debounce_action_still_ships()

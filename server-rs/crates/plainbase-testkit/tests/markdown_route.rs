@@ -7,9 +7,9 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
 use http::{HeaderName, HeaderValue, Method, Request, StatusCode, header};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
 use plainbase_domain::history::{Commit, FileDiff};
-use plainbase_domain::kt;
 use plainbase_domain::page::{IndexedPage, PageId, PageIndex};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::render::RenderedPage;
@@ -61,7 +61,7 @@ pub fn has_header_token(response: &Response, name: HeaderName, expected: &str) -
         .get_all(name)
         .iter()
         .flat_map(|value| value.to_str().expect("text header value").split(','))
-        .any(|token| kt::trim(token).eq_ignore_ascii_case(expected))
+        .any(|token| compat::trim(token).eq_ignore_ascii_case(expected))
 }
 
 pub async fn markdown_body(response: Response) -> Result<Bytes, BoxError> {

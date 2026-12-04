@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/DetachedRoots.kt`.
+//! The boot-time detached-root verdict: root names that hold bindings but are missing from the configuration.
 
 use indexmap::IndexSet;
 
@@ -16,7 +16,7 @@ use crate::root::RootName;
 #[derive(Debug)]
 pub struct DetachedRoots;
 
-/// The verdict of [`DetachedRoots::evaluate`]. Kotlin `DetachedRoots.Verdict`.
+/// The verdict of [`DetachedRoots::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// No detached bindings (including the empty id_map).
@@ -30,10 +30,10 @@ pub enum Verdict {
 }
 
 impl DetachedRoots {
-    /// Kotlin `evaluate`: `bound_roots - configured` in the order `bound_roots` holds it. The verdict is
-    /// `AllDetached` when that difference is the whole bound set.
+    /// `bound_roots - configured`, in the order `bound_roots` holds it. The verdict is `AllDetached` when that
+    /// difference is the whole bound set.
     pub fn evaluate(bound_roots: &IndexSet<RootName>, configured: &IndexSet<RootName>) -> Verdict {
-        // Kotlin `boundRoots - configured` keeps `boundRoots` order in the verdict; the IndexSet keeps it too.
+        // The verdict keeps `bound_roots` order.
         let detached: IndexSet<RootName> = bound_roots
             .iter()
             .filter(|name| !configured.contains(*name))
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn the_synthesized_config_shape_main_bound_main_configured_is_clean_every_migrated_legacy_db() {
-        // The Kotlin test's `main` is `RootName.PRIMARY`, which is `docs` in both trees.
+        // `main` in the name is the primary root, `RootName::PRIMARY`, which is `docs`.
         assert_eq!(
             DetachedRoots::evaluate(&names(&["docs"]), &names(&["docs"])),
             Verdict::Clean

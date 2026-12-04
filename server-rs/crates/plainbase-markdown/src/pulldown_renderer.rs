@@ -11,8 +11,8 @@
 
 use crate::autolink;
 use plainbase_domain::{
+    compat,
     content::TreePath,
-    kt,
     model::{LinkOutcome, PageLink},
     page::{FrontmatterBlock, Heading, PageIndexView},
     render::{
@@ -112,7 +112,10 @@ fn page_body(source: &[u8]) -> (Cow<'_, str>, Option<usize>) {
     let body = source.get(start..).unwrap_or_default();
     let valid = std::str::from_utf8(body);
     let ranges = valid.is_ok() && i32::try_from(source.len()).is_ok();
-    let text = valid.map_or_else(|_| Cow::Owned(kt::decode_to_string(body)), Cow::Borrowed);
+    let text = valid.map_or_else(
+        |_| Cow::Owned(compat::decode_to_string(body)),
+        Cow::Borrowed,
+    );
     (text, ranges.then_some(start))
 }
 

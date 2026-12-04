@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/DiscussionModel.kt`.
+//! Discussion participants, statuses and page references.
 
 use crate::content::TreePath;
 use crate::page::PageId;
@@ -12,7 +12,7 @@ pub enum AuthorKind {
 }
 
 impl AuthorKind {
-    /// Kotlin `entries`, in declaration order.
+    /// Every kind, in declaration order.
     pub const ENTRIES: [AuthorKind; 3] =
         [AuthorKind::Human, AuthorKind::Agent, AuthorKind::Anonymous];
 
@@ -46,7 +46,7 @@ pub enum DiscussionStatus {
 }
 
 impl DiscussionStatus {
-    /// Kotlin `entries`, in declaration order.
+    /// Every status, in declaration order.
     pub const ENTRIES: [DiscussionStatus; 2] = [DiscussionStatus::Open, DiscussionStatus::Resolved];
 
     pub fn wire(self) -> &'static str {

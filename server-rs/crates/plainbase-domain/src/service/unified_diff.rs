@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/UnifiedDiff.kt`.
+//! The PB-DIFF-1 unified review diff, a bounded Myers line diff.
 
 /// The PB-DIFF-1 review diff of `proposed` against `base`.
 ///
@@ -13,11 +13,10 @@ pub fn unified_diff(base: &[u8], proposed: &[u8]) -> String {
     if base == proposed {
         return String::new();
     }
-    // Decode malformed UTF-8 with the JVM replacement count and preserve a BOM as content. The shared decoder
-    // matches the JDK on every one-, two- and three-byte sequence, including ED A0..BF encoded surrogates,
-    // which `from_utf8_lossy` replaces per byte.
-    let base_text = crate::kt::decode_to_string(base);
-    let proposed_text = crate::kt::decode_to_string(proposed);
+    // Decode malformed UTF-8 with the Plainbase 0.7 replacement count and preserve a BOM as content. The shared
+    // decoder replaces an ED A0..BF encoded surrogate with one U+FFFD, where `from_utf8_lossy` replaces per byte.
+    let base_text = crate::compat::decode_to_string(base);
+    let proposed_text = crate::compat::decode_to_string(proposed);
     let base_lines = split_lines(&base_text);
     let proposed_lines = split_lines(&proposed_text);
 
@@ -100,9 +99,9 @@ fn myers(a: &[&str], b: &[&str]) -> Option<Vec<Edit>> {
     }
     let max = n + m;
     let offset = max as isize;
-    // At about 2^30 lines (at least about 1 GiB of text), the JVM frontier-size calculation overflows and
-    // allocation throws. Here `usize` does not overflow: `cap` is zero, but the frontier and one trace clone
-    // still need about 16 GiB. Allocation failure aborts; otherwise the caller gets a replace-everything hunk.
+    // At about 2^30 lines (at least about 1 GiB of text), `usize` does not overflow: `cap` is zero, but the
+    // frontier and one trace clone still need about 16 GiB. Allocation failure aborts; otherwise the caller gets a
+    // replace-everything hunk.
     let cap = (MAX_TRACE_INTS / (2 * max as u64 + 1)).min(max as u64) as usize;
     let idx = |k: isize| (offset + k) as usize;
     let (ni, mi) = (n as isize, m as isize);
@@ -218,13 +217,13 @@ fn coalesce(script: &[Edit]) -> Vec<Hunk> {
     let Some((&first, rest)) = changed.split_first() else {
         return Vec::new();
     };
-    // Script indices, not text offsets: Kotlin's `lastIndex` is a list position here.
+    // Script indices, not text offsets: `last` is a position in the script.
     let last = script.len() - 1;
     let mut hunks = Vec::new();
     let mut start = first.saturating_sub(CONTEXT);
     let mut end = (first + CONTEXT).min(last);
     for &index in rest {
-        // Kotlin `index - CONTEXT <= end + 1`, rearranged so that `usize` cannot underflow.
+        // `index - CONTEXT <= end + 1`, rearranged so that `usize` cannot underflow.
         if index <= end + 1 + CONTEXT {
             end = (index + CONTEXT).min(last);
         } else {
@@ -328,8 +327,8 @@ fn split_lines(text: &str) -> Lines<'_> {
             ends_with_newline: false,
         };
     }
-    // The final LF occupies one byte and one UTF-16 unit, so suffix removal matches the JVM server.
-    // Split only on LF: a bare CR stays in its line, whereas `kt::lines` would split there.
+    // The final LF occupies one byte and one UTF-16 unit, so suffix removal drops exactly that character.
+    // Split only on LF: a bare CR stays in its line, whereas `compat::lines` would split there.
     let (body, ends_with_newline) = match text.strip_suffix('\n') {
         Some(body) => (body, true),
         None => (text, false),
@@ -388,8 +387,7 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig {
             cases: 300,
-            // A fixed seed makes every run draw the same inputs. Kotlin's seed (20260623) does not carry over:
-            // proptest's RNG is not Kotlin's, so the concrete inputs differ from the Kotlin run.
+            // A fixed seed makes every run draw the same inputs.
             rng_seed: RngSeed::Fixed(20_260_623),
             failure_persistence: None,
             ..ProptestConfig::default()
@@ -487,8 +485,8 @@ mod tests {
         assert!(diff.contains("@@ "));
     }
 
-    // The next six tests each repeat a Kotlin route test's diff assertion on the base and proposed bytes that test
-    // sends through `ProposalService`, except where a comment says otherwise.
+    // The next six tests each check the diff of the base and proposed bytes a proposal route sends through
+    // `ProposalService`, except where a comment says otherwise.
 
     #[test]
     fn the_proposal_route_round_trip_edit_diff_shows_the_new_line() {
@@ -532,7 +530,7 @@ mod tests {
 
     #[test]
     fn a_surrogate_sequence_decodes_to_one_replacement_so_the_lines_match() {
-        // The JDK decodes ED A0 80 to one U+FFFD, so both decoded line arrays are equal and the diff takes the
+        // ED A0 80 decodes to one U+FFFD, so both decoded line arrays are equal and the diff takes the
         // final-newline-only path.
         let base = b"a\n\xED\xA0\x80\nb\n";
         let proposed = "a\n\u{FFFD}\nb\n".as_bytes();
@@ -554,7 +552,7 @@ mod tests {
 
     #[test]
     fn seven_unchanged_lines_between_changes_start_two_hunks() {
-        // The Kotlin rule merges runs separated by at most 2 * CONTEXT (6) unchanged lines. Seven does not merge.
+        // The rule merges runs separated by at most 2 * CONTEXT (6) unchanged lines. Seven does not merge.
         let base = "x\n1\n2\n3\n4\n5\n6\n7\ny\n";
         let proposed = "1\n2\n3\n4\n5\n6\n7\n";
         assert_eq!(
@@ -609,7 +607,7 @@ mod tests {
         assert_eq!(unified_diff(bytes, bytes), "");
     }
 
-    /// Reads a golden from the Kotlin test resources in place. Kotlin reads them from the classpath.
+    /// Reads a golden in place from the checked-in test resources.
     fn golden(file: &str) -> Vec<u8> {
         let path = format!(
             "{}/../../../server/src/test/resources/golden/diff/{file}",
@@ -621,7 +619,7 @@ mod tests {
     fn assert_canonical(name: &str) {
         let base = golden(&format!("{name}.base"));
         let proposed = golden(&format!("{name}.proposed"));
-        let expected = crate::kt::decode_to_string(&golden(&format!("{name}.diff")));
+        let expected = crate::compat::decode_to_string(&golden(&format!("{name}.diff")));
         assert_eq!(unified_diff(&base, &proposed), expected);
     }
 
@@ -629,8 +627,8 @@ mod tests {
     /// the patch applied to the base reproduces the proposed text.
     fn assert_invariants(base: &[u8], proposed: &[u8]) {
         let diff = unified_diff(base, proposed);
-        let base_decoded = crate::kt::decode_to_string(base);
-        let proposed_decoded = crate::kt::decode_to_string(proposed);
+        let base_decoded = crate::compat::decode_to_string(base);
+        let proposed_decoded = crate::compat::decode_to_string(proposed);
         if base_decoded == proposed_decoded {
             assert_eq!(diff, "");
             return;
@@ -686,7 +684,7 @@ mod tests {
                     continue;
                 }
                 let next_is_marker = i < lines.len() && lines[i] == ORACLE_MARKER;
-                // The prefix is one ASCII byte, so the byte slice below is the Kotlin `substring(1)`.
+                // The prefix is one ASCII byte, so slicing from byte 1 drops exactly the prefix.
                 match body_line.as_bytes().first() {
                     Some(b' ') => {
                         result.push(&body_line[1..]);
@@ -735,7 +733,7 @@ mod tests {
         out
     }
 
-    /// Parses `@@ -<a>,<b> +<c>,<d> @@` with ASCII digits only, as Kotlin's `\d` matches. Returns the base start
+    /// Parses `@@ -<a>,<b> +<c>,<d> @@` with ASCII digits only. Returns the base start
     /// `a`, the base count `b` and the proposed count `d`. The proposed start `c` is matched but not used.
     fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize)> {
         let rest = line.strip_prefix("@@ -")?;

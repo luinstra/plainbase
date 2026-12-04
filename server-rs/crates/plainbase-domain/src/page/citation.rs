@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/page/Citation.kt`.
+//! The frozen citation object embedded in every page payload (PB-REST-1).
 
 use crate::content::TreePath;
 use crate::page::PageId;
@@ -30,9 +30,8 @@ pub struct Citation {
 }
 
 impl Citation {
-    /// The citation URI: `plainbase://{root}/{page_id}["#"heading_id]"@"ref` (root-qualified). Kotlin computes it once
-    /// at construction from immutable fields; here it is derived from the fields on each call, so a changed field gives
-    /// the URI that Kotlin's `copy` would.
+    /// The citation URI: `plainbase://{root}/{page_id}["#"heading_id]"@"ref` (root-qualified), derived from the
+    /// fields on each call, so it always matches them.
     pub fn uri(&self) -> String {
         let mut uri = format!("plainbase://{}/{}", self.root.value(), self.page_id.value());
         if let Some(heading_id) = &self.heading_id {

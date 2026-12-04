@@ -5,7 +5,7 @@ use std::{ffi::OsString, sync::Arc};
 use plainbase_cli::cli::AdminCommand;
 use plainbase_config::PlainbaseConfig;
 use plainbase_domain::repository::{Role, RoleRepository};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightRoleRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteRoleRepository};
 
 #[path = "support/command.rs"]
 pub mod command;
@@ -29,7 +29,7 @@ pub fn with_config(test: impl FnOnce(&PlainbaseConfig)) {
 /// Reopens the real database to observe the role the command persisted.
 pub fn role_of(config: &PlainbaseConfig, issuer: &str, external_id: &str) -> Option<Role> {
     let database = Arc::new(DatabaseFactory::create_driver(&config.app_database_path()).unwrap());
-    let role = SqlDelightRoleRepository::new(Arc::clone(&database)).role_of(issuer, external_id);
+    let role = SqliteRoleRepository::new(Arc::clone(&database)).role_of(issuer, external_id);
     database.close().unwrap();
     role.unwrap()
 }

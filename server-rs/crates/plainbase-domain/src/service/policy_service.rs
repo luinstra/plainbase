@@ -1,19 +1,17 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/PolicyService.kt`.
-//!
 //! `PolicyService`, the authorization choke point and the only production grant mint, with its private
 //! `DiscussionOwnership`; the authorization vocabulary `Action`, `DiscussionAction`, `DenyReason`, `AccessDenied` and
-//! `RootUnavailable`; and the Rust-only `ServiceError`, `RootStoreError` and `GrantMint` (the grant-mint capability).
+//! `RootUnavailable`; and `ServiceError`, `RootStoreError` and `GrantMint` (the grant-mint capability).
 
 use std::error::Error;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::compat::Clock;
 use crate::discussion::{
     DiscussionCountError, DiscussionPersistenceFailure, IdentityDigest, IdentityDigestError,
     RowReadError,
 };
 use crate::history::HistoryError;
-use crate::kt::Clock;
 use crate::principal::{
     ApproveGrant, CreateGrant, CredentialError, DiscussionGrant, EditGrant, ManageGrant, Principal,
     SubjectKey,
@@ -87,7 +85,7 @@ impl std::fmt::Debug for PolicyService {
 
 impl PolicyService {
     /// `discussions_enabled_of` is required so every composition explicitly wires the registry flag; a default could
-    /// silently bypass configuration. The other two root predicates start at Kotlin's defaults (every root editable,
+    /// silently bypass configuration. The other two root predicates start at their defaults (every root editable,
     /// none object-backed); [`PolicyService::with_editable_of`] and [`PolicyService::with_object_backend_of`] replace
     /// them.
     pub fn new(
@@ -114,7 +112,7 @@ impl PolicyService {
 
     /// Whether a root permits page-mutation writes (ADR-0011): the registry's `editable` flag, wired as a narrow
     /// function so this domain service never holds the registry. Fails CLOSED on an unknown name (defense in depth
-    /// behind the wire-level `invalid_root` check). Kotlin defaults it to always-true, the single-root semantics, so a
+    /// behind the wire-level `invalid_root` check). It defaults to always-true, the single-root semantics, so a
     /// single-root construction stays terse and inert.
     pub fn with_editable_of(
         self,
@@ -126,7 +124,7 @@ impl PolicyService {
         }
     }
 
-    /// Whether a root is object-backed, where discussions are unsupported. Kotlin defaults it to always-false.
+    /// Whether a root is object-backed, where discussions are unsupported. It defaults to always-false.
     pub fn with_object_backend_of(
         self,
         object_backend_of: impl Fn(&RootName) -> bool + Send + Sync + 'static,
@@ -332,7 +330,7 @@ impl PolicyService {
     }
 
     /// The discussion read gate. Not audited. Returns the root's topology refusal, if any, for the caller to apply;
-    /// with `preview`, fails with it instead. Kotlin defaults `preview` to false.
+    /// with `preview`, fails with it instead.
     pub fn check_discussion_read(
         &self,
         principal: &Principal,
@@ -385,8 +383,8 @@ impl PolicyService {
     /// general facade-level deny primitive). Audit stays in this ONE choke point: the denial records exactly one denied
     /// row, like a matrix deny, and never mints a grant the caller would then refuse.
     ///
-    /// Kotlin returns `Nothing` and defaults `reason` to POLICY. This returns the failure for the caller to raise:
-    /// `Denied` once the row is written, or `Internal` when the row could not be written.
+    /// Returns the failure for the caller to raise: `Denied` once the row is written, or `Internal` when the row could
+    /// not be written.
     // The guarded proposal facade propagates this failure from its editable check during approval.
     // The proposal route maps the denial to 403 `root_not_editable`; the caller must return it, not drop it.
     #[must_use]
@@ -456,7 +454,7 @@ impl PolicyService {
     }
 
     /// Record the DENIED decision row, then fail: the ONE deny path, so every deny audits exactly once. A row that
-    /// cannot be written is the failure instead, as Kotlin's throwing `record` replaces the `AccessDenied`.
+    /// cannot be written is the failure instead, replacing the `AccessDenied`.
     #[must_use]
     fn denied(
         &self,
@@ -638,7 +636,7 @@ pub enum DiscussionAction {
 }
 
 impl DiscussionAction {
-    /// Kotlin `auditAction`: the [`Action`] the decision row records.
+    /// The [`Action`] the decision row records.
     pub const fn audit_action(self) -> Action {
         match self {
             DiscussionAction::Start
@@ -656,9 +654,8 @@ impl DiscussionAction {
 /// The capability every grant constructor takes (`crate::principal::EditGrant::new` and the other four).
 ///
 /// Its field is private, so only this module can build one, and `PolicyService`, which lives here, is the only
-/// production mint site. Kotlin keeps that rule with `internal` grant constructors plus a source scan over production
-/// files (GrantUnforgeabilityTest); here the compiler holds it. `#![forbid(unsafe_code)]` stops this crate from
-/// forging one with `transmute`.
+/// production mint site; the compiler holds that rule. `#![forbid(unsafe_code)]` stops this crate from forging one with
+/// `transmute`.
 // No Clone, Copy or Default: each would hand out a mint.
 #[derive(Debug)]
 pub struct GrantMint {
@@ -684,7 +681,7 @@ pub enum DenyReason {
 }
 
 impl DenyReason {
-    /// The Kotlin enum name, as the `AccessDenied` message renders it.
+    /// The upper-snake-case name the `AccessDenied` message renders.
     pub const fn name(self) -> &'static str {
         match self {
             DenyReason::Policy => "POLICY",
@@ -701,8 +698,8 @@ impl DenyReason {
 /// cannot accidentally ignore a deny and still get a grant: there is no grant on this path.
 ///
 /// `reason` distinguishes the role x action matrix deny ([`DenyReason::Policy`], the 401/403) from the per-root
-/// topology denies (read-only, unsupported backend, or configured-disabled discussions, all 403). Kotlin defaults it to
-/// `POLICY`; callers here pass it explicitly.
+/// topology denies (read-only, unsupported backend, or configured-disabled discussions, all 403). Callers always pass
+/// it explicitly.
 // HTTP maps denials to 401 or 403, checking reason before principal. The guarded read facade turns a denial
 // into a null answer; MCP returns a denied result.
 #[derive(Debug, Clone)]
@@ -747,8 +744,8 @@ fn principal_class_name(principal: &Principal) -> &'static str {
 /// stops availability leaking to an unauthenticated prober: authn precedes topology on every surface.
 ///
 /// `reason` is the TYPED health vocabulary, never a free-text string; the wire token is derived at the mapping sites
-/// so the 503 envelope and the `/healthz` payload speak the same words. (It is `reason`, not `cause`: Kotlin's
-/// `Throwable.cause`, like `Error::source` here, is the chained failure, and it means something else entirely.)
+/// so the 503 envelope and the `/healthz` payload speak the same words. (It is `reason`, not `cause`: a cause, like
+/// `Error::source`, is the chained failure, and it means something else entirely.)
 // Raised by root-backed stores, root-loss classification, index reads, write pipelines and facade availability
 // gates. HTTP maps it to 503 `root_unavailable`, the root-content route serves the shell, MCP returns an
 // unavailable result, and the adoption command prints it.
@@ -772,7 +769,7 @@ impl fmt::Display for RootUnavailable {
 impl Error for RootUnavailable {}
 
 /// A failure of a facade or request-path service. Each condition an edge answers differently is its own top-level
-/// variant; every other failure is `Internal`, which the edges answer as Kotlin's catch-all does (REST 500
+/// variant; every other failure is `Internal`, which the edges answer with their catch-all (REST 500
 /// `internal_error`, MCP `internal`). Edge matches on this enum list every variant, so a new one fails to compile
 /// there.
 #[derive(Debug, thiserror::Error)]
@@ -897,9 +894,8 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite.
     #[test]
-    fn action_and_deny_reason_names_are_the_kotlin_enum_names() {
+    fn action_and_deny_reason_names_are_upper_snake_case() {
         let actions = [
             Action::Read,
             Action::Edit,
@@ -950,7 +946,7 @@ mod tests {
         }
     }
 
-    // Preserve the JVM denial-message format.
+    // Preserve the Plainbase 0.7 denial-message format.
     #[test]
     fn the_access_denied_message_names_the_principal_kind_and_the_reason() {
         let denied = |principal: Principal, reason: DenyReason| AccessDenied {
@@ -980,7 +976,7 @@ mod tests {
         );
     }
 
-    // Preserve the JVM root-unavailable message format.
+    // Preserve the Plainbase 0.7 root-unavailable message format.
     #[test]
     fn the_root_unavailable_message_names_the_root_and_the_cause() {
         assert_eq!(
@@ -997,7 +993,6 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn access_denied_lifts_to_denied() {
         let denied = AccessDenied {
@@ -1020,7 +1015,6 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn root_unavailable_lifts_to_root_unavailable() {
         let lifted = ServiceError::from(vanished(notes()));
@@ -1033,7 +1027,6 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn absence_unverified_lifts_to_absence_unverified() {
         let target = RootedPath {
@@ -1046,7 +1039,6 @@ mod tests {
         );
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn ambiguous_page_id_lifts_to_ambiguous_page_id() {
         let ambiguous = AmbiguousPageId {
@@ -1058,14 +1050,12 @@ mod tests {
         assert!(matches!(&lifted, ServiceError::AmbiguousPageId(a) if a.candidates.len() == 2));
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn discussion_read_failed_lifts_to_discussion_read_failed() {
         let lifted = ServiceError::from(DiscussionReadFailed::new(notes(), "unsynced"));
         assert!(matches!(&lifted, ServiceError::DiscussionReadFailed(f) if f.reason == "unsynced"));
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_refused_discussion_displays_its_code() {
         let refused = ServiceError::DiscussionRefused(DiscussionRefusal {
@@ -1076,7 +1066,6 @@ mod tests {
         assert_eq!(refused.to_string(), "discussion_resolved");
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn a_store_unavailable_lifts_through_question_mark_to_root_unavailable() {
         fn store_call() -> Result<(), RootStoreError> {
@@ -1102,7 +1091,7 @@ mod tests {
         ));
     }
 
-    // Not in the Kotlin suite. A route that maps the git adapter's unknown revision to 404 finds it by walking the
+    // A route that maps the git adapter's unknown revision to 404 finds it by walking the
     // source chain of `Internal`, so the conversion must keep the adapter's error reachable.
     #[test]
     fn an_internal_history_failure_keeps_the_adapter_error_on_the_source_chain() {
@@ -1122,7 +1111,6 @@ mod tests {
         assert_eq!(adapter.to_string(), "unknown revision");
     }
 
-    // Not in the Kotlin suite.
     #[test]
     fn every_other_port_failure_is_internal_with_its_text_kept() {
         let internal = |failure: ServiceError| match failure {
@@ -1155,11 +1143,11 @@ mod tests {
         );
     }
 
-    // The PolicyServiceTest, CheckApproveMatrixTest and DiscussionPolicyTest ports run over in-memory tables in place
-    // of SQLDelight on in-memory SQLite, as the SetupServiceTest port does: `FakeStore`'s role table mirrors
-    // `SubjectRole.sq`, `FakeTokens` mirrors `ApiTokens.sq` and `FakeAudit` mirrors `AuditLog.sq`.
+    // The policy, approve-matrix and discussion-policy tests run over in-memory tables, as the setup service tests do:
+    // `FakeStore`'s role table mirrors `SubjectRole.sq`, `FakeTokens` mirrors `ApiTokens.sq` and `FakeAudit` mirrors
+    // `AuditLog.sq`.
 
-    /// Kotlin `Instant.fromEpochMilliseconds(1_700_000_000_000)`.
+    /// The fixed test instant, 1_700_000_000_000 ms after the epoch.
     fn now() -> OffsetDateTime {
         OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap()
     }
@@ -1277,7 +1265,7 @@ mod tests {
         }
     }
 
-    /// The Kotlin tests' `TokenMinter` object: a fixed id, `pb_x`, and a 32-byte hash of one repeated byte.
+    /// A [`TokenMinter`] with a fixed id, `pb_x`, and a 32-byte hash of one repeated byte.
     struct FixedMinter {
         id: String,
         hash_byte: u8,
@@ -1293,12 +1281,12 @@ mod tests {
         }
     }
 
-    /// Kotlin `IdProvider { PageId.of("0190aaaa-bbbb-7ccc-8ddd-%012d".format(n++))!! }`.
+    /// Serial ids `0190aaaa-bbbb-7ccc-8ddd-{n:012}`, starting at 0.
     fn serial_ids() -> Arc<dyn IdProvider> {
         ids_from("0190aaaa-bbbb-7ccc-8ddd-", 0)
     }
 
-    /// Kotlin `TestIdProvider()`.
+    /// Serial ids `01900000-0000-7000-8000-{n:012}`, starting at 1.
     fn test_ids() -> Arc<dyn IdProvider> {
         ids_from("01900000-0000-7000-8000-", 1)
     }
@@ -1311,7 +1299,7 @@ mod tests {
         })
     }
 
-    /// One in-memory app database, as each Kotlin test opens with `DatabaseFactory.createInMemoryDriver()`.
+    /// One in-memory app database per test.
     struct World {
         roles: Arc<FakeStore>,
         tokens: Arc<FakeTokens>,
@@ -1327,7 +1315,7 @@ mod tests {
             }
         }
 
-        /// Kotlin `PolicyService(roles, tokens, audit, ids, clock, enforced, discussionsEnabledOf = { true })`.
+        /// A policy over this world with discussions enabled in every root.
         fn policy(&self, ids: &Arc<dyn IdProvider>, enforced: bool) -> PolicyService {
             self.policy_with(ids, enforced, |_| true)
         }
@@ -1355,7 +1343,7 @@ mod tests {
                 .unwrap();
         }
 
-        /// A real token row minted through `ApiTokenService`, as the Kotlin `seedAgent` and `agent` helpers do.
+        /// An agent backed by a real token row minted through `ApiTokenService`.
         fn agent(&self, id: &str, mode: AgentMode, hash_byte: u8) -> Principal {
             let minter = FixedMinter {
                 id: id.to_owned(),
@@ -1382,14 +1370,14 @@ mod tests {
             self.audit.recent(limit).unwrap()
         }
 
-        /// Kotlin `audit.recent(1).single()`.
+        /// The newest audit row, which must exist.
         fn latest(&self) -> AuditEntry {
             let [row]: [AuditEntry; 1] = self.recent(1).try_into().expect("exactly one row");
             row
         }
     }
 
-    /// Kotlin `shouldThrow<AccessDenied>`: the failure must be `Denied`, not just any `Err`.
+    /// The failure must be `Denied`, not just any `Err`.
     fn access_denied<G>(result: Result<G, ServiceError>) -> AccessDenied {
         match result {
             Err(ServiceError::Denied(denied)) => denied,
@@ -1420,7 +1408,7 @@ mod tests {
         }
     }
 
-    /// PolicyServiceTest's `checkEdit(principal, resource)` extension: the unrooted arm, which skips the editable check.
+    /// `check_edit` on an unrooted resource, which skips the editable check.
     fn edit(
         policy: &PolicyService,
         principal: &Principal,
@@ -1429,7 +1417,7 @@ mod tests {
         policy.check_edit(principal, WriteClass::PageEdit, &unrooted(resource))
     }
 
-    /// PolicyServiceTest's `checkCreate(principal, resource)` extension.
+    /// `check_create` on an unrooted resource.
     fn create(
         policy: &PolicyService,
         principal: &Principal,
@@ -1443,7 +1431,7 @@ mod tests {
         Ok(IdentityDigest::of(&subject)?)
     }
 
-    /// Kotlin `DiscussionFacts.Known("ok", null, "open", starter, author)`.
+    /// Known facts for an open discussion in state `ok` with no page id.
     fn known(starter: Option<String>, author: Option<String>) -> DiscussionFacts {
         DiscussionFacts::Known {
             state: "ok".to_owned(),
@@ -1454,7 +1442,7 @@ mod tests {
         }
     }
 
-    /// DiscussionPolicyTest's suite-level `facts`: an open discussion the human `owner` started and authored.
+    /// An open discussion the human `owner` started and authored.
     fn owner_facts() -> Result<DiscussionFacts, Box<dyn Error>> {
         let owner = digest("builtin", "owner")?;
         Ok(known(Some(owner.clone()), Some(owner)))
@@ -1467,7 +1455,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `DiscussionAction.entries`, in declaration order.
+    /// Every [`DiscussionAction`], in declaration order.
     const DISCUSSION_ACTIONS: [DiscussionAction; 8] = [
         DiscussionAction::Start,
         DiscussionAction::Comment,
@@ -1479,7 +1467,7 @@ mod tests {
         DiscussionAction::Purge,
     ];
 
-    // PolicyServiceTest. It runs enforced, over the unrooted arm, so it is about roles alone.
+    // Role matrix. It runs enforced, over the unrooted arm, so it is about roles alone.
 
     #[test]
     fn the_full_role_x_action_matrix_for_a_human_subject() {
@@ -1580,7 +1568,7 @@ mod tests {
         edit(&policy, &human("editor"), "role: admin").unwrap();
     }
 
-    // CheckApproveMatrixTest. It must run enforced: off mode short-circuits the whole matrix.
+    // Approve matrix. It must run enforced: off mode short-circuits the whole matrix.
 
     #[test]
     fn admin_gets_an_approve_grant_and_the_audit_row_is_action_approve_decision_allowed() {
@@ -1639,7 +1627,7 @@ mod tests {
             .unwrap();
     }
 
-    // nativeTest ProposalDtoNativeTest. Kotlin mints the agent with the CSPRNG `ApiTokenMinter`; a fixed id stands in.
+    // A fixed token id stands in for a CSPRNG-minted agent token.
     #[test]
     fn check_approve_enforced_deny_allow_holds_natively() {
         let world = World::new();
@@ -1658,7 +1646,7 @@ mod tests {
         access_denied(policy.check_approve(&Principal::Anonymous, "proposal:p:approve"));
     }
 
-    // DiscussionPolicyTest. Its "subject conversion matches persisted discussion digests" is
+    // Discussion policy. The subject-conversion digest check is
     // `subject_key::tests::subject_conversion_matches_persisted_discussion_digests`.
 
     #[test]

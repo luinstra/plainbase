@@ -1,4 +1,4 @@
-//! Port of `server/src/test/kotlin/com/plainbase/ServerHomeCliTest.kt`.
+//! State directory selection through the real CLI.
 //! Exercises the real working-directory and environment entry points with disposable state.
 
 use std::ffi::OsStr;
@@ -17,7 +17,7 @@ use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty};
 use hyper_util::rt::TokioIo;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::close_file;
 use tokio::net::TcpStream;
 use tokio::runtime::Builder;
@@ -191,7 +191,7 @@ fn root_list_add_and_remove_share_home_managed_config() -> io::Result<()> {
         let (status, diagnostic) = command(base, &["root", "list"], &[])?;
         assert_eq!(status, 0, "{diagnostic}");
         assert!(
-            kt::lines(&diagnostic)
+            compat::lines(&diagnostic)
                 .any(|line| line.starts_with("extra") && line.contains("roots.toml")),
             "{diagnostic}"
         );
@@ -448,7 +448,7 @@ pub fn read_health(port: u32) -> Option<String> {
                     return None;
                 }
                 let body = response.into_body().collect().await.ok()?.to_bytes();
-                Some(kt::decode_to_string(&body))
+                Some(compat::decode_to_string(&body))
             };
             tokio::pin!(response, connection);
             tokio::select! {

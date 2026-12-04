@@ -103,8 +103,8 @@ impl TreeJsonCache {
 #[cfg(test)]
 mod tests {
     use arc_swap::ArcSwap;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::{ContentFolder, TreePath};
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::page::RootSection;
     use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, UnavailableCause};
     use serde_json::Value;

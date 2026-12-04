@@ -15,11 +15,11 @@ use std::{fmt, fs};
 
 use arc_swap::ArcSwapOption;
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat;
 use plainbase_domain::content::{
     CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
     TreePath, WatchCallbackResult, WatchCallbacks, WatchHandle,
 };
-use plainbase_domain::kt;
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::{
@@ -1694,7 +1694,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 }
 
 fn mirror_directory_failure(path: &Path, source: io::Error) -> ObjectHydrateError {
-    let mut message = kt::decode_to_string(path.as_os_str().as_encoded_bytes());
+    let mut message = compat::decode_to_string(path.as_os_str().as_encoded_bytes());
     // Show just the path for permission denied (EACCES), already exists, and not found.
     // Other errors include the host's reason with the numeric OS error suffix removed.
     let errno = source.raw_os_error();
@@ -1722,7 +1722,7 @@ fn warn_poll_cycle_failure(failure: &(dyn Error + 'static)) {
 fn poll_failure_sources(error: &(dyn Error + 'static)) -> String {
     // Keep the retry message stable and attach lower-level causes as structured log context. The message prints
     // `error` itself, so its text is left out here; a link repeating its parent's text is printed once, as
-    // `kt::error_chain` does.
+    // `compat::error_chain` does.
     let mut links: Vec<String> = std::iter::successors(Some(error), |&source| source.source())
         .map(ToString::to_string)
         .collect();

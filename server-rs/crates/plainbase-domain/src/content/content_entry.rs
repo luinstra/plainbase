@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/ContentEntry.kt`.
+//! The files and folders a content store scan discovers.
 
 use crate::content::{FolderMeta, TreePath};
 
@@ -31,8 +31,8 @@ impl ContentEntry {
 /// charset, which is UTF-8 on the supported platforms). It is usually equal to `path.name()`, but differs
 /// when the on-disk name is the non-NFC form of a precomposed character: reads use `raw_name`, never a name
 /// re-derived from `path`.
-// Open question, left to the filesystem adapter: Kotlin decodes names to a `String`, so a non-UTF-8 name
-// arrives with replacement characters. A Rust adapter must choose how such a name reaches this `String`.
+// Open question, left to the filesystem adapter: a non-UTF-8 name cannot be held here as is, so the
+// adapter must choose how such a name reaches this `String`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ContentFile {
     pub path: TreePath,
@@ -51,7 +51,7 @@ pub struct ContentFolder {
 }
 
 impl ContentFolder {
-    /// The Kotlin constructor's defaults: `raw_name` is `path.name()` and `meta` is absent.
+    /// A folder whose `raw_name` is `path.name()` and whose `meta` is absent.
     pub fn new(path: TreePath) -> Self {
         let raw_name = path.name().to_owned();
         Self {

@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/PlainbaseMcpServer.kt`.
+//! The MCP server handler: dispatches each tool call to the guarded facades and encodes REST's DTOs.
 
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use http::request::Parts;
 use plainbase_config::PlainbaseConfig;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::{PageId, ProposalId};
 use plainbase_domain::principal::{Agent, Principal};
 use plainbase_domain::root::RootName;
@@ -549,8 +549,8 @@ fn string_arg(args: Option<&JsonTree>, name: &'static str) -> Result<Option<Stri
         // The primitive's content includes literals such as numbers and booleans, with their original spelling.
         Some(JsonTree::String(value) | JsonTree::Literal(value)) => Ok(Some(wire_utf8(value))),
         None | Some(JsonTree::Null) => Ok(None),
-        Some(JsonTree::Array(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonArray")),
-        Some(JsonTree::Object(_)) => Err(ToolFailure::NonPrimitiveArgument("JsonObject")),
+        Some(JsonTree::Array(_)) => Err(ToolFailure::NonPrimitiveArgument(name, "an array")),
+        Some(JsonTree::Object(_)) => Err(ToolFailure::NonPrimitiveArgument(name, "an object")),
     }
 }
 
@@ -567,9 +567,9 @@ type ToolExecution = Result<CallToolResult, ToolFailure>;
 enum ToolFailure {
     #[error("MCP tool is missing {0}")]
     MissingContext(&'static str),
-    // Preserve the diagnostic for containers rejected before a facade call.
-    #[error("Element class kotlinx.serialization.json.{0} is not a JsonPrimitive")]
-    NonPrimitiveArgument(&'static str),
+    /// A string argument held an array or object; it is refused before any facade call.
+    #[error("Argument '{0}' must be a string, number or boolean, not {1}")]
+    NonPrimitiveArgument(&'static str, &'static str),
     #[error("Discussion facade is not wired")]
     DiscussionUnwired,
     #[error(transparent)]
@@ -604,7 +604,7 @@ fn catching_errors(body: impl FnOnce() -> ToolExecution) -> CallToolResult {
     match catch_unwind(AssertUnwindSafe(body)) {
         Ok(Ok(result)) => result,
         Ok(Err(ToolFailure::Service(failure))) => mcp_failure_result(failure),
-        Ok(Err(failure)) => internal_error(kt::error_chain(&failure)),
+        Ok(Err(failure)) => internal_error(compat::error_chain(&failure)),
         Err(payload) => internal_error(
             payload
                 .downcast_ref::<&str>()
@@ -636,10 +636,10 @@ fn mcp_failure_result(failure: ServiceError) -> CallToolResult {
             ),
         ),
         ServiceError::AmbiguousPageId(ambiguous) => ambiguous_result(ambiguous)
-            .unwrap_or_else(|failure| internal_error(kt::error_chain(&failure))),
+            .unwrap_or_else(|failure| internal_error(compat::error_chain(&failure))),
         failure @ (ServiceError::DiscussionReadFailed(_)
         | ServiceError::DiscussionRefused(_)
-        | ServiceError::Internal(_)) => internal_error(kt::error_chain(&failure)),
+        | ServiceError::Internal(_)) => internal_error(compat::error_chain(&failure)),
     }
 }
 
@@ -724,7 +724,7 @@ fn error_result(code: impl Into<String>, message: impl Into<String>) -> CallTool
     };
     match serde_json::to_string(&envelope) {
         Ok(text) => CallToolResult::error(vec![ContentBlock::text(text)]),
-        Err(failure) => internal_error(kt::error_chain(&failure)),
+        Err(failure) => internal_error(compat::error_chain(&failure)),
     }
 }
 

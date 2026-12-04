@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/principal/SessionToken.kt`.
+//! Session tokens: the minting port and the cookie hash that keys the `sessions` table.
 
 use super::{CredentialError, TokenSecretHasher};
 
@@ -29,15 +29,14 @@ pub trait SessionTokenMinter: Send + Sync {
     fn mint(&self) -> Result<MintedSession, CredentialError>;
 }
 
-/// Kotlin extension `TokenSecretHasher.hashCookie`: the one place a cookie string becomes its `sessions` key.
+/// The one place a cookie string becomes its `sessions` key.
 ///
-/// The raw SHA-256 is used, not a slow KDF: the session token is high-entropy from SecureRandom, so a KDF buys
+/// The raw SHA-256 is used, not a slow KDF: the session token is high-entropy random bytes, so a KDF buys
 /// nothing. The minter stores this hash at mint, and `SessionService.authenticate` hashes the raw cookie on read,
 /// so both keys are computed identically. The function lives in the domain because the framework-free service
 /// calls it.
 pub trait HashCookie: TokenSecretHasher {
-    /// The raw SHA-256 of the cookie's UTF-8 bytes. A `&str` is always valid UTF-8, so the Kotlin
-    /// `encodeToByteArray` replacement of a lone surrogate with `?` cannot arise here.
+    /// The raw SHA-256 of the cookie's UTF-8 bytes.
     fn hash_cookie(&self, cookie: &str) -> [u8; 32] {
         self.hash(cookie.as_bytes())
     }

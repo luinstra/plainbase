@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/CompletionWait.kt`.
+//! Bounded and unbounded completion waits, with phase tracking and periodic diagnostic warnings.
 
 use std::num::NonZeroU64;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -6,8 +6,7 @@ use std::time::{Duration, Instant};
 
 /// Required completion waits, with periodic diagnostic ticks.
 ///
-/// Nothing in the Rust server interrupts threads, so interrupt capture, restoration and
-/// interruption catch arms have no counterpart. A wakeup alone never means completion.
+/// Nothing in the server interrupts threads. A wakeup alone never means completion.
 #[derive(Debug)]
 pub struct CompletionWait;
 
@@ -128,7 +127,7 @@ impl WarningState {
         } else {
             0
         };
-        // Forecast totals wrap like JVM Long arithmetic; only conversion and positive deadlines saturate.
+        // Forecast totals wrap on i64 overflow; only conversion and positive deadlines saturate.
         self.aggregate_millis = self
             .configured
             .iter()
@@ -273,7 +272,7 @@ impl CleanupWarningState {
     pub fn with_warning_threshold(warn_after_millis: i64) -> Self {
         let origin = Instant::now();
         Self::with_clock(warn_after_millis, move || {
-            // Monotonic nanoseconds have an arbitrary origin and wrap as a JVM Long does.
+            // Monotonic nanoseconds have an arbitrary origin and wrap on i64 overflow.
             origin.elapsed().as_nanos() as i64
         })
     }
@@ -321,7 +320,7 @@ impl CleanupWarningState {
 
     pub fn enter_phase(&self, name: &str, bound_millis: i64) {
         let mut state = self.lock();
-        // The JVM monitor was reentrant; initialize through the already-held guard instead.
+        // The mutex is not reentrant, so initialize through the already-held guard.
         if !state.started {
             state.start(false, None, &*self.now_nanos);
         }
@@ -425,7 +424,7 @@ fn millis_to_nanos(millis: i64) -> i64 {
     if millis >= i64::MAX / 1_000_000 {
         i64::MAX
     } else {
-        // Negative overflow was accepted by the JVM server, so this does too.
+        // Negative overflow wraps rather than refusing, as in Plainbase 0.7.
         millis.wrapping_mul(1_000_000)
     }
 }
@@ -775,7 +774,7 @@ mod tests {
     }
 
     #[test]
-    fn numeric_edges_match_the_jvm_corpus() {
+    fn numeric_edges_match_the_recorded_corpus() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/completion-wait/numerics.tsv"

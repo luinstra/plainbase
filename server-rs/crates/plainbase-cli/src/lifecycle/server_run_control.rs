@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/lifecycle/ServerRunControl.kt`.
+//! Observations and production operations belonging to one server run.
 
 use std::error::Error;
 use std::fmt;
@@ -15,8 +15,8 @@ use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{HttpServer, HttpServerControl, HttpStopOutcome, RouteParts, RouteState};
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{FailureSink, StopLatch};
+use plainbase_store::app_db::AppDb;
 use plainbase_store::search::SearchDb;
-use plainbase_store::sqldelight::AppDb;
 
 use crate::runtime::{DeferredObjectHistory, ObjectHistoryCallbacks};
 use crate::{ObjectContent, RoutePartsBuilder, ServingGitBundleDr, ServingObjectStore};

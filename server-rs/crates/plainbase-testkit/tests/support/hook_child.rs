@@ -20,7 +20,7 @@ use plainbase_cli::{
     RunFailureSource, bootstrap, report_and_exit, run_server_process, security_module,
 };
 use plainbase_config::{AuthMode, InvocationInputs, PlainbaseConfig};
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::page::{PageId, PageIndex};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{AgentMode, StoreError};
@@ -35,7 +35,7 @@ use plainbase_http::{HttpAdmission, HttpFailure, HttpServer, HttpStopOutcome, ht
 use plainbase_lifecycle::{
     CleanupDomain, FailureSink, LifecycleFailure, Phase, StopCause, StopLatch,
 };
-use plainbase_store::sqldelight::{AppDb, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{AppDb, SqliteApiTokenRepository};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use super::child::{FixtureWorkers, publish_bound_port_on_ready, write_marker};
@@ -187,7 +187,7 @@ impl Arguments {
         }
         let port = required("--port")?
             .to_str()
-            .and_then(kt::to_int_or_null)
+            .and_then(compat::to_int_or_null)
             .ok_or_else(|| invalid("invalid --port"))?;
         let arguments = Self {
             content,
@@ -331,7 +331,7 @@ impl HookChild {
                             .get()
                             .ok_or_else(|| io::Error::other("app database was not acquired"))?;
                         // Seed the same repository the serving extractor reads, before any request can race minting.
-                        let tokens = security_module(Arc::new(SqlDelightApiTokenRepository::new(
+                        let tokens = security_module(Arc::new(SqliteApiTokenRepository::new(
                             Arc::clone(database),
                         )));
                         let token = tokens.api_token_service.mint(
@@ -553,7 +553,7 @@ impl HookChild {
         let message = failures.first().map_or_else(
             || "none".to_owned(),
             |failure| match failure {
-                HttpFailure::Error(error) => kt::error_chain(error.as_ref()),
+                HttpFailure::Error(error) => compat::error_chain(error.as_ref()),
                 HttpFailure::Panic(_) => failure.message(),
             },
         );

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/runtime/RootStoreFactory.kt`.
+//! LOCAL and OBJECT content store construction from prepared roots.
 
 use std::io;
 use std::sync::Arc;

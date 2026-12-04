@@ -1,5 +1,6 @@
-`remote_address_oracle.tsv` holds 924 hex-encoded input rows and their Kotlin boolean classifications.
-The Rust loader is `net::remote_address::tests::classifications_match_jvm_oracle`.
+`remote_address_oracle.tsv` holds 924 hex-encoded input rows and the boolean classifications Plainbase 0.7 gave
+them. `RemoteAddressOracle.java` is the historical source of those values.
+The Rust loader is `net::remote_address::tests::classifications_match_recorded_oracle`.
 
 To regenerate the final column without changing the inputs, run from the worktree root with JDK 25
 and the compiled matching Kotlin server and runtime jars in `ORACLE_CP`:

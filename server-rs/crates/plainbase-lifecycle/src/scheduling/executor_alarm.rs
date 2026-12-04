@@ -1,4 +1,5 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/scheduling/ExecutorAlarm.kt`.
+//! The alarm port on one named timer thread: delayed actions run in deadline order, and close drops queued actions
+//! and joins a running one.
 
 use std::collections::VecDeque;
 use std::error::Error;
@@ -178,7 +179,7 @@ impl Alarm for ExecutorAlarm {
         if state.closed {
             return Err(ExecutorAlarmError::Closed.into());
         }
-        // Equal deadlines retain submission order, as on the JVM scheduled executor.
+        // Equal deadlines retain submission order.
         let index = state
             .queue
             .partition_point(|task| task.deadline <= deadline);
@@ -276,7 +277,7 @@ fn run(shared: &Shared) {
                 }
             }
         };
-        // The JVM executor records a throwing action in its discarded future and runs later actions.
+        // A panicking action is discarded and later actions still run.
         // Run outside the queue lock: scheduled actions may schedule more work on this same alarm.
         let _ = catch_unwind(AssertUnwindSafe(action));
     }
@@ -295,7 +296,7 @@ impl Drop for WorkerCompletion<'_> {
 }
 
 fn delay_duration(millis: i64) -> Duration {
-    // JVM scheduling treats negative delays as immediate and saturates millisecond-to-nanosecond conversion.
+    // Negative delays are immediate, and millisecond-to-nanosecond conversion saturates.
     Duration::from_nanos(millis.max(0).saturating_mul(1_000_000) as u64)
 }
 
@@ -727,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn delay_saturation_and_warning_arithmetic_match_the_jvm_corpus() {
+    fn delay_saturation_and_warning_arithmetic_match_the_recorded_corpus() {
         let cases = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/alarm/numerics.tsv"

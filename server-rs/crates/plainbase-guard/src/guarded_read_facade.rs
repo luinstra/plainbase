@@ -664,6 +664,7 @@ mod tests {
 
     use arc_swap::ArcSwap;
     use indexmap::IndexSet;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentStat, CreateResult, ScanResult, StoreRead, WatchCallbacks,
         WatchHandle,
@@ -671,7 +672,6 @@ mod tests {
     use plainbase_domain::history::{
         CommitIdentity, CommitOutcome, HistoryChange, HistoryCommandException, HistoryError,
     };
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::model::{BrokenReason, LinkOutcome, PageLink};
     use plainbase_domain::page::{Frontmatter, PageIndexView, RootSection};
     use plainbase_domain::principal::{EditGrant, Human};
@@ -692,10 +692,10 @@ mod tests {
         RootStoreError, UuidV7IdProvider,
     };
     use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
-    use plainbase_store::sqldelight::{
-        AppDb, PageIdColumnAdapter, SQL_SOURCES, SqlDelightApiTokenRepository,
-        SqlDelightAuditRepository, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-        SqlDelightRoleRepository, SqlDelightUrlAliasRepository, query,
+    use plainbase_store::app_db::{
+        AppDb, PageIdColumnAdapter, SQL_SOURCES, SqliteApiTokenRepository, SqliteAuditRepository,
+        SqliteIdMapRepository, SqlitePageCheckpointRepository, SqliteRoleRepository,
+        SqliteUrlAliasRepository, query,
     };
     use rusqlite::{Connection, named_params};
 
@@ -903,7 +903,7 @@ mod tests {
             let db = Arc::new(AppDb::new(
                 || {
                     let connection = Connection::open_in_memory()?;
-                    // Use only the tables exercised by the facade and remove the SQLDelight type annotations.
+                    // Use only the tables exercised by the facade and remove the `.sq` column type annotations.
                     for (source, first_query) in
                         [("IdMap", "selectBinding:"), ("AuditLog", "insert:")]
                     {
@@ -936,15 +936,15 @@ mod tests {
             ]);
             let availability = Arc::new(RootAvailability::new(Arc::new(SystemClock)));
             let id_map: Arc<dyn IdMapRepository> =
-                Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&db)));
+                Arc::new(SqliteIdMapRepository::new(Arc::clone(&db)));
             let alias_registry = Arc::new(
-                UrlAliasRegistry::new(Arc::new(SqlDelightUrlAliasRepository::new(Arc::clone(&db))))
+                UrlAliasRegistry::new(Arc::new(SqliteUrlAliasRepository::new(Arc::clone(&db))))
                     .unwrap(),
             );
             let policy = Arc::new(PolicyService::new(
-                Arc::new(SqlDelightRoleRepository::new(Arc::clone(&db))),
-                Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(&db))),
-                Arc::new(SqlDelightAuditRepository::new(Arc::clone(&db))),
+                Arc::new(SqliteRoleRepository::new(Arc::clone(&db))),
+                Arc::new(SqliteApiTokenRepository::new(Arc::clone(&db))),
+                Arc::new(SqliteAuditRepository::new(Arc::clone(&db))),
                 Arc::new(UuidV7IdProvider),
                 Arc::new(SystemClock),
                 enforced,
@@ -961,9 +961,7 @@ mod tests {
                         patcher: Arc::new(FrontmatterPatcher::default()),
                         id_map: Arc::clone(&id_map),
                         alias_registry: Arc::clone(&alias_registry),
-                        checkpoint: Arc::new(SqlDelightPageCheckpointRepository::new(Arc::clone(
-                            &db,
-                        ))),
+                        checkpoint: Arc::new(SqlitePageCheckpointRepository::new(Arc::clone(&db))),
                         citations: CitationFactory,
                         registered_roots: policies.keys().cloned().collect(),
                         listeners: vec![],
@@ -1650,7 +1648,7 @@ mod tests {
             None
         );
         assert!(
-            SqlDelightAuditRepository::new(f.db)
+            SqliteAuditRepository::new(f.db)
                 .recent(1)
                 .unwrap()
                 .is_empty()
@@ -2371,7 +2369,7 @@ mod tests {
         let mut policies = f.facade.ports.policies.clone();
         policies.insert(detached.clone(), ContentPathPolicy::all());
         f.facade.ports.resolver = Arc::new(PageRootResolver::new(
-            Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.db))),
+            Arc::new(SqliteIdMapRepository::new(Arc::clone(&f.db))),
             Arc::clone(&f.facade.ports.registry),
             policies,
         ));
@@ -2698,7 +2696,7 @@ mod tests {
             )),
         );
         f.facade.ports.resolver = Arc::new(PageRootResolver::new(
-            Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.db))),
+            Arc::new(SqliteIdMapRepository::new(Arc::clone(&f.db))),
             Arc::clone(&f.facade.ports.registry),
             policies,
         ));
@@ -2731,7 +2729,7 @@ mod tests {
         policies.insert(retired.clone(), ContentPathPolicy::all());
         f.facade.ports.registry = Arc::clone(&registry);
         f.facade.ports.resolver = Arc::new(PageRootResolver::new(
-            Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&f.db))),
+            Arc::new(SqliteIdMapRepository::new(Arc::clone(&f.db))),
             registry,
             policies,
         ));

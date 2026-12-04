@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootedPageId.kt`.
+//! A page id qualified by the root that holds it.
 
 use crate::page::PageId;
 use crate::root::{RootName, ServerTopLevel};

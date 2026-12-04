@@ -27,8 +27,8 @@ use plainbase_cli::{
     repository_module, rest_module, search_module, security_module, serving_absence,
 };
 use plainbase_config::{AuthMode, ConfigBootInspector, ConfigLoader, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::page::{PageId, ProposalId};
 use plainbase_domain::principal::{Human, Principal};
 use plainbase_domain::repository::{

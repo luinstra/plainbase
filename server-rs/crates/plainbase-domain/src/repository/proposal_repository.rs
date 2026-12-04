@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/repository/ProposalRepository.kt`.
+//! The agent proposal store port and its row types.
 
 use time::OffsetDateTime;
 
@@ -117,7 +117,7 @@ pub trait ProposalRepository: Send + Sync {
 }
 
 // For both `value_of` methods, unknown stored names are errors, not absent rows: the store must turn `None`
-// into a `StoreError`, matching the JVM adapter's escaping decode exception. Request failures reach the HTTP
+// into a `StoreError` and propagate it. Request failures reach the HTTP
 // 500 `internal_error` or MCP `internal` tool-error handler. Startup reconciliation reads `all_applying`,
 // so a decode failure there is recorded as the boot's failure.
 
@@ -129,11 +129,11 @@ pub enum ProposalOperation {
 }
 
 impl ProposalOperation {
-    /// Every operation in declaration order (Kotlin `entries`).
+    /// Every operation in declaration order.
     pub const ENTRIES: [ProposalOperation; 2] =
         [ProposalOperation::Edit, ProposalOperation::Create];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The operation's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             ProposalOperation::Edit => "EDIT",
@@ -141,7 +141,7 @@ impl ProposalOperation {
         }
     }
 
-    /// The operation whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
+    /// The operation whose name is exactly `name`, or `None` for any other text.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES
             .into_iter()
@@ -165,7 +165,7 @@ pub enum ProposalStatus {
 }
 
 impl ProposalStatus {
-    /// Every status in declaration order (Kotlin `entries`).
+    /// Every status in declaration order.
     pub const ENTRIES: [ProposalStatus; 6] = [
         ProposalStatus::Pending,
         ProposalStatus::Applying,
@@ -175,7 +175,7 @@ impl ProposalStatus {
         ProposalStatus::Failed,
     ];
 
-    /// The Kotlin enum name, which is also the stored TEXT.
+    /// The status's name, which is also the stored TEXT.
     pub const fn name(self) -> &'static str {
         match self {
             ProposalStatus::Pending => "PENDING",
@@ -187,7 +187,7 @@ impl ProposalStatus {
         }
     }
 
-    /// The status whose name is exactly `name` (Kotlin `valueOf`), or `None` for any other text.
+    /// The status whose name is exactly `name`, or `None` for any other text.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES
             .into_iter()
@@ -195,7 +195,7 @@ impl ProposalStatus {
     }
 }
 
-/// One `proposals` row, fully typed. No derives on purpose, like Kotlin's plain class: it carries `proposed_content`
+/// One `proposals` row, fully typed. No derives on purpose: it carries `proposed_content`
 /// bytes, and the row is read one-shot, so no value equality or full `Debug` is warranted (the [`ApiTokenRow`] note).
 /// For an `edit` `page_id` is authoritative and `base_hash` present; for a `create` both are `None`. `target_path` is
 /// the on-disk content-file path (the `PageIndex` by-path space), resolved from `page_id` for an edit. The three

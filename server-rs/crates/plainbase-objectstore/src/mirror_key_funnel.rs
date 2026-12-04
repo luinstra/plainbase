@@ -2,7 +2,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use plainbase_domain::{content::TreePath, kt};
+use plainbase_domain::{compat, content::TreePath};
 use plainbase_fs::{GlobPathError, IgnoreRules};
 
 /// The shared, stateless bucket-key eligibility decision for hydrate, poll and delete diffs.
@@ -52,10 +52,10 @@ impl MirrorKeyFunnel {
             {
                 // A drive prefix starts with a single UTF-16 unit from one of the five letter categories.
                 // Use the pinned Unicode tables to keep drive-prefix detection stable.
-                let category = kt::character_get_type(first);
+                let category = compat::character_get_type(first);
                 if ['A', 'a', '\u{1c5}', '\u{2b0}', '中']
                     .into_iter()
-                    .any(|letter| kt::character_get_type(letter) == category)
+                    .any(|letter| compat::character_get_type(letter) == category)
                 {
                     return Ok(true);
                 }

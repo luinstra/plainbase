@@ -21,7 +21,7 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use indexmap::IndexMap;
 use plainbase_config::invocation_path;
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_fs::close_file;
 use regex::Regex;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -238,11 +238,11 @@ pub struct ProbeObservation {
 
 impl ProbeObservation {
     pub fn stdout_text(&self) -> String {
-        kt::decode_to_string(&self.stdout)
+        compat::decode_to_string(&self.stdout)
     }
 
     pub fn stderr_text(&self) -> String {
-        kt::decode_to_string(&self.stderr)
+        compat::decode_to_string(&self.stderr)
     }
 }
 
@@ -806,8 +806,8 @@ fn fixture_failure_text(
     match outcome {
         Ok(Ok(())) => cleanup
             .failure()
-            .map(|error| kt::error_chain(error.as_ref())),
-        Ok(Err(error)) => Some(kt::error_chain(error.as_ref())),
+            .map(|error| compat::error_chain(error.as_ref())),
+        Ok(Err(error)) => Some(compat::error_chain(error.as_ref())),
         Err(payload) => Some(panic_failure(payload.as_ref()).to_string()),
     }
 }
@@ -1426,7 +1426,7 @@ pub struct HookHttpResponse {
 
 impl HookHttpResponse {
     pub fn text(&self) -> String {
-        kt::decode_to_string(&self.body)
+        compat::decode_to_string(&self.body)
     }
 }
 
@@ -1773,7 +1773,7 @@ impl HookRunningChild {
         let port = text
             .strip_prefix("port=")
             .and_then(|text| text.strip_suffix('\n'))
-            .and_then(kt::to_int_or_null)
+            .and_then(compat::to_int_or_null)
             .and_then(|port| u16::try_from(port).ok())
             .filter(|port| *port > 0 && text == format!("port={port}\n"))
             .ok_or_else(|| {
@@ -1864,8 +1864,8 @@ impl HookRunningChild {
         let (stdout, stderr) = self.output();
         format!(
             "stdout={} stderr={}",
-            kt::decode_to_string(&stdout),
-            kt::decode_to_string(&stderr),
+            compat::decode_to_string(&stdout),
+            compat::decode_to_string(&stderr),
         )
     }
 
@@ -1881,7 +1881,7 @@ impl HookRunningChild {
                 .expect("constant shutdown duration pattern")
         });
         COMPLETION
-            .captures(&kt::decode_to_string(&stderr))
+            .captures(&compat::decode_to_string(&stderr))
             .and_then(|capture| capture.get(1)?.as_str().parse().ok())
             .ok_or_else(|| io::Error::other("child stderr has no completed owner duration"))
     }
@@ -2190,11 +2190,11 @@ pub struct ChildObservation {
 
 impl ChildObservation {
     pub fn stdout_text(&self) -> String {
-        kt::decode_to_string(&self.stdout)
+        compat::decode_to_string(&self.stdout)
     }
 
     pub fn stderr_text(&self) -> String {
-        kt::decode_to_string(&self.stderr)
+        compat::decode_to_string(&self.stderr)
     }
 
     fn bound_port_text(&self) -> String {
@@ -2272,7 +2272,7 @@ pub fn read_receipts(path: &Path) -> io::Result<Vec<String>> {
 
 fn receipt_lines(text: &str) -> impl Iterator<Item = &str> {
     // A final separator terminates the last receipt, without creating an empty one.
-    let mut lines = kt::lines(text).peekable();
+    let mut lines = compat::lines(text).peekable();
     std::iter::from_fn(move || {
         let line = lines.next()?;
         (!line.is_empty() || lines.peek().is_some()).then_some(line)
@@ -2282,7 +2282,7 @@ fn receipt_lines(text: &str) -> impl Iterator<Item = &str> {
 pub fn read_key_value(path: &Path) -> io::Result<IndexMap<String, String>> {
     let text = fs::read_to_string(path)?;
     receipt_lines(&text)
-        .filter(|line| !kt::is_blank(line))
+        .filter(|line| !compat::is_blank(line))
         .map(|line| {
             let (key, value) = line
                 .split_once('=')

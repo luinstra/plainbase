@@ -1,8 +1,8 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightSetupTokenRepository.kt`.
+//! One-time setup and reset token rows in the app database.
 
-use super::sql_delight_transaction_runner::{
-    epoch_milliseconds, execute, instant, named_bytes, named_text, optional_stored_instant,
-    read_one, xerial_text,
+use super::sqlite_transaction_runner::{
+    coerced_text, epoch_milliseconds, execute, instant, named_bytes, named_text,
+    optional_stored_instant, read_one,
 };
 use super::{AppDb, Bound};
 use plainbase_domain::repository::{
@@ -13,24 +13,24 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Primitive columns store enum names, raw hash bytes and epoch milliseconds, without SQL types in domain rows.
-pub struct SqlDelightSetupTokenRepository {
+pub struct SqliteSetupTokenRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightSetupTokenRepository {
+impl std::fmt::Debug for SqliteSetupTokenRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightSetupTokenRepository")
+        f.debug_struct("SqliteSetupTokenRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightSetupTokenRepository {
+impl SqliteSetupTokenRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
 }
 
-impl SetupTokenRepository for SqlDelightSetupTokenRepository {
+impl SetupTokenRepository for SqliteSetupTokenRepository {
     fn insert(&self, row: SetupTokenRow) -> Result<(), StoreError> {
         self.db
             .autocommit(|connection| Bound { connection }.insert(row))
@@ -70,8 +70,8 @@ impl SetupTokenRepository for Bound<'_> {
             named_params! { ":tokenHash": hash },
             |r| {
                 let name = named_text(self.connection, r, "purpose")?;
-                // Match the JVM server's exact enum names; do not fold case or accept aliases.
-                // Preserve the JVM enum class name in the failure text without reflection.
+                // Match the exact stored enum names; do not fold case or accept aliases.
+                // The failure text keeps Plainbase 0.7's qualified enum name, written out rather than reflected.
                 // The HTTP layer answers corrupt stored purposes with internal_error.
                 let purpose = SetupTokenPurpose::value_of(&name).ok_or_else(|| {
                     StoreError::new(format!(
@@ -81,7 +81,7 @@ impl SetupTokenRepository for Bound<'_> {
                 Ok(SetupTokenRow {
                     token_hash: named_bytes(self.connection, r, "token_hash")?,
                     purpose,
-                    user_id: xerial_text(self.connection, r, "user_id")?,
+                    user_id: coerced_text(self.connection, r, "user_id")?,
                     created_at: instant(self.connection, r, "created_at")?,
                     expires_at: instant(self.connection, r, "expires_at")?,
                     used_at: optional_stored_instant(self.connection, r, "used_at")?,
@@ -111,7 +111,7 @@ impl SetupTokenRepository for Bound<'_> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::super::sql_delight_transaction_runner::{store_error, tests::memory_db};
+    use super::super::sqlite_transaction_runner::{store_error, tests::memory_db};
     use super::*;
 
     pub(crate) fn at(hours: i64) -> OffsetDateTime {
@@ -135,7 +135,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mark_used_returns_true_exactly_once_single_use() {
-        let repo = SqlDelightSetupTokenRepository::new(memory_db());
+        let repo = SqliteSetupTokenRepository::new(memory_db());
         repo.insert(row(1, SetupTokenPurpose::Bootstrap, None, at(24)))
             .unwrap();
         assert!(repo.mark_used(&[1; 32], at(1)).unwrap());
@@ -144,7 +144,7 @@ pub(crate) mod tests {
 
     #[test]
     fn mark_used_returns_false_for_an_expired_token() {
-        let repo = SqlDelightSetupTokenRepository::new(memory_db());
+        let repo = SqliteSetupTokenRepository::new(memory_db());
         repo.insert(row(1, SetupTokenPurpose::Reset, Some("u1"), at(1)))
             .unwrap();
         assert!(!repo.mark_used(&[1; 32], at(2)).unwrap());
@@ -152,7 +152,7 @@ pub(crate) mod tests {
 
     #[test]
     fn find_by_token_hash_round_trips_purpose_user_id() {
-        let repo = SqlDelightSetupTokenRepository::new(memory_db());
+        let repo = SqliteSetupTokenRepository::new(memory_db());
         repo.insert(row(7, SetupTokenPurpose::Reset, Some("u9"), at(24)))
             .unwrap();
         let found = repo.find_by_token_hash(&[7; 32]).unwrap().unwrap();
@@ -162,7 +162,7 @@ pub(crate) mod tests {
 
     #[test]
     fn prune_deletes_dead_rows_used_expired_and_keeps_a_live_one() {
-        let repo = SqlDelightSetupTokenRepository::new(memory_db());
+        let repo = SqliteSetupTokenRepository::new(memory_db());
         repo.insert(row(1, SetupTokenPurpose::Bootstrap, None, at(24)))
             .unwrap();
         repo.insert(row(2, SetupTokenPurpose::Reset, Some("u1"), at(24)))
@@ -181,7 +181,7 @@ pub(crate) mod tests {
 
     #[test]
     fn equality_is_expired_unknown_is_false_and_duplicates_preserve_all_metadata() {
-        let repo = SqlDelightSetupTokenRepository::new(memory_db());
+        let repo = SqliteSetupTokenRepository::new(memory_db());
         let mut first = row(1, SetupTokenPurpose::Reset, Some("u1"), at(1));
         first.used_at = Some(at(0));
         repo.insert(first).unwrap();
@@ -207,7 +207,7 @@ pub(crate) mod tests {
     #[test]
     fn setup_reads_coerce_blob_purpose_and_numeric_user_id_and_reject_unknown_purpose() {
         let db = memory_db();
-        let repo = SqlDelightSetupTokenRepository::new(Arc::clone(&db));
+        let repo = SqliteSetupTokenRepository::new(Arc::clone(&db));
         repo.insert(row(1, SetupTokenPurpose::Reset, Some("u1"), at(24)))
             .unwrap();
         db.autocommit::<_, StoreError>(|c| {

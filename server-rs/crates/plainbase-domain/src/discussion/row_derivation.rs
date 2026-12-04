@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/RowDerivation.kt`.
+//! Derives a discussion's discussions.db row and entry rows from its raw files.
 
 use time::OffsetDateTime;
 
@@ -7,7 +7,7 @@ use super::{
     DiscussionRowData, EntriesRead, EntryBytesConsumed, EntryName, EntryRowData, EntryVersion,
     IdentityDigest, IdentityDigestError, RowUpdate, Stored, Upsert,
 };
-use crate::kt::epoch_millis;
+use crate::compat::epoch_millis;
 use crate::service::RootStoreError;
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -86,7 +86,7 @@ impl RowDerivation {
         comment_count: i32,
     ) -> Result<Upsert, IdentityDigestError> {
         let marker = files.marker.value.fields();
-        // Compare epoch milliseconds as signed 64-bit values, as the JVM server does.
+        // Compare epoch milliseconds as signed 64-bit values.
         let updated = [
             Some(marker.created),
             marker.status_change.as_ref().map(|change| change.at),
@@ -100,8 +100,7 @@ impl RowDerivation {
         .flatten()
         .map(epoch_millis)
         .max();
-        // Kotlin measures `encodeToByteArray().size`, the UTF-8 byte count, not `length`; that is `str::len`.
-        // (Kotlin would encode a lone surrogate as one `?` byte; a Rust string cannot hold one.)
+        // The limit counts UTF-8 bytes, not characters.
         let page_path = Some(marker.page.path.clone())
             .filter(|path| path.value().len() <= Self::MAX_PAGE_PATH_BYTES);
         let starter_key = IdentityDigest::of(&marker.started_by.actor.subject)?;
@@ -146,10 +145,6 @@ impl RowDerivation {
     }
 
     /// The longest prefix of `value` that fits in 256 UTF-8 bytes, cut between characters.
-    // Kotlin walks UTF-16 code points and cuts with `substring` at a UTF-16 index. The index never leaves
-    // this function: the result is the same prefix whichever unit counts it, so this cuts at a byte index. Kotlin's
-    // width table (1 to 4 bytes by code point) is `char::len_utf8` on every scalar value; only a lone surrogate, which a
-    // Rust string cannot hold, would differ.
     pub fn clip_utf8(value: &str) -> String {
         let mut end = 0;
         for character in value.chars() {
@@ -175,7 +170,7 @@ fn data(row: DiscussionRowData) -> RowUpdate {
 }
 
 fn entry(name: &EntryName, version: &EntryVersion, author_key: String) -> EntryRowData {
-    // Kotlin `removePrefix` strips only a present prefix, and `substringBefore` keeps the whole text without a colon.
+    // Strip `sha256:` only when present, then keep the text before the next colon, or all of it without one.
     let token = &version.token;
     let digest = token.strip_prefix("sha256:").unwrap_or(token);
     let digest = digest.split_once(':').map_or(digest, |(before, _)| before);
@@ -204,8 +199,8 @@ impl CommentFold {
             comment.retraction.as_ref().map(|retraction| retraction.at),
         ];
         for timestamp in timestamps.into_iter().flatten() {
-            // Compare instants by epoch second then nanosecond, matching the JVM server. is_none_or
-            // handles an absent timestamp without an unwrap.
+            // Compare instants at full precision, not as milliseconds. is_none_or handles an absent
+            // timestamp without an unwrap.
             if self.updated.is_none_or(|updated| timestamp > updated) {
                 self.updated = Some(timestamp);
             }
@@ -221,6 +216,7 @@ mod tests {
     use time::{Date, Month};
 
     use super::*;
+    use crate::compat;
     use crate::content::TreePath;
     use crate::discussion::{
         Actor, AnchorSelection, Author, AuthorKind, Comment, CommentId, DiscussionCodec,
@@ -228,7 +224,6 @@ mod tests {
         PageRef, Quote, QuoteCapture, QuoteCaptureFields, RawEntry, Reattachment, Retraction,
         StatusChange, TooMany,
     };
-    use crate::kt;
     use crate::page::PageId;
     use crate::principal::SubjectKey;
 
@@ -260,7 +255,7 @@ mod tests {
         format!("sha256:{}", "a".repeat(64))
     }
 
-    /// Kotlin `instant(hour)`: `2026-09-23T<hour>:00:00.000Z`.
+    /// `2026-09-23T<hour>:00:00.000Z`.
     fn instant(hour: u8) -> OffsetDateTime {
         Date::from_calendar_date(2026, Month::September, 23)
             .unwrap()
@@ -269,7 +264,7 @@ mod tests {
             .assume_utc()
     }
 
-    /// The expected `toEpochMilliseconds()` of a whole-second instant, computed without the code under test.
+    /// The expected epoch milliseconds of a whole-second instant, computed without the code under test.
     fn millis(instant: OffsetDateTime) -> i64 {
         instant.unix_timestamp() * 1_000
     }
@@ -548,7 +543,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_marker_keeps_the_peeked_page_id_and_reason() {
-        let bytes = kt::decode_to_string(
+        let bytes = compat::decode_to_string(
             &DiscussionCodec::encode_discussion(&record(marker_fields())).unwrap(),
         )
         .replace("status: \"open\"", "status: \"closed\"")
@@ -617,8 +612,8 @@ mod tests {
         assert_eq!(update.row.page_id, Some(page_id()));
     }
 
-    /// The Kotlin test then applies this update through `JdbcDiscussionRows` and reads the keys back; that half needs
-    /// the store crate. The values it reads back are the ones this derivation produces, asserted here.
+    /// Storing this update through `SqliteDiscussionRows` and reading the keys back needs the store crate. The values
+    /// read back are the ones this derivation produces, asserted here.
     #[test]
     fn identity_is_stored_as_a_digest_and_an_overlong_page_path_as_null()
     -> Result<(), IdentityDigestError> {
@@ -678,10 +673,10 @@ mod tests {
         Ok(())
     }
 
-    /// Kotlin's native test then writes the update through `JdbcDiscussionRows` and reads it back after reopening the
-    /// database; that half needs the store crate. The clipped values it reads back are derived here.
+    /// Writing the update through `SqliteDiscussionRows` and reading it back after reopening the database needs the
+    /// store crate. The clipped values read back are derived here.
     #[test]
-    fn clipped_unicode_columns_survive_jdbc_reopen() {
+    fn clipped_unicode_columns_keep_whole_characters() {
         let id = discussion_id();
         let capture = QuoteCapture::new(QuoteCaptureFields {
             quote: "😀".repeat(100),
@@ -744,7 +739,7 @@ mod tests {
         assert!(row.starter_label.unwrap().len() <= 256);
     }
 
-    // Not in the Kotlin suite. Expected values from the compiled Kotlin `RowDerivation.clipUtf8` on JDK 25.0.2.
+    // Expected values recorded from Plainbase 0.7.
     #[test]
     fn clip_utf8_keeps_whole_characters_within_256_bytes() {
         let cases = [
@@ -770,8 +765,7 @@ mod tests {
         }
     }
 
-    // Not in the Kotlin suite. Expected values from the compiled Kotlin `RowDerivation.derive` on JDK 25.0.2, read from
-    // the marker entry's `sha256`.
+    // Expected values recorded from Plainbase 0.7, read from the marker entry's `sha256`.
     #[test]
     fn entry_digests_strip_only_a_present_prefix_and_stop_at_the_first_colon() {
         let digest = |token: &str| {

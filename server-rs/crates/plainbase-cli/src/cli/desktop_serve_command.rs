@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/DesktopServeCommand.kt`.
+//! The desktop-managed `serve`: a pipe-owned server lifetime with a private ready handshake.
 
 use std::error::Error;
 use std::ffi::OsString;
@@ -14,7 +14,7 @@ use plainbase_config::{
     AuthMode, ConfigLoader, InvocationInputs, PlainbaseConfig, RootsConfig, RootsOrigin,
     StorageBackend,
 };
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_http::{EngineFailureOwner, HttpServer, HttpServerControl, ManagedHttpPolicy};
 use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, SignalIntake, StopCause, StopLatch};
 use plainbase_protocol::{JsonText, JsonTree};
@@ -315,7 +315,7 @@ impl PreparedDesktop {
 }
 
 fn path_text(path: &Path) -> String {
-    kt::decode_to_string(path.as_os_str().as_encoded_bytes())
+    compat::decode_to_string(path.as_os_str().as_encoded_bytes())
 }
 
 fn write_ready(stdout: &CommandStream, ready: &DesktopReady) -> Result<(), BoxError> {
@@ -363,13 +363,13 @@ pub fn managed_config(inputs: &InvocationInputs) -> Result<PlainbaseConfig, BoxE
     }
     if env
         .keys()
-        .any(|key| PROXY_VARIABLES.contains(&kt::uppercase(key).as_str()))
+        .any(|key| PROXY_VARIABLES.contains(&compat::uppercase(key).as_str()))
     {
         return Err(DesktopServeError::ProxyEnvironment.into());
     }
     if env
         .get("PLAINBASE_LOG_LEVEL")
-        .is_some_and(|level| !LOG_LEVELS.contains(&kt::uppercase(level).as_str()))
+        .is_some_and(|level| !LOG_LEVELS.contains(&compat::uppercase(level).as_str()))
     {
         return Err(DesktopServeError::LogLevel.into());
     }
@@ -753,8 +753,8 @@ fn request_fields(text: &str) -> Option<(i32, JsonText)> {
     let mut rest = json_space(json_space(text).strip_prefix('{')?);
     let mut protocol = None;
     let mut nonce = None;
-    // This private versioned handshake refuses unknown fields. Decode every occurrence as the JVM
-    // streaming decoder does, including optional member commas and last valid duplicate values.
+    // This private versioned handshake refuses unknown fields. Every occurrence of a field is decoded:
+    // member commas are optional and the last valid duplicate value wins.
     loop {
         let key = take_string(&mut rest)?.to_utf8().ok()?;
         rest = json_space(json_space(rest).strip_prefix(':')?);
@@ -804,8 +804,8 @@ fn take_protocol(rest: &mut &str) -> Option<i32> {
     } else {
         tail
     };
-    // The JVM's integer lexer accepts quoted numerals and integral exponents and accumulates
-    // using wrapping Long arithmetic. An out-of-range Int is a JSON error.
+    // The number may be quoted and may carry an integral exponent; digits accumulate with wrapping
+    // i64 arithmetic. A value outside i32 is a JSON error.
     let (negative, digits) = number
         .strip_prefix('-')
         .map_or((false, number), |digits| (true, digits));
@@ -1093,7 +1093,7 @@ mod tests {
             assert!(!served);
             assert_eq!(ready.text(), "");
             assert_eq!(
-                plainbase_domain::kt::trim(&diagnostics.text()),
+                plainbase_domain::compat::trim(&diagnostics.text()),
                 format!("desktop-serve: {message}")
             );
         }
@@ -1201,7 +1201,7 @@ mod tests {
                 panic!("expected the original read error");
             };
             assert_eq!(
-                plainbase_domain::kt::error_chain(error.as_ref()),
+                plainbase_domain::compat::error_chain(error.as_ref()),
                 "managed read failed: inner detail"
             );
             assert_eq!(outcome.finish(&output, io::sink()), 1);

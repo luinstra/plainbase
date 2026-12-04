@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/render/MarkdownRenderer.kt`.
+//! The render port: page Markdown to HTML with headings, links and source blocks.
 
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ pub struct RenderedPage {
 }
 
 /// The supported source-bearing Markdown block types.
-// The variants follow the declaration order of the Kotlin constants, which is the order Kotlin's `Enum` compares by.
+// Declaration order is the comparison order (`Ord` is derived).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SourceBlockKind {
     Heading,
@@ -76,8 +76,7 @@ pub enum SourceBlockKind {
 /// A rendered Markdown block's half-open UTF-8 byte range in the original page file. This is the parser's span for
 /// the element, not the rendered text. A container and its sole child can share a `data-pb-src` range, so consumers
 /// should use the nearest attributed ancestor.
-// The bounds are UTF-8 byte offsets, not UTF-16 units. The Kotlin KDoc defines them as byte ranges, so the
-// port keeps the numbers as Kotlin `Int`s and does no conversion.
+// The bounds are UTF-8 byte offsets, not UTF-16 units, kept as `i32` with no conversion.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SourceBlock {
     pub start: i32,

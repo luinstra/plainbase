@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/security/DummyPasswordHash.kt`.
+//! The dummy password hash that makes an unknown-user login cost the same as a wrong password.
 
 use plainbase_domain::principal::{CredentialError, PasswordHasher};
 

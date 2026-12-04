@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/discussion/DiscussionDb.kt`.
+//! The rebuildable discussion database: one serialized writer, a reader pool and schema recreation.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -6,18 +6,18 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 
+use plainbase_domain::compat::error_chain;
 use plainbase_domain::discussion::DiscussionPersistenceFailure;
-use plainbase_domain::kt::error_chain;
 use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 
 // Both derived databases use the same injectable connection lifecycle and ordered cleanup errors.
+use crate::app_db::rows::{coerced_text, required_coerced_text, store_error};
 use crate::search::transaction;
 pub use crate::search::{
     SearchDbCleanupFailure as DiscussionDbCleanupFailure,
     SearchDbConnection as DiscussionDbConnection,
 };
-use crate::sqldelight::rows::{store_error, xerial_required_text, xerial_text};
 
 thread_local! {
     static WRITING: RefCell<Vec<*const DiscussionDb>> = const { RefCell::new(Vec::new()) };
@@ -138,8 +138,8 @@ impl DiscussionDb {
     }
 
     fn check_writer_entry(&self) -> Result<(), DiscussionPersistenceFailure> {
-        // No caller recursively acquires the JVM server's fair, reentrant lock. Rust mutexes are
-        // not fair or reentrant; refuse recursive connection access instead of deadlocking.
+        // No caller acquires the writer recursively. The mutex is neither fair nor reentrant, so
+        // refuse recursive connection access instead of deadlocking.
         if self.is_write_locked_by_current_thread() {
             return Err(connection_misuse(
                 "same-thread discussion database writer re-entry",
@@ -319,7 +319,7 @@ fn cleanup_failure(primary: Arc<StoreError>) -> DiscussionDbCleanupFailure {
 }
 
 fn suppress(primary: &mut DiscussionDbCleanupFailure, failure: Arc<StoreError>) {
-    // The JVM server does not suppress a throwable onto itself.
+    // A failure is never suppressed onto itself.
     if !Arc::ptr_eq(&primary.primary, &failure) {
         primary.suppressed.push(failure);
     }
@@ -367,7 +367,7 @@ fn open_connection(
             "PRAGMA busy_timeout={}",
             DiscussionDb::BUSY_TIMEOUT_MS
         ))?;
-        // Bundled SQLite enables foreign keys by default; the JVM driver leaves them disabled.
+        // Bundled SQLite enables foreign keys by default; this database has always run with them off.
         connection.get().execute("PRAGMA foreign_keys=OFF")
     })();
     if let Err(primary) = setup {
@@ -398,7 +398,7 @@ fn ensure_schema(
             .map_err(store_error)?;
         let mut rows = s.query([]).map_err(store_error)?;
         match rows.next().map_err(store_error)? {
-            Some(row) => xerial_text(c, row, "value")?,
+            Some(row) => coerced_text(c, row, "value")?,
             None => None,
         }
     } else {
@@ -414,7 +414,7 @@ fn ensure_schema(
         );
     }
     transaction(c, || {
-        // Preserve SQLite's discovery order; there is no sorting in the JVM server.
+        // Preserve SQLite's discovery order, without sorting.
         let mut s = c
             .prepare_cached(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -423,7 +423,7 @@ fn ensure_schema(
         let mut rows = s.query([]).map_err(store_error)?;
         let mut tables = Vec::new();
         while let Some(row) = rows.next().map_err(store_error)? {
-            tables.push(xerial_required_text(c, row, "name")?);
+            tables.push(required_coerced_text(c, row, "name")?);
         }
         drop(rows);
         drop(s);
@@ -634,7 +634,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_storage_classes_use_jdbc_text_coercion() {
+    fn metadata_storage_classes_use_text_coercion() {
         let cases: Vec<_> = METADATA.lines().collect();
         assert_eq!(cases.len(), 6);
         for case in cases {
@@ -645,7 +645,7 @@ mod tests {
             if fields[1] == "NULL" {
                 c.execute_batch("DELETE FROM discussion_meta").unwrap();
             } else {
-                // Remove affinity to exercise INTEGER and BLOB metadata, as JDBC accepts both.
+                // Remove affinity to exercise INTEGER and BLOB metadata, which the text coercion accepts.
                 c.execute_batch(
                     "DROP TABLE discussion_meta; CREATE TABLE discussion_meta(key, value)",
                 )

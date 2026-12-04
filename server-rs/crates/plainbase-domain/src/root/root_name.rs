@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/root/RootName.kt`.
+//! Root names: the slug rule, the primary root, and wire-string resolution against the registered names.
 
 use std::borrow::Cow;
 use std::fmt;
 
 use indexmap::IndexSet;
 
-use crate::kt;
+use crate::compat;
 use crate::page::PageId;
 
 const MIN_LENGTH: usize = 2;
@@ -48,9 +48,9 @@ impl RootName {
     /// Builds a [`RootName`] from `raw`, or returns `None` unless it matches the slug rule and is not
     /// page-id-shaped.
     pub fn of(raw: &str) -> Option<RootName> {
-        // Kotlin `length` counts UTF-16 units. The slug is ASCII-only, so this only decides between
-        // inputs the slug check already rejects; it is counted the Kotlin way anyway.
-        let length_fits = (MIN_LENGTH..=MAX_LENGTH).contains(&kt::utf16_len(raw));
+        // Counted in UTF-16 units, as Plainbase 0.7 counted, not in `str::len` bytes. The slug is ASCII-only,
+        // so the unit only decides between inputs the slug check already rejects.
+        let length_fits = (MIN_LENGTH..=MAX_LENGTH).contains(&compat::utf16_len(raw));
         // The page-id guard is NOT subsumed by the shape rules: "a".repeat(32) satisfies every one of them
         // and is a valid 32-hex page id, so this is the only thing that rejects it.
         (length_fits && is_slug(raw) && PageId::of(raw).is_none()).then(|| RootName {
@@ -59,10 +59,9 @@ impl RootName {
     }
 
     /// Like [`RootName::of`] but fails when the slug is invalid or the value parses as a page id.
-    // Invalid stored names fail decoding. In the JVM server, the SQLDelight root-name adapter, FTS5 provider
-    // and discussion/entry row mappers propagate the validation exception. The discussion adapter's `jdbcCall`
-    // catches only SQL exceptions. Whether row mapping runs inside that helper, and which higher-level callers
-    // contain validation failures, has not been established.
+    // Invalid stored names fail decoding: the app-DB root-name column adapter, the FTS5 provider and the
+    // discussion/entry row mappers pass the validation failure up. Which higher-level callers contain it has not
+    // been established.
     pub fn require(raw: &str) -> Result<RootName, RootNameError> {
         RootName::of(raw).ok_or_else(|| RootNameError::Invalid {
             raw: raw.to_owned(),
@@ -79,20 +78,20 @@ impl RootName {
         RootName::of(raw).filter(|name| roots.contains(name))
     }
 
-    /// The name's text, Kotlin `RootName.value`.
+    /// The name's text.
     pub fn value(&self) -> &str {
         &self.value
     }
 }
 
-/// Kotlin `toString()`: the name's text.
+/// Displays the name's text.
 impl fmt::Display for RootName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.value)
     }
 }
 
-/// Why [`RootName::require`] refused its input. The message is the Kotlin `require` message.
+/// Why [`RootName::require`] refused its input. The message is operator-facing (see the note on `is_slug`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RootNameError {
     #[error(
@@ -101,22 +100,23 @@ pub enum RootNameError {
     Invalid { raw: String },
 }
 
-/// Java `Regex("[a-z][a-z0-9]*(-[a-z0-9]+)*").matches(value)`, hand-written because the `regex` crate is not a
-/// dependency. Java's `matches` requires the whole string to match, `[a-z]` and `[a-z0-9]` are ASCII ranges
+/// A whole-string match of `[a-z][a-z0-9]*(-[a-z0-9]+)*`, hand-written because the `regex` crate is not a
+/// dependency. The whole string must match, `[a-z]` and `[a-z0-9]` are ASCII ranges
 /// with no case folding, and `-` is the only separator. Splitting on `-` leaves segments with no `-` inside, so
 /// the pattern holds exactly when the head segment starts with a lowercase letter and holds only lowercase
 /// letters and digits, and every later segment is non-empty and holds only lowercase letters and digits. The
 /// empty string fails (its head is empty), and so does a leading, trailing or doubled hyphen (an empty segment).
 // Letter-leading, no trailing hyphen, no doubled hyphen. This pattern and its 2-32 bound are spelled out again in
 // eight hand-maintained places: five operator-facing messages (`RootNameError`'s message here, private
-// `RootsConfigParser.parseRoot` in `ConfigDecoder.kt`, the `auth.agentDirectCommit.roots` refusal, and
+// `parse_root` in `plainbase-config`'s `config_decoder.rs`, the `auth.agentDirectCommit.roots` refusal, and
 // `root add`/`root remove`) and three doc copies (`docs/configuration.md`'s shape paragraph AND its
 // boot-validation bullets, plus ADR-0011's URL-grammar supersession note). Different frames with different key
-// names, so they are copies rather than one awkward shared string. Three of the five MESSAGES are asserted by
-// tests (`RootNameTest`, `RootsConfigTest`, `RootCommandTest`); nothing gates the three doc copies. Changing the
-// rule means editing all eight by hand, plus the `RootName` documentation and the tests' own restatements of the
-// pattern (`RootNameTest`, and `reference_accepts` below).
-// `Regex.matches` is a whole-string match; this function is that match, not a search.
+// names, so they are copies rather than one awkward shared string. Four of the five MESSAGES (all but
+// `root remove`, which shares `root add`'s `{verb}` format string) are asserted by tests (this module's,
+// `config_decoder.rs`'s and the `root_command` tests); nothing gates the three doc copies.
+// Changing the rule means editing all eight by hand, plus the `RootName` documentation and the tests' own
+// restatements of the pattern (this module's tests, and `reference_accepts` below).
+// A whole-string match, not a search.
 fn is_slug(value: &str) -> bool {
     let mut segments = value.split('-');
     let Some(head) = segments.next() else {
@@ -203,7 +203,7 @@ mod tests {
         assert!(failure.contains("Not-Valid"), "{failure}");
         assert!(failure.contains("[a-z][a-z0-9]*(-[a-z0-9]+)*"), "{failure}");
         assert_eq!(RootName::require("docs").unwrap(), RootName::PRIMARY);
-        // Expected message from the compiled Kotlin `RootName.require("p")` (kotlin-stdlib 2.4.20).
+        // The expected message for `require("p")`, recorded from Plainbase 0.7.
         assert_eq!(
             RootName::require("p").unwrap_err().to_string(),
             "not a valid root name: 'p' (a lowercase slug [a-z][a-z0-9]*(-[a-z0-9]+)*, 2-32 chars, and must not parse as a page id)"
@@ -217,7 +217,8 @@ mod tests {
     }
 
     proptest! {
-        // Kotest checkAll draws 1000 cases from Arb.string(0..40), whose default alphabet is printable ASCII (32..126).
+        // 1000 cases per property. The first property's `[ -~]{0,40}` draws 0 to 40 printable ASCII
+        // characters (32..126).
         #![proptest_config(ProptestConfig::with_cases(1000))]
 
         #[test]
@@ -258,7 +259,8 @@ mod tests {
     }
 
     proptest! {
-        // Kotest checkAll draws 1000 cases from Arb.string(0..40), whose default alphabet is printable ASCII (32..126).
+        // 1000 cases per property. The second property's `[ -~]{0,40}` draws 0 to 40 printable ASCII
+        // characters (32..126).
         #![proptest_config(ProptestConfig::with_cases(1000))]
 
         #[test]
@@ -275,10 +277,10 @@ mod tests {
     }
 
     #[test]
-    fn slug_matcher_agrees_with_java_regex_matches() {
-        // Expected values from `java.util.regex.Pattern.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*").matcher(s).matches()`,
-        // the call Kotlin's `Regex.matches` makes on the JVM (JDK 25). The version column is the same run's
-        // `v[0-9]+` result, which `reserved_segments` checks against the same strings.
+    fn slug_matcher_agrees_with_a_whole_input_regex_match() {
+        // Expected values are a whole-input match of `[a-z][a-z0-9]*(-[a-z0-9]+)*`, recorded from Plainbase 0.7.
+        // The version column is the same run's `v[0-9]+` result, which `reserved_segments` checks against the same
+        // strings.
         let cases: &[(&str, bool, bool)] = &[
             ("", false, false),
             ("a", true, false),

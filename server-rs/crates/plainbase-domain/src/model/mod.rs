@@ -1,4 +1,4 @@
-//! Kotlin package `com.plainbase.domain.model`.
+//! Shared outcome and link types: identity issues, link outcomes, page links and write outcomes.
 //!
 //! Private modules are re-exported through `crate::model`.
 

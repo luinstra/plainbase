@@ -1,9 +1,9 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/LinkResolver.kt`.
+//! Internal link resolution: a link href as written in a page to its page, anchor, asset, external or broken outcome.
 
 use std::fmt;
 
+use crate::compat;
 use crate::content::{ContentRoot, DecodeResult, PercentCoding, ResolveResult, TreePath};
-use crate::kt;
 use crate::model::{BrokenReason, LinkOutcome};
 use crate::page::{EntryKind, PageIndexView};
 
@@ -28,7 +28,7 @@ impl fmt::Debug for LinkResolver<'_> {
 /// image stays on the raw asset URL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum LinkContext {
-    /// Kotlin's default argument for `resolve`.
+    /// An ordinary link; the default.
     #[default]
     Ordinary,
     Image,
@@ -216,7 +216,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
     if let Some(scheme) = scheme_prefix(raw_link) {
         // The scheme is ASCII by construction, so lowercasing cannot invoke Unicode or final-sigma rules.
         return Some(
-            if ALLOWED_SCHEMES.contains(&kt::lowercase(scheme).as_str()) {
+            if ALLOWED_SCHEMES.contains(&compat::lowercase(scheme).as_str()) {
                 LinkOutcome::External {
                     url: raw_link.to_owned(),
                 }
@@ -230,7 +230,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
             url: raw_link.to_owned(),
         });
     }
-    // The leading `#` is one byte and one UTF-16 unit, so dropping its byte matches the JVM server.
+    // The leading `#` is one byte and one UTF-16 unit, so dropping its byte drops exactly that character.
     raw_link
         .strip_prefix('#')
         .map(|fragment| match decoded_or_none(fragment) {
@@ -248,7 +248,7 @@ fn classify(raw_link: &str) -> Option<LinkOutcome> {
 /// is for lexical resolution; fragments re-encode it (`PercentCoding::encode_segment`) for the emitted URL.
 #[must_use = "decoding failure must be handled as a malformed link"]
 fn decoded_or_none(raw: &str) -> Option<String> {
-    // Kotlin's default `allowEncodedSlash = false`: an encoded slash is malformed here.
+    // `allow_encoded_slash = false`: an encoded slash is malformed here.
     match PercentCoding::decode_once(raw, false) {
         DecodeResult::Success(value) => Some(value),
         DecodeResult::Failure(_) => None,
@@ -291,8 +291,8 @@ fn scheme_prefix(link: &str) -> Option<&str> {
 /// Splits `s` at the FIRST occurrence of `delim`, returning (before, after), where `after` is `None` when the
 /// delimiter is absent (so an empty trailing component is distinguishable from an absent one). The delimiter
 /// itself is dropped.
-// The delimiter is ASCII, one byte and one UTF-16 unit, so splitting at its byte offset matches the
-// JVM server's character boundary. The offset never leaves this function.
+// The delimiter is ASCII, one byte and one UTF-16 unit, so its byte offset is a character boundary
+// in either measure. The offset never leaves this function.
 fn split_once(s: &str, delim: char) -> (&str, Option<&str>) {
     match s.split_once(delim) {
         Some((before, after)) => (before, Some(after)),
@@ -315,7 +315,7 @@ mod tests {
 
     // ---- FixtureIndexStub (test fixture) ---------------------------------------------------------------------
 
-    /// Port of the Kotlin test fixture `FixtureIndexStub`: a [`PageIndexView`] over a real on-disk tree (the
+    /// A [`PageIndexView`] over a real on-disk tree (the
     /// committed `fixtures/demo-docs`). It implements canonical-URL construction so the resolver can emit the
     /// root-qualified `/{root}/...` URLs the golden table predicts, root-qualified as [`RootName::PRIMARY`] to
     /// match production emission.
@@ -381,20 +381,20 @@ mod tests {
             }
         }
 
-        // The stub uses the JVM server's full root-locale lowercase mapping.
+        // The stub uses the server's root-locale full lowercase mapping.
         fn case_insensitive_matches(&self, path: &TreePath) -> Vec<TreePath> {
             let value = path.value();
-            let target = kt::lowercase(&value);
+            let target = compat::lowercase(&value);
             self.kinds
                 .keys()
-                .filter(|key| kt::lowercase(key) == target && **key != value)
+                .filter(|key| compat::lowercase(key) == target && **key != value)
                 .map(|key| TreePath::require(key).expect("fixture keys are valid paths"))
                 .collect()
         }
     }
 
-    /// `Files.walk(root)` without `root` itself: every entry, descending into real directories only (a symlinked
-    /// directory is listed but not entered, as `Files.walk` does without `FOLLOW_LINKS`).
+    /// Every entry under `dir`, `dir` itself excluded, descending into real directories only (a symlinked
+    /// directory is listed but not entered).
     fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("readable fixture directory") {
             let entry = entry.expect("readable fixture entry");
@@ -452,30 +452,33 @@ mod tests {
 
     /// Reads a top-level `slug:` value from a page's frontmatter block, or `None`. Trivial line scan.
     ///
-    /// `Files.readAllLines` drops a final empty line that `kt::lines` keeps; an empty line neither closes the
-    /// block nor matches `slug:`, so the result is the same.
+    /// `compat::lines` keeps a final empty line; an empty line neither closes the block nor matches `slug:`, so it
+    /// never changes the result.
     fn read_slug(file: &Path) -> Option<String> {
         let text = std::fs::read_to_string(file).expect("fixture pages are UTF-8");
-        let lines: Vec<&str> = kt::lines(&text).collect();
-        if lines.first().is_none_or(|first| kt::trim(first) != "---") {
+        let lines: Vec<&str> = compat::lines(&text).collect();
+        if lines
+            .first()
+            .is_none_or(|first| compat::trim(first) != "---")
+        {
             return None;
         }
         for line in &lines[1..] {
-            if kt::trim(line) == "---" || kt::trim(line) == "..." {
+            if compat::trim(line) == "---" || compat::trim(line) == "..." {
                 return None;
             }
             let Some(value) = slug_group(line) else {
                 continue;
             };
-            return Some(kt::trim(value).trim_matches(['"', '\'']).to_owned());
+            return Some(compat::trim(value).trim_matches(['"', '\'']).to_owned());
         }
         None
     }
 
-    /// Kotlin `Regex("^slug:\\s*(.+?)\\s*$").find(line)?.groupValues[1]`. Without MULTILINE, `^` is the start of
+    /// Group 1 of the first match of `^slug:\s*(.+?)\s*$` in `line`. Without MULTILINE, `^` is the start of
     /// the line and `$` its end or the point before one final line terminator. `\s` is ASCII `[ \t\n\x0B\f\r]` and
-    /// `.` any character but the five Java line terminators. The leading `\s*` is greedy and gives characters back
-    /// only when the lazy group finds no end.
+    /// `.` any character but the five line terminators of `is_terminator`. The leading `\s*` is greedy and gives
+    /// characters back only when the lazy group finds no end.
     fn slug_group(line: &str) -> Option<&str> {
         let is_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\u{0B}' | '\u{0C}' | '\r');
         let is_terminator = |c: char| matches!(c, '\n' | '\r' | '\u{85}' | '\u{2028}' | '\u{2029}');
@@ -506,8 +509,7 @@ mod tests {
         })
     }
 
-    /// Port of the Kotlin test helper `withTempTree`: seeds a fresh temporary directory, runs `block` on it, and
-    /// deletes it afterwards, also when `block` panics (Kotlin's `finally`).
+    /// Seeds a fresh temporary directory, runs `block` on it, and deletes it afterwards, also when `block` panics.
     fn with_temp_tree<T>(seed: impl FnOnce(&Path), block: impl FnOnce(&Path) -> T) -> T {
         let root = tempfile::TempDir::new().expect("temporary directory");
         seed(root.path());
@@ -560,14 +562,14 @@ mod tests {
         }
     }
 
-    /// Port of the Kotlin test helper `writePage`: writes a file, creating its parents.
+    /// Writes a file, creating its parents.
     fn write_page(root: &Path, relative_path: &str, content: &str) {
         let target = root.join(relative_path);
         std::fs::create_dir_all(target.parent().expect("a file has a parent")).expect("parents");
         std::fs::write(target, content).expect("written");
     }
 
-    /// Port of the Kotlin test helper `GoldenTsv.load`: skips blank and `#` lines, splits the rest on tabs and
+    /// Loads a golden TSV: skips blank and `#` lines, splits the rest on tabs and
     /// unescapes `\u{XXXX}` (1 to 6 hex digits) and then the two-character `\t` inside each field.
     fn load_golden(name: &str) -> Vec<Vec<String>> {
         let path = format!(
@@ -576,13 +578,13 @@ mod tests {
         );
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {path}: {e}"));
-        kt::lines(&text)
-            .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+        compat::lines(&text)
+            .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
             .map(|line| line.split('\t').map(unescape).collect())
             .collect()
     }
 
-    /// Kotlin `Regex("""\\u\{([0-9A-Fa-f]{1,6})}""")` replaced left to right, then `replace("\\t", "\t")`.
+    /// Replaces each `\u{X}` escape (1 to 6 hex digits) with its character, left to right, then each `\t` with a tab.
     fn unescape(field: &str) -> String {
         let mut out = String::with_capacity(field.len());
         let mut rest = field;
@@ -613,7 +615,7 @@ mod tests {
         TreePath::require(raw).expect("valid path")
     }
 
-    // ---- LinkResolutionGoldenTest: golden/link-resolution.tsv -------------------------------------------------
+    // ---- Golden table: golden/link-resolution.tsv ---------------------------------------------------------------
 
     /// A golden row padded to its five fields: row, source, link, outcome, url or hint.
     fn padded(row: &[String]) -> [String; 5] {
@@ -666,9 +668,7 @@ mod tests {
         assert_eq!(load_golden("link-resolution.tsv").len(), 34);
     }
 
-    /// The Kotlin test generates one test per golden row, named
-    /// `row $rowNo: "$link" -> $expectedOutcome $expectedUrlOrHint`; here one test walks every row and names it in
-    /// each failure message.
+    /// One test walks every golden row and names it in each failure message.
     #[test]
     fn row_row_no_link_expected_outcome_expected_url_or_hint() {
         let resolver = LinkResolver::new(demo_docs());
@@ -678,7 +678,7 @@ mod tests {
                 format!("row {row_no}: {link:?} -> {expected_outcome} {expected_url_or_hint}");
             let outcome = resolver.resolve(&path(&source), &link, LinkContext::default());
             assert_outcome(
-                kt::trim(&label),
+                compat::trim(&label),
                 &outcome,
                 &expected_outcome,
                 &expected_url_or_hint,
@@ -715,9 +715,9 @@ mod tests {
         );
     }
 
-    // ---- ContractSmokeSpikeTest, the PB-LINK-1 half -------------------------------------------------------------
+    // ---- Contract smoke spike, the PB-LINK-1 half ---------------------------------------------------------------
 
-    /// Kotlin `assertLink`: like `assert_outcome`, but the page URL is compared as written, without NFC.
+    /// Like `assert_outcome`, but the page URL is compared as written, without NFC.
     fn assert_link(label: &str, outcome: &LinkOutcome, expected_class: &str, expected_url: &str) {
         match (expected_class, outcome) {
             ("page", LinkOutcome::Page { url, .. })
@@ -738,8 +738,7 @@ mod tests {
         }
     }
 
-    /// The Kotlin spike generates one test per golden row, named `LINK spike row $rowNo: "$link" -> $expectedClass`;
-    /// here one test walks every row and names it in each failure message.
+    /// One test walks every golden row and names it in each failure message.
     #[test]
     fn link_spike_row_row_no_link_expected_class() {
         let resolver = LinkResolver::new(demo_docs());
@@ -751,12 +750,12 @@ mod tests {
         }
     }
 
-    // ---- SchemeAllowlistPropertyTest ----------------------------------------------------------------------------
+    // ---- Scheme allowlist properties ----------------------------------------------------------------------------
 
-    /// The test's own copy of the allowlist, as the Kotlin test keeps one.
+    /// The test's own copy of the allowlist, independent of [`ALLOWED_SCHEMES`].
     const ALLOWED: [&str; 3] = ["http", "https", "mailto"];
 
-    /// Kotest `Arb.stringPattern("[A-Za-z][A-Za-z0-9+.-]{0,6}")`: valid RFC 3986 scheme grammar, one letter then
+    /// Strings matching `[A-Za-z][A-Za-z0-9+.-]{0,6}`: valid RFC 3986 scheme grammar, one letter then
     /// zero to six of the 65 scheme characters.
     fn schemes() -> impl Strategy<Value = String> {
         let letters: Vec<char> = ('A'..='Z').chain('a'..='z').collect();
@@ -778,12 +777,12 @@ mod tests {
     }
 
     proptest! {
-        // Kotest's `checkAll` runs 1000 iterations by default; the Kotlin test sets no seed.
+        // 1000 cases, no fixed seed.
         #![proptest_config(ProptestConfig::with_cases(1000))]
 
         #[test]
         fn any_scheme_not_on_the_allowlist_resolves_to_blocked_scheme(
-            scheme in schemes().prop_filter("on the allowlist", |s| !ALLOWED.contains(&kt::lowercase(s).as_str())),
+            scheme in schemes().prop_filter("on the allowlist", |s| !ALLOWED.contains(&compat::lowercase(s).as_str())),
         ) {
             let outcome = LinkResolver::new(demo_docs())
                 .resolve(&deploy_guide(), &format!("{scheme}:some/target"), LinkContext::default());
@@ -801,7 +800,7 @@ mod tests {
             scheme in proptest::sample::select(ALLOWED.to_vec()),
             upper in proptest::collection::vec(any::<bool>(), 6),
         ) {
-            // Each letter uppercased on a coin flip; the allowlist is ASCII, so this is Kotlin's `uppercaseChar`.
+            // Each letter uppercased on a coin flip; the allowlist is ASCII, so ASCII uppercasing covers it.
             let cased: String = scheme
                 .chars()
                 .zip(upper)
@@ -818,7 +817,7 @@ mod tests {
         }
     }
 
-    // ---- Rust-only pins -----------------------------------------------------------------------------------------
+    // ---- Resolution branch pins ---------------------------------------------------------------------------------
 
     /// A fixed path table whose URLs name the method that built them (`P:` page, `A:` asset, `D:` asset display),
     /// so the image and ordinary contexts differ for every asset.
@@ -845,14 +844,14 @@ mod tests {
             let value = target.value();
             self.0
                 .keys()
-                .filter(|key| kt::lowercase(key) == kt::lowercase(&value) && **key != value)
+                .filter(|key| compat::lowercase(key) == compat::lowercase(&value) && **key != value)
                 .map(|key| path(key))
                 .collect()
         }
     }
 
     #[test]
-    fn resolution_branches_match_the_compiled_kotlin_resolver() {
+    fn resolution_branches_match_the_recorded_outcomes() {
         use EntryKind::{Asset as A, Directory as D, Page as P};
         let index = TableIndex(HashMap::from([
             ("index.md", P),
@@ -907,8 +906,7 @@ mod tests {
             url: url.to_owned(),
         };
         let (ordinary, image) = (LinkContext::Ordinary, LinkContext::Image);
-        // Expected values from the compiled Kotlin `LinkResolver` over the same table (JDK 25.0.2, kotlin-stdlib
-        // 2.4.20).
+        // Expected values recorded from the Plainbase 0.7 link resolver over the same table.
         let cases = [
             (
                 "top.md",
@@ -1125,9 +1123,8 @@ mod tests {
     }
 
     #[test]
-    fn scheme_prefix_reproduces_the_java_find_of_the_scheme_pattern() {
-        // Expected values from `Pattern.compile("^([A-Za-z][A-Za-z0-9+.\\-]*):").matcher(s).find()` and `group(1)`
-        // on JDK 25.0.2.
+    fn scheme_prefix_finds_the_anchored_scheme_pattern() {
+        // Expected values recorded from Plainbase 0.7: group 1 of the first match of `^([A-Za-z][A-Za-z0-9+.\-]*):`.
         let cases: &[(&str, Option<&str>)] = &[
             ("", None),
             (":", None),
@@ -1174,9 +1171,8 @@ mod tests {
     }
 
     #[test]
-    fn the_fixture_slug_reader_matches_the_java_pattern() {
-        // Expected values from `Pattern.compile("^slug:\\s*(.+?)\\s*$").matcher(s).find()` and `group(1)` on
-        // JDK 25.0.2.
+    fn the_fixture_slug_reader_matches_the_slug_pattern() {
+        // Expected values recorded from Plainbase 0.7: group 1 of the first match of `^slug:\s*(.+?)\s*$`.
         let cases: &[(&str, Option<&str>)] = &[
             ("slug: welcome", Some("welcome")),
             ("slug:welcome  ", Some("welcome")),
@@ -1200,7 +1196,7 @@ mod tests {
     }
 
     #[test]
-    fn link_context_defaults_to_ordinary_as_the_kotlin_default_argument() {
+    fn link_context_defaults_to_ordinary() {
         assert_eq!(LinkContext::default(), LinkContext::Ordinary);
     }
 }

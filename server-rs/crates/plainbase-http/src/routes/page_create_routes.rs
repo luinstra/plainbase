@@ -9,8 +9,8 @@ use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::any;
 use http::{HeaderMap, Method, StatusCode, Uri, header, request::Parts};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::model::WriteOutcome;
 use plainbase_domain::page::{PageId, PageIndex};
 use plainbase_domain::principal::Principal;
@@ -401,7 +401,7 @@ fn is_blank_utf16(value: &[u16]) -> bool {
     value
         .iter()
         .copied()
-        .all(|unit| char::from_u32(u32::from(unit)).is_some_and(kt::is_whitespace))
+        .all(|unit| char::from_u32(u32::from(unit)).is_some_and(compat::is_whitespace))
 }
 
 #[derive(Debug, thiserror::Error)]

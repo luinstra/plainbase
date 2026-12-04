@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 
 use indexmap::IndexMap;
-use plainbase_domain::{kt, page::PageId};
+use plainbase_domain::{compat, page::PageId};
 use plainbase_protocol::{JsonText, JsonTree, JsonTreeError};
 use sha2::{Digest, Sha256};
 
@@ -47,8 +47,8 @@ impl RestGolden {
             }
             _ => return Err(RestGoldenError::MissingResource(name.to_owned())),
         };
-        let mut golden =
-            JsonTree::parse(&kt::decode_to_string(bytes)).map_err(RestGoldenError::InvalidJson)?;
+        let mut golden = JsonTree::parse(&compat::decode_to_string(bytes))
+            .map_err(RestGoldenError::InvalidJson)?;
         substitute(&mut golden, substitutions);
         Ok(golden)
     }

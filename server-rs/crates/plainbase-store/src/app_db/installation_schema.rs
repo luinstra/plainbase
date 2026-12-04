@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/InstallationSchema.kt`.
-
+//! Whether a database file has the exact table shape of a known app-schema version.
+//!
 //! Structural admission only, not row integrity. Version shapes follow schema/1.db through 18.db
 //! and their migrations. Every baseline is checked below; a new schema needs explicit descriptors.
 
 use std::ops::RangeInclusive;
 
-use plainbase_domain::kt;
+use plainbase_domain::compat;
 use plainbase_domain::repository::StoreError;
 use rusqlite::Connection;
 
@@ -269,8 +269,8 @@ const TABLES: &[Table] = &[
 pub struct InstallationSchema;
 
 impl InstallationSchema {
-    // Installation-origin inspection handles SQL failures as Indeterminate, or as no topology,
-    // as the JVM server does. Keep the app-DB capability error for that caller.
+    // Installation-origin inspection handles SQL failures as Indeterminate, or as no topology.
+    // Keep the app-DB capability error for that caller.
     pub fn matches(connection: &Connection, version: i64) -> Result<bool, StoreError> {
         inspect(connection, version)
             .map_err(|failure| StoreError::caused_by(failure.to_string(), failure))
@@ -317,7 +317,7 @@ fn inspect(connection: &Connection, version: i64) -> rusqlite::Result<bool> {
             let mut rows = statement.query([])?;
             let mut names = Vec::new();
             while let Some(row) = rows.next()? {
-                // Kotlin reads `index_info`: key column names only, with no direction or collation.
+                // Compare key column names only, as `index_info` lists them, with no direction or collation.
                 // `index_xinfo` adds auxiliary storage columns; `key == 1` keeps exactly those rows.
                 if row.get::<_, i64>("key")? == 1 {
                     names.push(
@@ -328,8 +328,8 @@ fn inspect(connection: &Connection, version: i64) -> rusqlite::Result<bool> {
             }
             keys.push(names.join(","));
         }
-        // Sort key strings by UTF-16 units, including unexpected stored identifiers, as the JVM server does.
-        keys.sort_by(|left, right| kt::cmp_utf16(left, right));
+        // Sort key strings by UTF-16 units, including unexpected stored identifiers.
+        keys.sort_by(|left, right| compat::cmp_utf16(left, right));
         if columns != table.columns || keys.join("|") != table.unique_keys {
             return Ok(false);
         }

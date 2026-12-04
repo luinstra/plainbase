@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/CitationFactory.kt`.
+//! The frozen content hash and page-level citations.
 
 use sha2::{Digest, Sha256};
 
@@ -39,9 +39,8 @@ mod tests {
     use crate::page::{Frontmatter, PageId};
     use crate::root::RootName;
 
-    // Not in the Kotlin suite. The REST page payloads pin this citation (`RestGoldenTest`, `HistoryCitationTest`,
-    // `SnapshotCoherenceTest`, `RestApiNativeTest`): no heading id, the page's own commit, and the hash argument.
-    // The page's `content_hash` differs from the argument here, so a port that read the page's field would fail.
+    // The REST page payloads pin this citation: no heading id, the page's own commit, and the hash argument. The
+    // page's `content_hash` differs from the argument here, so an implementation that read the page's field would fail.
     #[test]
     fn page_level_copies_the_page_identity_and_commit_and_takes_the_hash_argument() {
         let page = IndexedPage {
@@ -84,7 +83,7 @@ mod tests {
         assert_eq!(CitationFactory.page_level(&off_git, &hash).commit, None);
     }
 
-    // Not in the Kotlin suite. The expected value is `shasum -a 256` over the 12 bytes EF BB BF, `# Title`, CR, LF
+    // The expected value is `shasum -a 256` over the 12 bytes EF BB BF, `# Title`, CR, LF
     // (a UTF-8 BOM, the heading and CRLF). The hash covers the raw bytes, BOM included.
     #[test]
     fn content_hash_is_sha256_hex_of_the_raw_bytes_bom_included() {

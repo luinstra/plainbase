@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/content/ContentRoot.kt`.
+//! Lexical link resolution against a content root: the single traversal guard.
 
 use crate::content::{Nfc, TreePath};
 
@@ -45,7 +45,7 @@ impl ContentRoot {
     pub fn resolve(base_dir: Option<&TreePath>, target: &str) -> ResolveResult {
         let mut stack: Vec<String> = Vec::new();
 
-        // Only one leading `/` is removed, as Kotlin's `removePrefix`; any further one is an empty segment.
+        // Only one leading `/` is removed; any further one is an empty segment.
         let body = match target.strip_prefix('/') {
             Some(rest) => rest,
             None => {
@@ -219,7 +219,7 @@ mod tests {
         );
     }
 
-    // ---- behavior the Kotlin tests leave implicit, pinned from the Kotlin source ----
+    // ---- edge cases the tests above leave implicit ----
 
     #[test]
     fn a_nul_in_a_surviving_segment_is_outside() {

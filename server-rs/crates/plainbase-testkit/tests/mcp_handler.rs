@@ -3,8 +3,8 @@ pub mod support;
 use std::{error::Error, sync::Arc};
 
 use plainbase_config::{AuthMode, PlainbaseConfig};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::history::HistoryProviders;
-use plainbase_domain::kt::{Clock, SystemClock};
 use plainbase_domain::principal::Agent;
 use plainbase_domain::repository::AgentMode;
 use plainbase_domain::root::{RootStoreEntry, RootStores};

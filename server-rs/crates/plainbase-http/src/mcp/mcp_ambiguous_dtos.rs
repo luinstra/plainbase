@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/mcp/McpAmbiguousDtos.kt`.
+//! MCP wire DTOs for an id that matches pages or discussions in more than one root.
 
 use serde::{Deserialize, Serialize};
 

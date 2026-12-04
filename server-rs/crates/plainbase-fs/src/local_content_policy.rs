@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalContentPolicy.kt`.
+//! Compiles each local root's include, exclude and ignore rules into its content path policy.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use plainbase_domain::content::{ContentPathPolicy, Nfc, TreePath};
 use plainbase_domain::discussion::is_reserved_top_segment;
 use plainbase_domain::root::{Root, RootBackend, RootName, RootRegistry};
 
-use crate::{FOLDER_META_NAME, GlobError, IgnoreRules, JdkGlob};
+use crate::{FOLDER_META_NAME, GlobError, IgnoreGlob, IgnoreRules};
 
 /// Configuration compilation preserves syntax and filesystem failures for the boot caller.
 #[derive(Debug, thiserror::Error)]
@@ -73,14 +73,14 @@ pub fn local_content_path_policy(
             .map(|patterns| {
                 patterns
                     .iter()
-                    .map(|pattern| JdkGlob::new(pattern))
+                    .map(|pattern| IgnoreGlob::new(pattern))
                     .collect()
             })
             .transpose()?,
         excludes: root_config
             .excludes
             .iter()
-            .map(|pattern| JdkGlob::new(pattern))
+            .map(|pattern| IgnoreGlob::new(pattern))
             .collect::<Result<_, _>>()?,
         include_prefixes: root_config
             .includes
@@ -143,8 +143,8 @@ struct IncludeTraversal {
 
 #[derive(Debug)]
 struct PolicyRules {
-    includes: Option<Vec<JdkGlob>>,
-    excludes: Vec<JdkGlob>,
+    includes: Option<Vec<IgnoreGlob>>,
+    excludes: Vec<IgnoreGlob>,
     include_prefixes: Vec<Vec<String>>,
     include_traversals: Vec<IncludeTraversal>,
     exclude_prefixes: Vec<Vec<String>>,
@@ -215,9 +215,9 @@ impl PolicyRules {
 }
 
 #[must_use]
-fn matches_any(path: &TreePath, patterns: &[JdkGlob]) -> bool {
+fn matches_any(path: &TreePath, patterns: &[IgnoreGlob]) -> bool {
     let value = path.value();
-    // The path type rules out NUL before the whole-path JDK matcher is called.
+    // The path type rules out NUL before the whole-path glob matcher is called.
     patterns
         .iter()
         .any(|pattern| pattern.matches(&value).unwrap_or(false))
@@ -440,7 +440,7 @@ mod tests {
         cases("ancestor");
     }
     #[test]
-    fn literal_subtree_optimization_prunes_traversal_without_changing_jdk_file_match_semantics() {
+    fn literal_subtree_optimization_prunes_traversal_without_changing_glob_file_match_semantics() {
         cases("literal");
     }
     #[test]
@@ -464,7 +464,7 @@ mod tests {
         cases("metadata");
     }
     #[test]
-    fn jdk_glob_semantics_are_preserved_for_immediate_and_top_level_files() {
+    fn ignore_glob_semantics_are_preserved_for_immediate_and_top_level_files() {
         cases("nativeglob");
     }
     #[test]
@@ -479,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn bounded_includes_keep_jdk_file_matching_and_only_their_needed_ancestors() {
+    fn bounded_includes_keep_glob_file_matching_and_only_their_needed_ancestors() {
         let data = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/policy/bounded.tsv"
@@ -495,7 +495,7 @@ mod tests {
             );
         }
         assert_eq!(count, 36);
-        assert!(JdkGlob::new("docs/[a/b].md").is_err());
+        assert!(IgnoreGlob::new("docs/[a/b].md").is_err());
         let root = Path::new("/content");
         let mut config = configured(root);
         config.includes = Some(vec!["docs/[a/b].md".to_owned()]);

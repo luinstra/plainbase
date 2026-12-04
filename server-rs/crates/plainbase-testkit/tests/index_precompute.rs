@@ -30,7 +30,7 @@ use plainbase_domain::service::{
     PublicationListener, RootStoreError, RootSync, RootUnavailable,
 };
 use plainbase_fs::LocalDiscussionStore;
-use plainbase_store::discussion::JdbcDiscussionRows;
+use plainbase_store::discussion::SqliteDiscussionRows;
 use plainbase_testkit::{ManualAlarm, PrecomputeWorld, write_page};
 use time::OffsetDateTime;
 
@@ -999,7 +999,7 @@ impl ContentStore for ClassifiedReadStore {
 }
 
 struct GuardedRows {
-    delegate: Arc<JdbcDiscussionRows>,
+    delegate: Arc<SqliteDiscussionRows>,
     writes: AtomicUsize,
     try_writes: AtomicUsize,
 }
@@ -1078,7 +1078,7 @@ impl DiscussionRows for GuardedRows {
     }
 }
 
-struct FailingWrite(Arc<JdbcDiscussionRows>);
+struct FailingWrite(Arc<SqliteDiscussionRows>);
 
 impl DiscussionRows for FailingWrite {
     fn write(&self, _body: RowWriterBody<'_>) -> Result<(), DiscussionPersistenceFailure> {

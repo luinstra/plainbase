@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/DiscussionFullReads.kt`.
+//! The fair permits that bound full and narrowed discussion reads.
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -9,8 +9,8 @@ use crate::service::RootStoreError;
 /// The permits that bound discussion reads holding raw entries: one full read at a time, eight narrowed reads.
 pub struct DiscussionFullReads {
     store: Arc<dyn DiscussionStore>,
-    // Both permit pools are fair, matching the JVM server: waiters acquire in arrival order, and a
-    // newcomer cannot take a free permit ahead of a waiter. `FairSemaphore` enforces this with tickets.
+    // Both permit pools are fair: waiters acquire in arrival order, and a newcomer cannot take a free permit
+    // ahead of a waiter. `FairSemaphore` enforces this with tickets.
     full: FairSemaphore,
     narrowed: FairSemaphore,
 }
@@ -86,7 +86,7 @@ impl FairSemaphore {
     }
 
     fn acquire(&self) -> Permit<'_> {
-        // Permit waits are uninterruptible because Rust threads have no interrupt flag.
+        // Permit waits are uninterruptible.
         let mut tickets = self.lock();
         let ticket = tickets.next;
         tickets.next = tickets.next.wrapping_add(1);
@@ -147,7 +147,7 @@ pub(super) mod tests {
     pub(crate) struct FakeStore {
         read: ReadAnswer,
         stamp: StampAnswer,
-        /// Reads of every entry (`only` is `None`), Kotlin's `if (only == null) fileReads++`.
+        /// Reads of every entry (`only` is `None`).
         pub(crate) full_reads: AtomicUsize,
         pub(crate) stamps: AtomicUsize,
     }
@@ -165,7 +165,7 @@ pub(super) mod tests {
             }
         }
 
-        /// Kotlin's bare `mockk<DiscussionStore>()`: no call is expected.
+        /// A store that expects no call.
         pub(crate) fn unused() -> Self {
             Self::new(
                 || unreachable!("unexpected store read"),
@@ -259,7 +259,7 @@ pub(super) mod tests {
         reads.full.lock().available
     }
 
-    /// Kotlin's `CountDownLatch`, as far as these tests use it.
+    /// A count-down latch, as far as these tests need one.
     struct Latch {
         count: Mutex<usize>,
         zero: Condvar,
@@ -283,7 +283,7 @@ pub(super) mod tests {
             }
         }
 
-        /// Kotlin's `await(timeout)`: whether the count reached zero in time.
+        /// Whether the count reached zero in time.
         fn wait(&self, timeout: Duration) -> bool {
             let count = self.count.lock().unwrap();
             let (count, _) = self
@@ -354,7 +354,7 @@ pub(super) mod tests {
 
         start.count_down();
         let entered_in_time = entered.wait(FIVE_SECONDS);
-        // Kotlin's `finally`: release the readers and collect them before asserting.
+        // Release the readers and collect them before asserting.
         release.count_down();
         for task in tasks {
             task.join().unwrap();
@@ -402,7 +402,7 @@ pub(super) mod tests {
         let attempted_in_time = all_attempted.wait(FIVE_SECONDS);
         let all_entered_early = all_entered.wait(Duration::from_millis(200));
         let peak_while_held = peak.load(Ordering::SeqCst);
-        // Kotlin's `finally`: release the readers and collect them before asserting.
+        // Release the readers and collect them before asserting.
         release.count_down();
         for task in tasks {
             task.join().unwrap();
@@ -413,7 +413,7 @@ pub(super) mod tests {
         assert_eq!(peak_while_held, 8);
     }
 
-    // Not in the Kotlin suite: the fairness of `Semaphore(1, true)`.
+    // The full-read permit is fair.
     #[test]
     fn waiting_readers_take_the_permit_in_arrival_order() {
         let reads = Arc::new(DiscussionFullReads::new(Arc::new(FakeStore::unused())));
@@ -453,7 +453,7 @@ pub(super) mod tests {
         assert_eq!(full_permits_available(&reads), 1);
     }
 
-    // Not in the Kotlin suite: a fair `Semaphore` never hands a free permit to a newcomer while an earlier acquire waits.
+    // A fair semaphore never hands a free permit to a newcomer while an earlier acquire waits.
     // White-box, through the private ticket fields: ticket 0 goes to an acquire that never runs, so the permit is free
     // but owed to it.
     #[test]
@@ -479,7 +479,7 @@ pub(super) mod tests {
         assert_eq!(full_permits_available(&reads), 1);
     }
 
-    // Not in the Kotlin suite: an acquire that passes the turn to a queued acquire while a permit is still free wakes it,
+    // An acquire that passes the turn to a queued acquire while a permit is still free wakes it,
     // so it does not wait for the next release. White-box, through the private ticket fields: ticket 0 is held back
     // while the waiter queues on ticket 1, then handed to the holder, whose acquire alone can wake the waiter.
     #[test]
@@ -517,7 +517,7 @@ pub(super) mod tests {
         assert_eq!(reads.narrowed.lock().available, 8);
     }
 
-    // Not in the Kotlin suite: `finally` releases on an exception, here an `Err` or a panic.
+    // A permit is released on an `Err` and on a panic.
     #[test]
     fn a_permit_comes_back_after_an_err_and_after_a_panic() {
         let reads = DiscussionFullReads::new(Arc::new(FakeStore::unused()));
@@ -536,7 +536,7 @@ pub(super) mod tests {
         assert_eq!(reads.with_narrowed(|| 8), 8);
     }
 
-    // Not in the Kotlin suite: the store failure of `withFullRead`, which Kotlin throws before `block`.
+    // A full read's store failure returns before `block` runs.
     #[test]
     fn a_failed_full_read_returns_the_store_failure_without_running_the_block() {
         let store = FakeStore::new(

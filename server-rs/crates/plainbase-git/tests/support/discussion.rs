@@ -19,7 +19,7 @@ use super::provider::provider_over;
 /// Writes a git stand-in into `home`: the prelude finds the subcommand (`$sub`) past the executor's leading `-c` and
 /// `-C` options, `values` become shell variables, and `behavior` decides what each subcommand does.
 pub fn install_shim(home: &Path, behavior: &str, values: &[(&str, &str)]) -> PathBuf {
-    // The same header in Kotlin's `installShim` and `installNativeShim`.
+    // Every shim starts with the same prelude.
     let mut script = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/discussion_commit/shim-prelude.sh"

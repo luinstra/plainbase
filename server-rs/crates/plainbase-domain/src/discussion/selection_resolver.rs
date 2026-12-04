@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/discussion/SelectionResolver.kt`.
+//! Resolves a SPA block selection or an agent quote against page bytes into a quote capture.
 
 use super::{
     AnchorLimits, AnchorSelection, KmpMatcher, KmpMatcherError, QuoteCapture, QuoteCaptureError,
@@ -23,7 +23,8 @@ impl SelectionRequest {
     }
 }
 
-/// Kotlin `SelectionRequest.Spa`. The bounds are Kotlin `Long`s, so a request can carry any 64-bit value.
+/// A SPA selection: rendered block bounds and the selected text. The bounds are `i64`, so a request can carry any
+/// 64-bit value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Spa {
     pub block_start: i64,
@@ -31,7 +32,7 @@ pub struct Spa {
     pub selected_text: String,
 }
 
-/// Kotlin `SelectionRequest.Agent`.
+/// An agent quote: text that must occur exactly once in the page body.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Agent {
     pub selected_text: String,
@@ -47,7 +48,7 @@ pub enum SelectionRefusal {
 }
 
 impl SelectionRefusal {
-    /// Kotlin `SelectionRefusal.code`, the wire string.
+    /// The wire string.
     pub fn code(self) -> &'static str {
         match self {
             SelectionRefusal::InvalidAnchor => "invalid_anchor",
@@ -157,7 +158,7 @@ fn resolve_spa(
     request: &Spa,
     selected: &[u8],
 ) -> Result<SelectionResult, SelectionError> {
-    // Compare requested offsets exactly against widened block bounds, as the JVM server does.
+    // Compare requested offsets exactly against the block bounds widened to i64.
     // Negative, out-of-range and other nonmatching values select no block.
     let start_block = blocks
         .iter()
@@ -168,7 +169,7 @@ fn resolve_spa(
     let (Some(start_block), Some(end_block)) = (start_block, end_block) else {
         return refused(SelectionRefusal::InvalidAnchor);
     };
-    // Kotlin refuses every negative bound: a negative start is before the body, and a negative end is not after the
+    // Every negative bound is refused: a negative start is before the body, and a negative end is not after the
     // start. A bound that does not fit `usize` is therefore refused the same way.
     let (Ok(start), Ok(end)) = (
         usize::try_from(start_block.start),
@@ -199,8 +200,8 @@ fn resolve_spa(
     Ok(SelectionResult::Resolved(capture))
 }
 
-// Use the strict UTF-8 acceptance set of the JVM server's REPORT-mode decoder, also checked for
-// kt::decode_to_string_strict. Malformed bytes return false rather than escaping as an error.
+// The same strict UTF-8 acceptance as compat::decode_to_string_strict. Malformed bytes return false rather
+// than escaping as an error.
 fn body_is_strict_utf8(raw: &[u8], body_start: usize) -> bool {
     std::str::from_utf8(&raw[body_start..]).is_ok()
 }
@@ -508,7 +509,6 @@ mod tests {
             &[],
             &agent("target"),
         ));
-        // Kotlin's `lastIndexOf` counts UTF-16 units; this page is ASCII, so the unit is the byte.
         let expected = std::str::from_utf8(raw)
             .expect("the page is ASCII")
             .rfind("target")

@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/cli/PathsCommandOutput.kt`.
+//! Checked command streams and the exact-byte output facade.
 
 use std::fmt;
 use std::io::Write;
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use plainbase_sys::StandardOutput;
 
-/// A shared checked stream, retaining PrintStream's sticky error state across output facades.
+/// A shared checked stream whose error state stays set after a failed write or flush, across output facades.
 #[derive(Clone)]
 pub struct CommandStream(Arc<Mutex<StreamState>>);
 
@@ -30,18 +30,18 @@ impl CommandStream {
     }
 
     pub fn publish(&self, frame: &[u8]) -> bool {
-        // Serialize access like the JVM stream; cloned facades share one lock and error flag.
+        // Serialize access; cloned facades share one lock and error flag.
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        // Match the JVM stream's suppression of I/O errors, retaining them for the health check.
-        // Rust writers report ordinary adapter failures as io::Error; panics, like Kotlin Errors,
-        // escape. Nothing in the Rust server interrupts threads, so there is no interruption arm.
+        // Suppress I/O errors, retaining them for the health check. Writers report ordinary adapter
+        // failures as io::Error; panics escape. Nothing in the server interrupts threads, so there is
+        // no interruption arm.
         if state.writer.write_all(frame).is_err() {
             state.failed = true;
         }
         if state.writer.flush().is_err() {
             state.failed = true;
         }
-        // checkError itself flushes, in addition to the explicit flush before the health check.
+        // The health check flushes once more, after the explicit flush.
         if state.writer.flush().is_err() {
             state.failed = true;
         }

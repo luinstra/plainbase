@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRootTopologyRepository.kt`.
+//! Each root's durable binding latch and its at-risk snapshot in the app database.
 
 use std::sync::Arc;
 
@@ -18,18 +18,18 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 /// The durable binding latch shares the database with id_map and root_observation. Snapshotting what a
 /// rebind puts at risk and revoking proofs against the old tree must commit with the binding itself;
 /// recording a latch without its snapshot would leave nothing behind the safety boundary.
-pub struct SqlDelightRootTopologyRepository {
+pub struct SqliteRootTopologyRepository {
     db: Arc<AppDb>,
 }
 
-impl std::fmt::Debug for SqlDelightRootTopologyRepository {
+impl std::fmt::Debug for SqliteRootTopologyRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightRootTopologyRepository")
+        f.debug_struct("SqliteRootTopologyRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightRootTopologyRepository {
+impl SqliteRootTopologyRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self { db }
     }
@@ -39,7 +39,7 @@ impl SqlDelightRootTopologyRepository {
 // rebuild failures are logged by the scheduler as "scheduled rebuild failed"; the write pipeline
 // reports written but unindexed, and the HTTP layer answers request-path failures with internal_error.
 // Keep StoreError for those callers to handle.
-impl RootTopologyRepository for SqlDelightRootTopologyRepository {
+impl RootTopologyRepository for SqliteRootTopologyRepository {
     fn topology(&self, root: &RootName) -> Result<Option<RootTopology>, StoreError> {
         self.db.autocommit(|connection| {
             let Some(row) = select_topology(connection, root)? else {
@@ -70,8 +70,7 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
         let error_enabled = tracing::enabled!(tracing::Level::ERROR);
         let mut rebind = None;
         let mut decode_failure = None;
-        // The JVM server joins an existing same-thread transaction through its thread-local connection.
-        // The sole caller, BindingLatch.observe during application startup, opens none;
+        // The sole caller, BindingLatch.observe during application startup, opens no enclosing transaction;
         // AppDb refuses same-thread reentry with Err instead of joining.
         let topology = self.db.write(|connection| {
             let existing = select_topology(connection, root)?;
@@ -92,7 +91,7 @@ impl RootTopologyRepository for SqlDelightRootTopologyRepository {
                 });
             }
             // First sight and change both claim a tree never verified: durable rows describe somewhere
-            // else until witnessed here. Decode ALL rows before filtering, like SQLDelight's adapter.
+            // else until witnessed here. Decode ALL rows before filtering, so a corrupt row of any root fails.
             let refs = {
                 let mut statement = connection
                     .prepare_cached(query("IdMap", "selectAllBindings")?)
@@ -232,12 +231,11 @@ struct Rebind {
 
 const AT_RISK_VERSION: i32 = 1;
 
-// These are two plain JSON classes, with no discriminator. The JVM server rejects unknown fields
-// at both levels and requires every field; serde must not silently discard a future safety rule.
-// serde is stricter than kotlinx's default Json, which also accepts duplicate keys (last wins),
-// quoted, leading-zero and exponent integers, and raw control characters (NUL aside, which
-// TreePath refuses) or lone surrogate escapes in a path: such a hand-written row is Unreadable
-// here but readable in Kotlin. Every row either encoder writes decodes the same on both sides.
+// Two plain JSON objects, with no discriminator. Unknown fields are rejected at both levels and every
+// field is required, so a future safety rule is never silently discarded. Plainbase 0.7 also accepted
+// duplicate keys (last wins), quoted, leading-zero and exponent integers, and raw control characters
+// (NUL aside, which TreePath refuses) or lone surrogate escapes in a path: such a hand-written row is
+// Unreadable here. Every row either version writes decodes the same in both.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AtRiskDocument {
@@ -262,7 +260,7 @@ fn encode(refs: &IndexSet<BindingRef>) -> Result<String, StoreError> {
             id: binding.id.value(),
         })
         .collect();
-    // Match the JVM server's explicit raw byte ordering rather than its default UTF-16 string ordering.
+    // Order by raw bytes, not by UTF-16 units.
     bindings.sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
     serde_json::to_string(&AtRiskDocument {
         version: AT_RISK_VERSION,
@@ -289,10 +287,10 @@ fn decode(raw: &str) -> (AtRisk, Option<DecodeFailure>) {
             Some(DecodeFailure::WrongVersion(document.version)),
         );
     }
-    // Preserve first-occurrence order while removing duplicates, as the JVM server does.
+    // Preserve first-occurrence order while removing duplicates.
     let mut refs = IndexSet::new();
     for binding in document.bindings {
-        // Use the domain's NFC TreePath and JVM-compatible PageId acceptance rules.
+        // Use the domain's NFC TreePath and PageId acceptance rules.
         let path = TreePath::of(&binding.path);
         let id = PageId::of(&binding.id);
         let (Some(path), Some(id)) = (path, id) else {
@@ -368,18 +366,14 @@ mod tests {
         "/tests/fixtures/topology/status.tsv"
     ));
 
-    fn fixture() -> (
-        DatabaseFile,
-        Arc<AppDb>,
-        Arc<SqlDelightRootTopologyRepository>,
-    ) {
+    fn fixture() -> (DatabaseFile, Arc<AppDb>, Arc<SqliteRootTopologyRepository>) {
         let file = DatabaseFile::copy_of_schema();
         let path = file.path.clone();
         let db = Arc::new(AppDb::new(
             move || Connection::open(&path),
             Duration::from_millis(1000),
         ));
-        let repository = Arc::new(SqlDelightRootTopologyRepository::new(Arc::clone(&db)));
+        let repository = Arc::new(SqliteRootTopologyRepository::new(Arc::clone(&db)));
         (file, db, repository)
     }
 
@@ -726,10 +720,10 @@ mod tests {
     }
 
     #[test]
-    fn xerial_storage_class_coercions_apply_before_every_column_adapter() {
+    fn storage_class_coercions_apply_before_every_column_adapter() {
         let (_file, db, repository) = fixture();
-        // A TEXT id is 16 UTF-8 bytes, valid for xerial getBytes. BLOB root/path/binding/status/snapshot
-        // decode through getString, including replacement of invalid UTF-8 in an opaque binding.
+        // A TEXT id is 16 UTF-8 bytes, a valid id. BLOB root/path/binding/status/snapshot decode as
+        // text, including replacement of invalid UTF-8 in an opaque binding.
         execute(
             &db,
             "INSERT INTO id_map(root,path,id,materialized) VALUES (CAST('docs' AS BLOB),CAST('a.md' AS BLOB),'abcdefghijklmnop',0)",
@@ -762,7 +756,7 @@ mod tests {
     }
 
     #[test]
-    fn observation_increment_wraps_like_kotlin_long() {
+    fn observation_increment_wraps_at_i64_max() {
         let (_file, db, repository) = fixture();
         execute(
             &db,
@@ -849,7 +843,7 @@ mod tests {
             &db,
             "INSERT INTO id_map(root,path,id,materialized) VALUES ('docs','guides/deploy.md',X'019000000000700090000000000000d1',1)",
         );
-        let repository = SqlDelightRootTopologyRepository::new(db);
+        let repository = SqliteRootTopologyRepository::new(db);
         repository
             .observe_binding(&RootName::PRIMARY, &binding())
             .unwrap();

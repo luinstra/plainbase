@@ -1,11 +1,11 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/CanonicalUrlBuilder.kt`.
+//! Canonical URL paths for pages and folders, and `redirect_from` alias paths.
 
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 
+use crate::compat;
 use crate::content::{ContentFolder, RawByteOrder, TreePath};
-use crate::kt;
 use crate::model::PathSlugCollision;
 use crate::render::HeadingSlugger;
 use crate::root::RootName;
@@ -40,8 +40,7 @@ use crate::root::RootName;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CanonicalUrlBuilder;
 
-/// A page's URL inputs: content path, raw on-disk name (the tie-break key), frontmatter `slug`. Kotlin
-/// `CanonicalUrlBuilder.PageInput`.
+/// A page's URL inputs: content path, raw on-disk name (the tie-break key), frontmatter `slug`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PageInput {
     pub path: TreePath,
@@ -49,21 +48,19 @@ pub struct PageInput {
     pub slug_override: Option<String>,
 }
 
-/// One page's URL assignment: its `slug` always; its `url_path` unless it lost path space. Kotlin
-/// `CanonicalUrlBuilder.Assignment`, prefixed because `PageIdentityService` declares an `Assignment` in the
-/// same flat module.
+/// One page's URL assignment: its `slug` always; its `url_path` unless it lost path space. Prefixed because
+/// `PageIdentityService` declares an `Assignment` in the same flat module.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CanonicalUrlAssignment {
     pub slug: String,
     pub url_path: Option<TreePath>,
 }
 
-/// All page assignments (keyed by content path) plus the collision issues to persist. Kotlin
-/// `CanonicalUrlBuilder.Result`, prefixed so it neither shadows `std::result::Result` here nor is
-/// re-exported as `crate::service::Result`.
+/// All page assignments (keyed by content path) plus the collision issues to persist. Prefixed so it neither
+/// shadows `std::result::Result` here nor is re-exported as `crate::service::Result`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CanonicalUrlResult {
-    // Keep page order, retaining a repeated path's first position and last value, as the JVM server does.
+    // Keep page order, retaining a repeated path's first position and last value.
     pub by_page: IndexMap<TreePath, CanonicalUrlAssignment>,
     pub issues: Vec<PathSlugCollision>,
 }
@@ -166,9 +163,9 @@ impl CanonicalUrlBuilder {
     /// (folder fallback for ancestors, page fallback for the leaf). Returns `None` when no usable segment
     /// remains.
     pub fn redirect_url_path(value: &str) -> Option<TreePath> {
-        // Use the JVM server's whitespace set for trimming.
-        let trimmed = kt::trim(value);
-        // Kotlin's `removePrefix` drops one leading `/`, and its `split('/')` keeps empty parts, as here.
+        // Unlike `str::trim`, U+001C to U+001F trim and U+0085 does not.
+        let trimmed = compat::trim(value);
+        // Drop one leading `/` only.
         let parts: Vec<&str> = trimmed
             .strip_prefix('/')
             .unwrap_or(trimmed)
@@ -253,7 +250,7 @@ fn folder_segment(folder: &ContentFolder) -> String {
 
 /// Page slug: frontmatter `slug` (itself slugified) else the slugified filename stem.
 fn page_slug(page: &PageInput) -> String {
-    // The suffix is ASCII, so byte stripping matches the JVM server's UTF-16 stripping.
+    // The suffix is ASCII, so byte stripping matches UTF-16 stripping.
     let source = page.slug_override.as_deref().unwrap_or_else(|| {
         let name = page.path.name();
         name.strip_suffix(".md").unwrap_or(name)
@@ -308,7 +305,7 @@ mod tests {
         TreePath::require(raw).unwrap()
     }
 
-    /// Kotlin's test helper `page`: the raw name is the text after the last `/`.
+    /// A page input whose raw name is the text after the last `/`.
     fn page(raw: &str, slug: Option<&str>) -> PageInput {
         PageInput {
             path: path(raw),
@@ -317,7 +314,7 @@ mod tests {
         }
     }
 
-    /// Kotlin's test helper `folder`: `ContentFolder`'s default raw name, the NFC path name.
+    /// A folder with `ContentFolder`'s default raw name, the NFC path name.
     fn folder(raw: &str, meta: Option<FolderMeta>) -> ContentFolder {
         ContentFolder {
             meta,
@@ -332,7 +329,7 @@ mod tests {
         })
     }
 
-    /// Kotlin's test helper `urlPathOf`: `getValue` panics on a missing page, as indexing does.
+    /// The page's URL path; panics on a missing page, as indexing does.
     fn url_path_of(result: &CanonicalUrlResult, raw: &str) -> Option<String> {
         result.by_page[&path(raw)]
             .url_path
@@ -536,9 +533,8 @@ mod tests {
         assert_eq!(redirect(""), None);
     }
 
-    // ---- Rust-only tests ----
-    // Expected values from the compiled Kotlin `CanonicalUrlBuilder` on JDK 25, unless a comment names the
-    // Kotlin test whose expected values they repeat.
+    // ---- edge cases ----
+    // Expected values recorded from Plainbase 0.7, unless a comment names the case they repeat.
 
     #[test]
     fn the_winner_is_the_first_raw_name_in_byte_order_where_utf_16_order_disagrees() {
@@ -668,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn redirect_values_trim_the_kotlin_whitespace_set_and_strip_md_from_the_leaf_once() {
+    fn redirect_values_trim_the_compat_whitespace_set_and_strip_md_from_the_leaf_once() {
         let cases: &[(&str, Option<&str>)] = &[
             // U+3000 trims, U+0085 does not (it then slugs to a hyphen); `//`, `.` and `..` parts drop out.
             (
@@ -696,8 +692,8 @@ mod tests {
 
     #[test]
     fn the_rescan_collision_tree_keeps_the_loser_slug_and_only_the_winner_url() {
-        // The inputs and expected values of IndexBuilderRescanTest "slug collision: raw-byte-order winner owns
-        // the path; loser is id-only with a persisted issue", at the builder.
+        // The inputs and expected values of the rescan case "slug collision: raw-byte-order winner owns the
+        // path; loser is id-only with a persisted issue", at the builder.
         let result = CanonicalUrlBuilder::build(
             &RootName::PRIMARY,
             &[page("a b.md", None), page("a-b.md", None)],
@@ -711,8 +707,8 @@ mod tests {
 
     #[test]
     fn the_tree_builder_collision_tree_gives_the_winner_folder_a_url_and_the_loser_subtree_none() {
-        // The folders of TreeBuilderTest "folder url is percent-encoded on emit; a collision-loser folder (and
-        // its subtree) carries null", at the builder, emitted as the tree does.
+        // The folders of the tree case "folder url is percent-encoded on emit; a collision-loser folder (and its
+        // subtree) carries null", at the builder, emitted as the tree does.
         let urls = CanonicalUrlBuilder::folder_url_paths(&[
             folder("caf\u{00e9} notes", None),
             folder("a b", None),
@@ -739,19 +735,19 @@ mod tests {
             .join(relative)
     }
 
-    /// Port of the Kotlin test helper `GoldenTsv.load`: skips blank and `#` lines, splits the rest on tabs
-    /// and unescapes `\u{XXXX}` (1 to 6 hex digits) and then the two-character `\t` inside each field.
+    /// Loads a golden TSV: skips blank and `#` lines, splits the rest on tabs and unescapes `\u{XXXX}` (1 to 6
+    /// hex digits) and then the two-character `\t` inside each field.
     fn load_golden(name: &str) -> Vec<Vec<String>> {
         let path = repo_path(&format!("server/src/test/resources/golden/{name}"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {}: {e}", path.display()));
-        kt::lines(&text)
-            .filter(|line| !(kt::is_blank(line) || line.starts_with('#')))
+        compat::lines(&text)
+            .filter(|line| !(compat::is_blank(line) || line.starts_with('#')))
             .map(|line| line.split('\t').map(unescape).collect())
             .collect()
     }
 
-    /// Kotlin `Regex("""\\u\{([0-9A-Fa-f]{1,6})}""")` replaced left to right, then `replace("\\t", "\t")`.
+    /// Replaces each `\u{X}` escape (1 to 6 hex digits) left to right, then each two-character `\t`.
     fn unescape(field: &str) -> String {
         let mut out = String::with_capacity(field.len());
         let mut rest = field;
@@ -811,16 +807,16 @@ mod tests {
         }
     }
 
-    /// The `slug:` line of the frontmatter block. A stand-in for the frontmatter reader, which is not
-    /// ported; the fixture's four `slug:` lines are plain scalars.
+    /// The `slug:` line of the frontmatter block, a stand-in for the frontmatter parser: the fixture's four `slug:`
+    /// lines are plain scalars.
     fn frontmatter_slug(bytes: &[u8]) -> Option<String> {
         let Detection::Present(block) = FrontmatterBlock::detect(bytes) else {
             return None;
         };
         let inner = std::str::from_utf8(&bytes[block.inner_start..block.inner_end]).unwrap();
-        kt::lines(inner)
+        compat::lines(inner)
             .find_map(|line| line.strip_prefix("slug:"))
-            .map(|value| kt::trim(value).to_owned())
+            .map(|value| compat::trim(value).to_owned())
     }
 
     #[test]
@@ -871,7 +867,7 @@ mod tests {
             .map(|row| (row[0].clone(), row[1].clone()))
             .collect();
         assert_eq!(actual, expected);
-        // The named criterion rows of IndexBuilderFixtureTest, asserted explicitly.
+        // The fixture's named criterion rows, asserted explicitly.
         assert_eq!(
             actual["notes/release notes 2026.md"],
             "/docs/notes/release-notes-2026"
@@ -882,14 +878,13 @@ mod tests {
         );
         assert!(result.issues.is_empty());
 
-        // TreeBuilderTest "the deeply nested page sits four folders down with its full url": the folder's own
-        // landing prefix.
+        // The deeply nested page sits four folders down with its full url: the folder's own landing prefix.
         let folder_urls = CanonicalUrlBuilder::folder_url_paths(&folders);
         assert_eq!(
             url_of(&folder_urls, "notes/deeply/nested/folder").as_deref(),
             Some("notes/deeply/nested/folder")
         );
-        // IndexBuilderFixtureTest "redirect_from on deploy-guide": its `redirect_from: [/old/deployment.md]`.
+        // The `redirect_from: [/old/deployment.md]` on deploy-guide.
         assert_eq!(
             CanonicalUrlBuilder::redirect_url_path("/old/deployment.md")
                 .map(|it| it.value())

@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::routing::get;
 use http::{HeaderMap, Request, StatusCode, header};
-use plainbase_domain::kt::{SystemClock, decode_to_string};
+use plainbase_domain::compat::{SystemClock, decode_to_string};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{AgentMode, StoreError};
 use plainbase_domain::service::ApiTokenService;
@@ -19,7 +19,7 @@ use plainbase_http::{
     decide_principal_extraction, extract_principal,
 };
 use plainbase_security::{ApiTokenMinter, TokenHasher};
-use plainbase_store::sqldelight::{DatabaseFactory, SqlDelightApiTokenRepository};
+use plainbase_store::app_db::{DatabaseFactory, SqliteApiTokenRepository};
 use tower::ServiceExt;
 
 pub mod support;
@@ -33,7 +33,7 @@ fn with_service(
     let service = ApiTokenService::new(
         Arc::new(ApiTokenMinter::with_hasher(TokenHasher)),
         Arc::new(TokenHasher),
-        Arc::new(SqlDelightApiTokenRepository::new(db.clone())),
+        Arc::new(SqliteApiTokenRepository::new(db.clone())),
         Arc::new(SystemClock),
     );
     let outcome = catch_unwind(AssertUnwindSafe(|| test(service)));

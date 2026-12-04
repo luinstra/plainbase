@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/git/GitPlumbing.kt`.
+//! The git plumbing primitives every commit path shares: temp-index staging, tree and commit writes, ref updates.
 
 use plainbase_domain::history::CommitIdentity;
 use time::OffsetDateTime;
@@ -149,7 +149,7 @@ impl GitPlumbing {
     /// The `GIT_AUTHOR_*`/`GIT_COMMITTER_*` env pins for [`GitPlumbing::commit_tree`], both stamped at the same
     /// `now`.
     // Commit ids hash these dates, so the text is fixed: whole epoch seconds, floored for an instant before
-    // 1970 as the JVM server's epoch seconds are, at a +0000 offset whatever offset `now` carries.
+    // 1970, at a +0000 offset whatever offset `now` carries.
     pub fn identity_env(
         author: &CommitIdentity,
         committer: &CommitIdentity,
@@ -190,7 +190,7 @@ mod tests {
     use super::*;
     use time::UtcOffset;
 
-    // Not in the Kotlin suite: pins the identity variables and the date text that commit ids depend on.
+    // Pins the identity variables and the date text that commit ids depend on.
     #[test]
     fn identity_env_pins_author_and_committer_at_one_floored_epoch_second_in_utc() {
         let author = CommitIdentity {

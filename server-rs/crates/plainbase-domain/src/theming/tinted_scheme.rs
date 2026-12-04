@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/theming/TintedScheme.kt`.
+//! Converts a Tinted Theming Base16 or Base24 scheme file into theme CSS for one mode, or names the rule it breaks.
 
 use std::sync::LazyLock;
 
@@ -6,7 +6,7 @@ use indexmap::IndexMap;
 use regex::Regex;
 
 use super::ThemeMode;
-use crate::kt;
+use crate::compat;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TintedFailureKind {
@@ -18,7 +18,7 @@ pub enum TintedFailureKind {
 }
 
 impl TintedFailureKind {
-    /// Kotlin `name`: the constant as declared, which the theme adapter logs.
+    /// The SCREAMING_CASE name the theme adapter logs.
     pub fn name(self) -> &'static str {
         match self {
             Self::SchemeSyntax => "SCHEME_SYNTAX",
@@ -57,7 +57,7 @@ pub enum TintedRule {
 }
 
 impl TintedRule {
-    /// Kotlin `entries`, in declaration order.
+    /// Every rule, in declaration order.
     pub const ENTRIES: [TintedRule; 22] = [
         Self::ControlCharacter,
         Self::CarriageReturn,
@@ -109,7 +109,7 @@ impl TintedRule {
         }
     }
 
-    /// Kotlin `name`: the constant as declared.
+    /// The SCREAMING_CASE name of the rule.
     pub fn name(self) -> &'static str {
         match self {
             Self::ControlCharacter => "CONTROL_CHARACTER",
@@ -138,7 +138,7 @@ impl TintedRule {
     }
 }
 
-/// Built only by the converter. Kotlin compares instances by identity; this derives value equality.
+/// Built only by the converter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TintedFailure {
     rule: TintedRule,
@@ -247,8 +247,7 @@ enum LineResult {
 pub struct TintedSchemes;
 
 impl TintedSchemes {
-    // Kotlin's `reserved` and `scalarOnly` are sets used only for membership, so their
-    // iteration order is never observed and plain arrays serve.
+    // Membership tests only, so plain arrays serve.
     const RESERVED: [&'static str; 12] = [
         "null", "true", "false", "yes", "no", "on", "off", "y", "n", "inf", "nan", "infinity",
     ];
@@ -284,7 +283,7 @@ impl TintedSchemes {
         match Self::parse(text) {
             DocumentResult::Rejected(failure) => TintedConversion::Rejected { failure },
             DocumentResult::Parsed { palette, variant } => {
-                // Kotlin lowercases the enum names LIGHT and DARK, which are ASCII.
+                // A declared variant must spell the mode exactly, in lowercase.
                 let mode_name = match mode {
                     ThemeMode::Light => "light",
                     ThemeMode::Dark => "dark",
@@ -315,11 +314,11 @@ impl TintedSchemes {
         {
             let hex = palette.get(*slot).unwrap_or_else(|| {
                 // Base16 slots are required in both systems. Every mapping outside Base16 has a fixed fallback.
-                let fallback = fallback.expect("Required value was null.");
+                let fallback = fallback.expect("a mapping outside Base16 has a fallback slot");
                 // Every fixed fallback is a Base16 slot, which validation requires in both systems.
                 palette
                     .get(fallback)
-                    .unwrap_or_else(|| panic!("Key {fallback} is missing in the map."))
+                    .unwrap_or_else(|| panic!("palette has no Base16 fallback slot {fallback}"))
             });
             css.push_str("  ");
             css.push_str(input);
@@ -368,7 +367,7 @@ impl TintedSchemes {
         }
     }
 
-    /// Kotlin `entries[key] as? Value.Text`.
+    /// The entry for `key` when it is a text value.
     fn text_entry<'a>(entries: &'a IndexMap<String, Value>, key: &str) -> Option<&'a Text> {
         match entries.get(key) {
             Some(Value::Text(text)) => Some(text),
@@ -429,7 +428,7 @@ impl TintedSchemes {
     }
 
     // The palette keeps file order, so the first unexpected slot and the first bad color are
-    // the ones Kotlin's linked map reports.
+    // the first in the file.
     fn palette_failure(
         palette_header_line: i32,
         palette: &IndexMap<String, Text>,
@@ -464,8 +463,8 @@ impl TintedSchemes {
         if let Some(failure) = Self::character_failure(text) {
             return ParseResult::Rejected(failure);
         }
-        // Kotlin splits on `\n` only, drops the empty segment after a final `\n`, then
-        // strips one `\r` from each line. `kt::lines` would differ: it splits on a bare CR and keeps
+        // Split on `\n` only, drop the empty segment after a final `\n`, then strip one
+        // `\r` from each line. `compat::lines` would differ: it splits on a bare CR and keeps
         // that final empty line. A bare CR never gets here.
         let lines = text.strip_suffix('\n').unwrap_or(text).split('\n');
         let mut parser = LineParser::new();
@@ -495,8 +494,8 @@ impl TintedSchemes {
         if text == "|" && !Self::SCALAR_ONLY.contains(&key) {
             return ScalarResult::Parsed(Value::Literal { line });
         }
-        // Kotlin `value.lowercase() !in reserved` on user text; see
-        // `is_reserved` for why ASCII case-insensitive equality gives the same answer.
+        // A plain value whose lowercase is a reserved word is refused; see `is_reserved` for why
+        // ASCII case-insensitive equality gives the same answer on user text.
         match Self::plain_text(text) {
             Some(value)
                 if !value.contains(": ") && !value.ends_with(':') && !Self::is_reserved(value) =>
@@ -511,17 +510,17 @@ impl TintedSchemes {
     }
 
     fn plain_text(text: &str) -> Option<&str> {
-        // Kotlin `substringBefore('#')`: the whole text when there is no `#`.
+        // The text before the first `#`, or all of it when there is none.
         let content = text.split_once('#').map_or(text, |(before, _)| before);
         if text.contains('#') && !content.ends_with([' ', '\t']) {
             return None;
         }
-        // Kotlin `substringAfter('\t', "")`: empty when there is no TAB.
+        // The text after the first TAB, or empty when there is none.
         let after_tab = content.split_once('\t').map_or("", |(_, after)| after);
         if after_tab.chars().any(|c| c != ' ' && c != '\t') {
             return None;
         }
-        // Kotlin `trimEnd(' ')` strips U+0020 only, not whitespace.
+        // Strip U+0020 only, not whitespace.
         let value = content
             .split_once('\t')
             .map_or(content, |(before, _)| before)
@@ -535,14 +534,13 @@ impl TintedSchemes {
         let mut line = 1;
         let mut chars = text.chars().peekable();
         while let Some(char) = chars.next() {
-            // The arms keep Kotlin's order: U+2028 and U+2029 also lie in the accepted range.
+            // Arm order matters: U+2028 and U+2029 also lie in the accepted range.
             let rule = match char {
                 // A CR is accepted only as the first half of CRLF.
                 '\r' => (chars.peek() != Some(&'\n')).then_some(TintedRule::CarriageReturn),
                 '\u{85}' | '\u{2028}' | '\u{2029}' => Some(TintedRule::YamlLineBreak),
                 '\t' | '\n' | ' '..='~' | '\u{A0}'..='\u{D7FF}' | '\u{E000}'..='\u{FFFD}' => None,
-                // Kotlin walks UTF-16 units and accepts a high surrogate followed by a low
-                // one, which is exactly a `char` from U+10000 up. A lone surrogate cannot occur in a
+                // Every supplementary character is accepted. A lone surrogate cannot occur in a
                 // `str`; the theme adapter rejects one when it decodes the file as strict UTF-8.
                 '\u{10000}'..=char::MAX => None,
                 _ => Some(TintedRule::ControlCharacter),
@@ -565,9 +563,9 @@ impl TintedSchemes {
         TintedFailure { rule, line }
     }
 
-    // Kotlin compares `lowercase()` with the reserved words. For a
-    // plain value that is user text; the JDK 25 root-locale mapping turns a non-ASCII code point into
-    // pure ASCII only for U+212A (Kelvin sign, to `k`), and no reserved word holds a `k`, so ASCII
+    // The rule compares the root-locale lowercase with the reserved words. For a plain value that is
+    // user text; on Unicode 16.0 root-locale lowercase turns a non-ASCII code point into pure ASCII
+    // only for U+212A (Kelvin sign, to `k`), and no reserved word holds a `k`, so ASCII
     // case-insensitive equality gives the same answer. A key is ASCII already, by `top_entry`.
     fn is_reserved(text: &str) -> bool {
         Self::RESERVED
@@ -575,8 +573,8 @@ impl TintedSchemes {
             .any(|word| word.eq_ignore_ascii_case(text))
     }
 
-    // Whole-input Kotlin matches use \A and \z. Java dot excludes all five line
-    // terminators; ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
+    // Whole-input matches use \A and \z. "Any character" excludes all five line terminators
+    // (LF, CR, NEL, LS, PS); ASCII ranges stay ASCII. The entry lookaheads are checked after capture.
     fn entry_key<'a>(line: &'a str, pattern: &Regex) -> Option<&'a str> {
         let entry = pattern.captures(line)?;
         let key = entry.get(1)?.as_str();
@@ -646,7 +644,7 @@ impl TintedSchemes {
     }
 }
 
-// Kotlin fills linked maps, so both keep insertion order.
+// Both maps keep insertion order, which is file order.
 struct LineParser {
     entries: IndexMap<String, Value>,
     palette: IndexMap<String, Text>,
@@ -663,18 +661,18 @@ impl LineParser {
     }
 
     fn consume(&mut self, line: &str, number: i32) -> LineResult {
-        // The indent counts ASCII spaces, so bytes equal Kotlin's UTF-16 units.
+        // The indent counts ASCII spaces, one byte each.
         let indent = line.len() - line.trim_start_matches(' ').len();
         match self.context {
             Context::BlockStart { line: start } => {
-                if indent == 0 || kt::is_blank(line) {
+                if indent == 0 || compat::is_blank(line) {
                     return TintedSchemes::line_rejected(TintedRule::ValueForm, start);
                 }
                 self.context = Context::BlockContent { indent };
                 return LineResult::Accepted;
             }
             Context::BlockContent { indent: block } => {
-                if !kt::is_blank(line) && indent >= block {
+                if !compat::is_blank(line) && indent >= block {
                     return LineResult::Accepted;
                 }
                 self.context = Context::TopLevel;
@@ -685,8 +683,7 @@ impl LineParser {
     }
 
     fn ordinary_line(&mut self, line: &str, number: i32, indent: usize) -> LineResult {
-        // Kotlin `drop(indent)` drops UTF-16 units, here all ASCII spaces, so dropping as
-        // many bytes is the same cut.
+        // The indent is all ASCII spaces, so slicing off that many bytes removes exactly it.
         let unindented = &line[indent..];
         if line.starts_with("---") || line.starts_with("...") {
             if number == 1 && line == "---" {
@@ -716,7 +713,7 @@ impl LineParser {
         if self.palette.contains_key(key) {
             return TintedSchemes::line_rejected(TintedRule::DuplicateKey, number);
         }
-        // The entry matched, so there is a colon. Strip U+0020 only, matching the JVM server's trim.
+        // The entry matched, so there is a colon. Strip U+0020 only, not whitespace.
         let after = line.split_once(':').map_or(line, |(_, after)| after);
         let Some(value) = TintedSchemes::quoted(after.trim_start_matches(' ')) else {
             return TintedSchemes::line_rejected(TintedRule::PaletteValueForm, number);
@@ -735,10 +732,10 @@ impl LineParser {
         let Some(key) = TintedSchemes::top_entry(line) else {
             return TintedSchemes::line_rejected(TintedRule::KeyForm, number);
         };
-        // Kotlin `substringAfter(':')`; the entry matched, so there is a colon.
+        // The text after the first colon; the entry matched, so there is one.
         let suffix = line.split_once(':').map_or(line, |(_, after)| after);
-        // Kotlin `key.lowercase() in reserved`. `top_entry` limits the key to ASCII, so the
-        // ASCII case-insensitive comparison in `is_reserved` is exact here.
+        // A key whose lowercase is a reserved word is refused. `top_entry` limits the key to ASCII, so
+        // the ASCII case-insensitive comparison in `is_reserved` is exact here.
         if TintedSchemes::is_reserved(key) {
             TintedSchemes::line_rejected(TintedRule::KeyForm, number)
         } else if self.entries.contains_key(key) {
@@ -753,7 +750,7 @@ impl LineParser {
                 LineResult::Accepted
             }
         } else {
-            // Kotlin `trimStart(' ')` strips U+0020 only, not whitespace.
+            // Strip U+0020 only, not whitespace.
             match TintedSchemes::scalar(key, suffix.trim_start_matches(' '), number) {
                 ScalarResult::Rejected(rule) => TintedSchemes::line_rejected(rule, number),
                 ScalarResult::Parsed(value) => {
@@ -787,7 +784,7 @@ use crate::regex_oracle;
 mod tests {
     use oracle::JsonExt;
     #[test]
-    fn jvm_regex_top_entry() {
+    fn regex_oracle_top_entry() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -800,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_palette_entry() {
+    fn regex_oracle_palette_entry() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -813,7 +810,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_quoted() {
+    fn regex_oracle_quoted() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -826,7 +823,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_trail() {
+    fn regex_oracle_trail() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -839,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_empty() {
+    fn regex_oracle_empty() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -852,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_canonical_hex() {
+    fn regex_oracle_canonical_hex() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -865,7 +862,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_builder_hex() {
+    fn regex_oracle_builder_hex() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -915,7 +912,7 @@ mod tests {
 
     fn without_key(key: &str) -> String {
         let prefix = format!("{key}:");
-        kt::lines(&sample())
+        compat::lines(&sample())
             .filter(|line| {
                 !(line.starts_with(&prefix) || (key == "palette" && line.starts_with("  ")))
             })
@@ -1051,9 +1048,7 @@ mod tests {
         format!("{prefix}{}", sample())
     }
 
-    // A Kotlin `forEach { (label, value) -> accepts(label, ...) }` loop names each test by its label
-    // alone, and three loops share that `accepts $label` form (three more share `rejects $label`). So
-    // each case becomes its own Rust test, named after that case's Kotlin test.
+    // Each labelled case becomes its own test, named after its label, so a failure names the case.
     macro_rules! accepts_each {
         ($document:ident; $($name:ident: $label:literal => $value:expr;)+) => {
             $(
@@ -1104,7 +1099,7 @@ mod tests {
                         };
                         with_scalar(position, &value)
                     };
-                    // Kotlin measures `encodeToByteArray().size`: UTF-8 bytes, which is `str::len`.
+                    // The cap counts UTF-8 bytes, which is `str::len`.
                     let room = BYTE_CAP - document(suffix).len();
                     let value = "a-".repeat((room - 1) / 2) + "a" + suffix;
                     let text = document(&value);
@@ -1492,9 +1487,9 @@ mod tests {
         }
     }
 
-    // In the JDK 25.0.2 root locale, U+212A (Kelvin sign) is the only non-ASCII code point whose
-    // lowercase is pure ASCII (`k`), and no reserved word holds a `k`. So Kotlin keeps these as plain
-    // values, and `\u{130}nf` lowercases to `i\u{307}nf`, not `inf`.
+    // In root-locale lowercase on Unicode 16.0, U+212A (Kelvin sign) is the only non-ASCII code point
+    // whose lowercase is pure ASCII (`k`), and no reserved word holds a `k`. So these stay plain values,
+    // and `\u{130}nf` lowercases to `i\u{307}nf`, not `inf`.
     #[test]
     fn reserved_words_ignore_non_ascii_lookalikes() {
         for value in ["nul\u{212A}", "o\u{212A}", "n\u{17F}"] {
@@ -1874,7 +1869,7 @@ mod tests {
     }
 
     // The exact output, so the mapping table, its Base24 slots and its Base16 fallbacks are pinned
-    // byte for byte. The compiled Kotlin converter produced the same bytes for both documents.
+    // byte for byte. Plainbase 0.7's converter produced the same bytes for both documents.
     #[test]
     fn renders_exact_declarations_for_distinct_slot_colors() {
         let base24_body = "  --pb-theme-background: #000000;\n  --pb-theme-foreground: #050505;\n  \
@@ -2259,7 +2254,7 @@ mod tests {
     fn rejects_a_missing_label() {
         let sample = sample();
         let base24 = base24();
-        // Kotlin `substringBefore("  base00:")`.
+        // Everything before the first palette slot.
         let every = sample
             .split_once("  base00:")
             .map_or(sample.as_str(), |(before, _)| before)
@@ -2410,7 +2405,7 @@ mod tests {
         );
     }
 
-    /// Kotlin's `variant to mode` pairs, each with its two spellings and the other mode.
+    /// Each declared variant with its mode, its two spellings and the other mode.
     fn declared_variants()
     -> impl Iterator<Item = (&'static str, ThemeMode, ThemeMode, &'static str, String)> {
         [("light", Light, Dark), ("dark", Dark, Light)]
@@ -2590,10 +2585,10 @@ mod tests {
     }
 
     // The character check keeps line terminators out of every line, so `convert` cannot reach the
-    // Java `.` and `$` edges. These pin the matchers directly; each expected value was recorded from
-    // `java.util.regex` on JDK 25.0.2.
+    // line-terminator edges of "any character" and end-of-line. These pin the matchers directly; each
+    // expected value was recorded from Plainbase 0.7's matchers.
     #[test]
-    fn matchers_follow_java_regex_semantics() {
+    fn matchers_treat_all_five_line_terminators_alike() {
         for line in [
             "name:\n",
             "name:\r\n",
@@ -2729,7 +2724,7 @@ mod tests {
                 self.as_str().expect("a JSON string")
             }
 
-            /// Kotlin jsonPrimitive.contentOrNull, on the string-or-null fixture fields.
+            /// The string, or `None` for JSON null, on the string-or-null fixture fields.
             fn str_or_null(&self) -> Option<&str> {
                 (!self.is_null()).then(|| self.str())
             }
@@ -2744,7 +2739,7 @@ mod tests {
             fn required(&self, key: &str) -> &Json {
                 self.object()
                     .get(key)
-                    .unwrap_or_else(|| panic!("Key {key} is missing in the map."))
+                    .unwrap_or_else(|| panic!("JSON object has no key {key}"))
             }
 
             fn string(&self, key: &str) -> &str {
@@ -2764,7 +2759,7 @@ mod tests {
             }
         }
 
-        /// A resource of the Kotlin test tree, read where it lives.
+        /// A shared test resource under `server/src/test/resources/tinted`, read where it lives.
         pub(super) fn resource(name: &str) -> Json {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../server/src/test/resources/tinted")
@@ -3487,7 +3482,7 @@ mod tests {
                 )
             }
 
-            /// Edits count UTF-16 units, as Kotlin string offsets do.
+            /// The fixture's edit offsets and counts are UTF-16 units.
             fn fuzz_text(&self, entry: &Json) -> String {
                 let mut units: Vec<u16> = self
                     .corpus_text(entry.string("base"))

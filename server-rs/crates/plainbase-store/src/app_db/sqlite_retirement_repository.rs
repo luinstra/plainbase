@@ -1,10 +1,10 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/sqldelight/SqlDelightRetirementRepository.kt`.
+//! Absence-proof retirement, root observation stamps and git checkpoint advances in the app database.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use indexmap::{IndexMap, IndexSet};
-use plainbase_domain::kt::{Clock, SystemClock};
+use plainbase_domain::compat::{Clock, SystemClock};
 use plainbase_domain::repository::{RetirementRepository, StoreError};
 use plainbase_domain::root::{
     AbsenceProof, BindingEpoch, BindingRef, GitCheckpointAdvance, ObservationId, ProofSource,
@@ -18,19 +18,19 @@ use super::{AppDb, PageIdColumnAdapter, RootNameColumnAdapter, TreePathColumnAda
 
 /// All six tables share the app database: freshness, retirement and checkpoint advance must commit together.
 /// The clock runs under the write lock, so it must neither log nor block.
-pub struct SqlDelightRetirementRepository {
+pub struct SqliteRetirementRepository {
     db: Arc<AppDb>,
     clock: Arc<dyn Clock>,
 }
 
-impl std::fmt::Debug for SqlDelightRetirementRepository {
+impl std::fmt::Debug for SqliteRetirementRepository {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SqlDelightRetirementRepository")
+        f.debug_struct("SqliteRetirementRepository")
             .finish_non_exhaustive()
     }
 }
 
-impl SqlDelightRetirementRepository {
+impl SqliteRetirementRepository {
     pub fn new(db: Arc<AppDb>) -> Self {
         Self::with_clock(db, Arc::new(SystemClock))
     }
@@ -87,7 +87,7 @@ impl SqlDelightRetirementRepository {
         if refused != 0 {
             log.refused_bindings(minted.root(), minted.source(), refused);
         }
-        // Preserve cover order while deduplicating rooted ids, as the JVM server does.
+        // Preserve cover order while deduplicating rooted ids.
         let mut applied = IndexSet::new();
         for binding in proof.covers() {
             if let Some(id) = self.retire_binding(c, &proof, binding, retired_at)? {
@@ -113,16 +113,16 @@ impl SqlDelightRetirementRepository {
                     ":root": proof.root().value(), ":path": binding.path.value(),
                 },
                 |row| {
-                    // SQLDelight decodes the whole row, even fields used only as lookup predicates.
+                    // Decode the whole row, even fields used only as lookup predicates.
                     RootNameColumnAdapter::decode(&column_text(c, row, "root")?)
                         .map_err(decode_error)?;
-                    // The shared TreePath decoder retains the JVM server's NFC normalization and validation.
+                    // The shared TreePath decoder applies the domain's NFC normalization and validation.
                     TreePathColumnAdapter::decode(&column_text(c, row, "path")?)
                         .map_err(decode_error)?;
-                    // The domain adapter accepts exactly the JVM server's big-endian 16-byte UUID encoding.
+                    // The domain adapter accepts exactly the big-endian 16-byte UUID encoding.
                     let id = PageIdColumnAdapter::decode(&column_bytes(c, row, "id")?)
                         .map_err(decode_error)?;
-                    // JDBC getBoolean reads a 32-bit SQLite int and tests nonzero, including truncation.
+                    // The boolean is the stored integer's low 32 bits tested for nonzero.
                     Ok((id, column_long(c, row, "materialized")? as i32 != 0))
                 },
             )
@@ -212,7 +212,7 @@ impl SqlDelightRetirementRepository {
 
 // The rebuild scheduler logs failures as "scheduled rebuild failed"; the admin command reports
 // "admin: unexpected failure". Keep the port's StoreError for those callers to handle.
-impl RetirementRepository for SqlDelightRetirementRepository {
+impl RetirementRepository for SqliteRetirementRepository {
     /// Unbounded batch: write-lock hold is linear in covers and exceeds the measured budget at 150k bindings
     /// (`docs/reports/issue-23-write-lock-hold-measurement-report.md`).
     fn apply_proofs(
@@ -236,7 +236,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
             // A caller closing over an earlier snapshot would merely relocate the freshness bug.
             let unavailable = unavailable_now();
             let retired_at = epoch_milliseconds(self.clock.now());
-            // Preserve proof order, then cover order, when deduplicating, as the JVM server does.
+            // Preserve proof order, then cover order, when deduplicating.
             let mut applied = IndexSet::new();
             for proof in proofs {
                 applied.extend(self.apply_proof(
@@ -296,7 +296,7 @@ impl RetirementRepository for SqlDelightRetirementRepository {
                 .prepare_cached(query("RootObservation", "selectAllObservations")?)
                 .map_err(store_error)?;
             let mut rows = statement.query([]).map_err(store_error)?;
-            // Match the JVM server's query without ORDER BY; retain scan order without promising a sorted result.
+            // The query has no ORDER BY; retain scan order without promising a sorted result.
             // Retain first insertion order, replacing duplicate values in place.
             let mut observations = IndexMap::new();
             while let Some(row) = rows.next().map_err(store_error)? {
@@ -434,7 +434,7 @@ struct RefusalTotal {
 struct DeferredProofLog {
     info_enabled: bool,
     warn_enabled: bool,
-    // Emit notes and refusal totals in their own first-occurrence order, as the JVM server's LinkedHashMaps do.
+    // Emit notes and refusal totals in their own first-occurrence order.
     notes: IndexMap<ProofNoteKey, i32>,
     refusals: IndexMap<RefusalKey, RefusalTotal>,
     advances: Vec<GitCheckpointAdvance>,
@@ -461,7 +461,7 @@ impl DeferredProofLog {
         } {
             return;
         }
-        // Match the JVM server's wrapping 32-bit counters, including repeated keys and cap-overflow records.
+        // Counters are 32-bit and wrap, including repeated keys and cap-overflow records.
         if let Some(count) = self.notes.get_mut(&key) {
             *count = count.wrapping_add(1);
         } else if self.admits() {
@@ -496,7 +496,7 @@ impl DeferredProofLog {
             root: root.clone(),
             source,
         };
-        // Widen the proof's signed 32-bit delta to 64 bits, then wrap both counters on overflow, as the JVM server does.
+        // Widen the proof's signed 32-bit delta to 64 bits, then wrap both counters on overflow.
         let delta = i64::from(delta as i32);
         if let Some(total) = self.refusals.get_mut(&key) {
             total.delta = total.delta.wrapping_add(delta);
@@ -631,7 +631,7 @@ mod tests {
     use tracing::{Event, Metadata, Subscriber};
 
     use super::*;
-    use crate::sqldelight::begin_immediate_sqlite_driver::tests::DatabaseFile;
+    use crate::app_db::begin_immediate_sqlite_driver::tests::DatabaseFile;
 
     struct Capture {
         enabled: AtomicBool,
@@ -688,9 +688,9 @@ mod tests {
         Arc::new(AppDb::new(move || Connection::open(&path), Duration::ZERO))
     }
 
-    fn with_repository(body: impl FnOnce(&SqlDelightRetirementRepository, &Arc<Capture>)) {
+    fn with_repository(body: impl FnOnce(&SqliteRetirementRepository, &Arc<Capture>)) {
         let file = DatabaseFile::copy_of_schema();
-        let repo = SqlDelightRetirementRepository::new(db_for(&file));
+        let repo = SqliteRetirementRepository::new(db_for(&file));
         let capture = Arc::new(Capture {
             enabled: AtomicBool::new(true),
             messages: Mutex::new(Vec::new()),
@@ -705,13 +705,13 @@ mod tests {
         RootName::require(name).unwrap()
     }
 
-    fn fresh_root(repo: &SqlDelightRetirementRepository, name: &str) -> RootName {
+    fn fresh_root(repo: &SqliteRetirementRepository, name: &str) -> RootName {
         let root = root(name);
         assert_eq!(repo.observation(&root).unwrap().value(), 1);
         root
     }
 
-    fn stale_root(repo: &SqlDelightRetirementRepository, name: &str) -> RootName {
+    fn stale_root(repo: &SqliteRetirementRepository, name: &str) -> RootName {
         let root = fresh_root(repo, name);
         repo.revoke(&root).unwrap();
         root
@@ -730,14 +730,13 @@ mod tests {
         epoch: i64,
         covers: IndexSet<BindingRef>,
     ) -> AbsenceProof {
-        // Kotlin tests use the general inferred mint. Earn an EPOCH confirmation through the public API with the
-        // identical root, stamps and covers, on an independent token store so the tested repository stays untouched.
+        // Earn an EPOCH confirmation through the public API with the identical root, stamps and covers, on an independent token store so the tested repository stays untouched.
         let db = Arc::new(AppDb::new(Connection::open_in_memory, Duration::ZERO));
         db.write::<_, StoreError>(|c| {
             c.execute_batch("CREATE TABLE root_observation(root TEXT PRIMARY KEY, observation_id INTEGER NOT NULL, binding_epoch INTEGER NOT NULL DEFAULT 0)").map_err(store_error)?;
             upsert_observation(c, root, observation.wrapping_sub(2))
         }).unwrap();
-        let tokens = Arc::new(SqlDelightRetirementRepository::new(db));
+        let tokens = Arc::new(SqliteRetirementRepository::new(db));
         let epochs = ObservationEpoch::new(tokens, Arc::new(RootConvergence::new()));
         epochs.observing(root).unwrap();
         assert_eq!(
@@ -928,7 +927,7 @@ mod tests {
         witnessed: HashSet<RootedPageId>,
     }
 
-    fn crossed_budget_fixture(repo: &SqlDelightRetirementRepository) -> CrossedBudget {
+    fn crossed_budget_fixture(repo: &SqliteRetirementRepository) -> CrossedBudget {
         let note_root = stale_root(repo, "note-root");
         // These cannot accidentally match the current observation 2 and turn into fresh proofs.
         let mut proofs: Vec<_> = (100..=162).map(|i| single(&note_root, i, i)).collect();
@@ -1061,7 +1060,7 @@ mod tests {
         unavailable_root: RootName,
     }
 
-    fn four_record_batch(repo: &SqlDelightRetirementRepository, suffix: &str) -> FourRecords {
+    fn four_record_batch(repo: &SqliteRetirementRepository, suffix: &str) -> FourRecords {
         let stale = stale_root(repo, &format!("stale-{suffix}"));
         let unavailable_root = fresh_root(repo, &format!("unavail-{suffix}"));
         let refuted = fresh_root(repo, &format!("refuted-{suffix}"));
@@ -1124,8 +1123,8 @@ mod tests {
             repo.apply_proofs(&measured.proofs, &measured.witnessed, &|| {
                 // apply_proofs calls this as the transaction's first statement, before any record could exist.
                 capture.enabled.store(true, Ordering::SeqCst);
-                flip_observed.store(tracing::enabled!(target: "plainbase_store::sqldelight::sql_delight_retirement_repository", Level::INFO)
-                    && tracing::enabled!(target: "plainbase_store::sqldelight::sql_delight_retirement_repository", Level::WARN), Ordering::SeqCst);
+                flip_observed.store(tracing::enabled!(target: "plainbase_store::app_db::sqlite_retirement_repository", Level::INFO)
+                    && tracing::enabled!(target: "plainbase_store::app_db::sqlite_retirement_repository", Level::WARN), Ordering::SeqCst);
                 HashSet::from([measured.unavailable_root.clone()])
             }, &[]).unwrap();
             assert!(flip_observed.load(Ordering::SeqCst));
@@ -1172,7 +1171,7 @@ mod tests {
         });
     }
 
-    fn seed_binding(repo: &SqlDelightRetirementRepository, root: &RootName, binding: &BindingRef) {
+    fn seed_binding(repo: &SqliteRetirementRepository, root: &RootName, binding: &BindingRef) {
         repo.db.write::<_, StoreError>(|c| {
             c.execute(query("IdMap", "upsertBinding")?, named_params! { ":root": root.value(), ":path": binding.path.value(), ":id": binding.id.to_byte_array().as_slice(), ":materialized": true }).map_err(store_error)?;
             c.execute(query("DirtyPage", "upsert")?, named_params! { ":root": root.value(), ":path": binding.path.value(), ":id": binding.id.to_byte_array().as_slice(), ":expectedHash": "hash", ":stage": "WRITTEN" }).map_err(store_error)?;
@@ -1184,7 +1183,7 @@ mod tests {
     #[test]
     fn retirement_loop_reuses_read_and_write_statements() {
         let file = DatabaseFile::copy_of_schema();
-        let repo = SqlDelightRetirementRepository::new(db_for(&file));
+        let repo = SqliteRetirementRepository::new(db_for(&file));
         let root = fresh_root(&repo, "cached");
         let covers = IndexSet::from([binding_ref(1), binding_ref(2)]);
         for binding in &covers {
@@ -1225,7 +1224,7 @@ mod tests {
             .unwrap();
     }
 
-    fn count(repo: &SqlDelightRetirementRepository, table: &str) -> i64 {
+    fn count(repo: &SqliteRetirementRepository, table: &str) -> i64 {
         repo.db
             .autocommit::<_, StoreError>(|c| {
                 c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
@@ -1325,7 +1324,7 @@ mod tests {
         }
         with_repository(|repo, _| {
             let clock = Arc::new(FixedClock(AtomicUsize::new(0)));
-            let repo = SqlDelightRetirementRepository::with_clock(repo.db.clone(), clock.clone());
+            let repo = SqliteRetirementRepository::with_clock(repo.db.clone(), clock.clone());
             let a = fresh_root(&repo, "ordered-a");
             let b = fresh_root(&repo, "ordered-b");
             let first = binding_ref(2);
@@ -1469,7 +1468,7 @@ mod tests {
     }
 
     #[test]
-    fn jdbc_column_coercions_match_the_twelve_case_jvm_corpus() {
+    fn column_coercions_match_the_twelve_case_recorded_corpus() {
         let corpus = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/retirement/columns.tsv"

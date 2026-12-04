@@ -12,11 +12,11 @@ use axum::Router;
 use indexmap::IndexMap;
 use plainbase_cli::runtime::{BootRootSignals, LocalStoreInputs, RootBootProbe, RootStoreFactory};
 use plainbase_cli::{RootGateVerdict, root_gate_verdicts};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{
     ContentPathPolicy, TreePath, WatchCallbacks, WatchCoverage, WatchHandle,
 };
 use plainbase_domain::history::{HistoryError, HistoryProvider};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::PageId;
 use plainbase_domain::repository::{IdMapRepository, PageCheckpointRepository, Supersession};
 use plainbase_domain::root::{
@@ -32,10 +32,10 @@ use plainbase_fs::{IgnoreRules, LocalContentStore};
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_http::RouteParts;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_store::search::Fts5SearchProvider;
-use plainbase_store::sqldelight::{
-    SqlDelightAuditRepository, SqlDelightDirtyPageRepository, SqlDelightProposalRepository,
+use plainbase_store::app_db::{
+    SqliteAuditRepository, SqliteDirtyPageRepository, SqliteProposalRepository,
 };
+use plainbase_store::search::Fts5SearchProvider;
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, write_page};
 use tempfile::TempDir;
 
@@ -189,15 +189,15 @@ impl MultiRootRestHarness {
         &self.index().checkpoints
     }
 
-    pub fn dirty_pages(&self) -> &Arc<SqlDelightDirtyPageRepository> {
+    pub fn dirty_pages(&self) -> &Arc<SqliteDirtyPageRepository> {
         &self.index().dirty_pages
     }
 
-    pub fn proposals(&self) -> &Arc<SqlDelightProposalRepository> {
+    pub fn proposals(&self) -> &Arc<SqliteProposalRepository> {
         &self.index().proposal_repository
     }
 
-    pub fn audit(&self) -> &Arc<SqlDelightAuditRepository> {
+    pub fn audit(&self) -> &Arc<SqliteAuditRepository> {
         &self.index().audit_repository
     }
 
@@ -206,7 +206,7 @@ impl MultiRootRestHarness {
         self.stores_by_root.get(&root).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Key {root} is missing in the map."),
+                format!("no content store for root '{root}'"),
             )
             .into()
         })
@@ -429,7 +429,7 @@ impl Drop for MultiRootRestHarness {
 
 fn local_path(root: &Root) -> io::Result<&Path> {
     root.local_path()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Required value was null."))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "root has no local path"))
 }
 
 struct LocalBootProbe {

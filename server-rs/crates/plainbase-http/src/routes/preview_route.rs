@@ -7,8 +7,8 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::post;
 use http::{Method, StatusCode, Uri, request::Parts};
+use plainbase_domain::compat;
 use plainbase_domain::content::TreePath;
-use plainbase_domain::kt;
 use plainbase_domain::principal::Principal;
 use plainbase_domain::root::{RootName, RootRegistry, ServerTopLevel};
 use plainbase_protocol::rest::PreviewResponse;
@@ -174,7 +174,7 @@ fn preview_parameter<'a>(
         let (name, value) = field
             .split_once('=')
             .map_or((field, None), |(name, value)| (name, Some(value)));
-        let name = kt::trim(name);
+        let name = compat::trim(name);
         if !decode_query_component(name, false)?.eq_ignore_ascii_case(key) {
             continue;
         }
@@ -192,7 +192,7 @@ fn preview_parameter<'a>(
     }
     let first = groups.iter().find_map(|(_, value)| *value);
     if let Some(raw) = first {
-        return decode_query_component(kt::trim(raw), true).map(Some);
+        return decode_query_component(compat::trim(raw), true).map(Some);
     }
     // A bare root is a malformed pin. A bare path can use the synthetic location.
     Ok((key == "root" && !groups.is_empty()).then_some(Cow::Borrowed("")))

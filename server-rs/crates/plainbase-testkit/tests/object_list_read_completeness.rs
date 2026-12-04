@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use indexmap::{IndexMap, IndexSet};
+use plainbase_domain::compat::SystemClock;
 use plainbase_domain::content::{ContentStore, ScanResult, StoreRead, TreePath};
-use plainbase_domain::kt::SystemClock;
 use plainbase_domain::page::{FrontmatterParser, PageId, PageIndex, PageIndexView};
 use plainbase_domain::render::MarkdownRenderer;
 use plainbase_domain::repository::RootTopologyRepository;
@@ -30,9 +30,9 @@ use plainbase_fs::LocalContentStore;
 use plainbase_git::NoOpHistoryProvider;
 use plainbase_markdown::{FrontmatterReader, PulldownRenderer};
 use plainbase_objectstore::{MirrorState, ObjectContentStore, ObjectContentStoreOptions, ObjectIo};
-use plainbase_store::sqldelight::{
-    AppDb, DatabaseFactory, SqlDelightIdMapRepository, SqlDelightPageCheckpointRepository,
-    SqlDelightRetirementRepository, SqlDelightRootTopologyRepository, SqlDelightUrlAliasRepository,
+use plainbase_store::app_db::{
+    AppDb, DatabaseFactory, SqliteIdMapRepository, SqlitePageCheckpointRepository,
+    SqliteRetirementRepository, SqliteRootTopologyRepository, SqliteUrlAliasRepository,
 };
 use plainbase_testkit::{ObjectAbsenceWorld, allow_all_policies, materialized_page, page};
 
@@ -598,7 +598,7 @@ fn scanned_paths(scan: &ScanResult) -> HashSet<TreePath> {
     scan.files.iter().map(|file| file.path.clone()).collect()
 }
 
-fn live_bindings(id_map: &SqlDelightIdMapRepository) -> Result<LiveBindings, StoreError> {
+fn live_bindings(id_map: &SqliteIdMapRepository) -> Result<LiveBindings, StoreError> {
     Ok(id_map
         .bindings()?
         .into_iter()
@@ -606,7 +606,7 @@ fn live_bindings(id_map: &SqlDelightIdMapRepository) -> Result<LiveBindings, Sto
         .collect())
 }
 
-fn retired_bindings(id_map: &SqlDelightIdMapRepository) -> Result<RetiredBindings, StoreError> {
+fn retired_bindings(id_map: &SqliteIdMapRepository) -> Result<RetiredBindings, StoreError> {
     Ok(id_map
         .retired_bindings()?
         .into_iter()
@@ -628,11 +628,11 @@ struct DualObjectWorld {
     peer: ObjectRoot,
     registry: RootRegistry,
     db: Arc<AppDb>,
-    id_map: Arc<SqlDelightIdMapRepository>,
-    retirements: Arc<SqlDelightRetirementRepository>,
+    id_map: Arc<SqliteIdMapRepository>,
+    retirements: Arc<SqliteRetirementRepository>,
     latch: Arc<BindingLatch>,
     aliases: Arc<UrlAliasRegistry>,
-    checkpoints: Arc<SqlDelightPageCheckpointRepository>,
+    checkpoints: Arc<SqlitePageCheckpointRepository>,
     limbo: Arc<RootLimbo>,
     data_dir: tempfile::TempDir,
 }
@@ -643,8 +643,8 @@ impl DualObjectWorld {
             .prefix("pb-dual-object-read")
             .tempdir()?;
         let db = Arc::new(DatabaseFactory::create_in_memory_driver()?);
-        let id_map = Arc::new(SqlDelightIdMapRepository::new(db.clone()));
-        let retirements = Arc::new(SqlDelightRetirementRepository::new(db.clone()));
+        let id_map = Arc::new(SqliteIdMapRepository::new(db.clone()));
+        let retirements = Arc::new(SqliteRetirementRepository::new(db.clone()));
         let make_root = |root, bucket, binding| {
             ObjectRoot::new(
                 root,
@@ -659,12 +659,12 @@ impl DualObjectWorld {
         let peer = make_root(RootName::require("peer")?, "peer", "https://peer|docs|")?;
         let registry = RootRegistry::of(vec![primary.root.clone(), peer.root.clone()])?;
         let latch = Arc::new(BindingLatch::new(Arc::new(
-            SqlDelightRootTopologyRepository::new(db.clone()),
+            SqliteRootTopologyRepository::new(db.clone()),
         )));
         let aliases = Arc::new(UrlAliasRegistry::new(Arc::new(
-            SqlDelightUrlAliasRepository::new(db.clone()),
+            SqliteUrlAliasRepository::new(db.clone()),
         ))?);
-        let checkpoints = Arc::new(SqlDelightPageCheckpointRepository::new(db.clone()));
+        let checkpoints = Arc::new(SqlitePageCheckpointRepository::new(db.clone()));
         Ok(Self {
             primary,
             peer,
@@ -741,8 +741,8 @@ impl ObjectRoot {
         bucket_name: &str,
         binding: &str,
         data_dir: &Path,
-        id_map: Arc<SqlDelightIdMapRepository>,
-        retirements: Arc<SqlDelightRetirementRepository>,
+        id_map: Arc<SqliteIdMapRepository>,
+        retirements: Arc<SqliteRetirementRepository>,
     ) -> TestResult<Self> {
         let mirror = data_dir.join(format!("{bucket_name}-mirror"));
         fs::create_dir(&mirror)?;

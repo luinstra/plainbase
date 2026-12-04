@@ -478,11 +478,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arc_swap::ArcSwap;
+    use plainbase_domain::compat::SystemClock;
     use plainbase_domain::content::{
         CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
         TreePath, WatchCallbacks, WatchHandle,
     };
-    use plainbase_domain::kt::SystemClock;
     use plainbase_domain::page::{Frontmatter, IndexedPage, PageId, PageIndex, RootSection};
     use plainbase_domain::principal::{Agent, EditGrant, Human};
     use plainbase_domain::repository::{
@@ -495,10 +495,10 @@ mod tests {
         AssetWriteOutcome, CitationFactory, ReindexResult, RootStoreError, UuidV7IdProvider,
         UuidV7ProposalIdProvider, synthetic_email,
     };
-    use plainbase_store::sqldelight::{
-        AppDb, DatabaseFactory, SqlDelightApiTokenRepository, SqlDelightAuditRepository,
-        SqlDelightIdMapRepository, SqlDelightProposalRepository, SqlDelightRoleRepository,
-        SqlDelightUserRepository,
+    use plainbase_store::app_db::{
+        AppDb, DatabaseFactory, SqliteApiTokenRepository, SqliteAuditRepository,
+        SqliteIdMapRepository, SqliteProposalRepository, SqliteRoleRepository,
+        SqliteUserRepository,
     };
 
     use crate::IndexProposalBaseReader;
@@ -584,8 +584,8 @@ mod tests {
         pages: Arc<ArcSwap<PageIndex>>,
         id_map: Arc<dyn IdMapRepository>,
         registry: Arc<RootRegistry>,
-        rows: Arc<SqlDelightProposalRepository>,
-        audit: Arc<SqlDelightAuditRepository>,
+        rows: Arc<SqliteProposalRepository>,
+        audit: Arc<SqliteAuditRepository>,
         mints: Arc<AtomicUsize>,
     }
 
@@ -646,10 +646,10 @@ mod tests {
             let db = Arc::new(DatabaseFactory::create_in_memory_driver().unwrap());
             let clock = Arc::new(SystemClock);
             let id_map: Arc<dyn IdMapRepository> =
-                Arc::new(SqlDelightIdMapRepository::new(Arc::clone(&db)));
-            let rows = Arc::new(SqlDelightProposalRepository::new(Arc::clone(&db)));
-            let tokens = Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(&db)));
-            let audit = Arc::new(SqlDelightAuditRepository::new(Arc::clone(&db)));
+                Arc::new(SqliteIdMapRepository::new(Arc::clone(&db)));
+            let rows = Arc::new(SqliteProposalRepository::new(Arc::clone(&db)));
+            let tokens = Arc::new(SqliteApiTokenRepository::new(Arc::clone(&db)));
+            let audit = Arc::new(SqliteAuditRepository::new(Arc::clone(&db)));
             let registry = Arc::new(
                 RootRegistry::of(vec![
                     root(RootName::PRIMARY, true),
@@ -711,7 +711,7 @@ mod tests {
             let policy_registry = Arc::clone(&registry);
             let policy = Arc::new(
                 PolicyService::new(
-                    Arc::new(SqlDelightRoleRepository::new(Arc::clone(&db))),
+                    Arc::new(SqliteRoleRepository::new(Arc::clone(&db))),
                     tokens.clone(),
                     audit.clone(),
                     Arc::new(UuidV7IdProvider),
@@ -734,7 +734,7 @@ mod tests {
                 mutate: Arc::new(TestMutator::default()),
                 labeler: Arc::new(ProposalAuthorLabeler::new(
                     tokens,
-                    Arc::new(SqlDelightUserRepository::new(db)),
+                    Arc::new(SqliteUserRepository::new(db)),
                 )),
                 id_provider: Arc::new(move || {
                     counter.fetch_add(1, Ordering::Relaxed);
@@ -1042,10 +1042,10 @@ mod tests {
             std::time::Duration::ZERO,
         ));
         f.facade.ports.labeler = Arc::new(ProposalAuthorLabeler::new(
-            Arc::new(SqlDelightApiTokenRepository::new(Arc::clone(
+            Arc::new(SqliteApiTokenRepository::new(Arc::clone(
                 &unavailable_labels,
             ))),
-            Arc::new(SqlDelightUserRepository::new(unavailable_labels)),
+            Arc::new(SqliteUserRepository::new(unavailable_labels)),
         ));
         let reader = Principal::Human(Human {
             issuer: "builtin".into(),

@@ -1,10 +1,10 @@
-//! Port of `server/src/main/kotlin/com/plainbase/domain/service/FrontmatterPatcher.kt`.
+//! The surgical frontmatter patcher that inserts a page's `id:` line.
 
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::kt;
+use crate::compat;
 use crate::page::{Detection, FrontmatterBlock, PageId, Present};
 
 /// PB-PATCH-1, the surgical frontmatter patcher: the **only** code path that ever writes frontmatter
@@ -32,7 +32,7 @@ pub struct FrontmatterPatcher {
     max_block_bytes: usize,
 }
 
-/// PB-PATCH-1's frozen refusal classes (the case table). Kotlin `FrontmatterPatcher.RefusalReason`.
+/// PB-PATCH-1's frozen refusal classes (the case table).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RefusalReason {
     /// Case 8: the block region is not valid strict UTF-8.
@@ -46,8 +46,8 @@ pub enum RefusalReason {
 }
 
 /// The outcome of [`FrontmatterPatcher::patch`]: a single-point insertion, an idempotent no-op, or a safe
-/// refusal. Kotlin `FrontmatterPatcher.PatchResult`.
-// Equality and hashing use the byte contents, as in the JVM server; no caller observes its integer hash code.
+/// refusal.
+// Equality and hashing use the byte contents; no caller observes its integer hash code.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PatchResult {
     /// The patched bytes: the input with exactly one `id:` line inserted (cases 1 to 4).
@@ -73,7 +73,7 @@ enum ContinuationShape {
 const DEFAULT_MAX_BLOCK_BYTES: usize = 64 * 1024;
 
 // Signed and unsigned byte representations have identical CR/LF bit patterns for equality checks.
-// A bare CR ends the first line, as in the JVM server; `str::lines` would not preserve that behavior.
+// A bare CR ends the first line; `str::lines` would not preserve that behavior.
 const LF: u8 = b'\n';
 const CR: u8 = b'\r';
 
@@ -91,7 +91,7 @@ const PLAIN_FIRST_EXEMPT: &str = "-?:";
 /// never does.
 const YAML_1_1_EXTRA_BREAKS: [char; 3] = ['\u{0085}', '\u{2028}', '\u{2029}'];
 
-// The id-line match consumes the whole input; Java dot excludes five line terminators.
+// The id-line match consumes the whole input; LF, CR, NEL, LS and PS all end a line in the frozen id-line grammar.
 static ID_KEY_LINE: LazyLock<Regex> = LazyLock::new(|| {
     // The pattern is a fixed literal compiled by the id-key regex test.
     Regex::new(r"\Aid[ \t]*:[^\n\r\x{0085}\x{2028}\x{2029}]*\z").expect("ID_KEY_LINE regex")
@@ -104,22 +104,22 @@ static ID_VALUE_LINE: LazyLock<Regex> = LazyLock::new(|| {
 
 /// The rule-naming case-9 refusal message: operators must learn what to change.
 // The separator is U+2014 written as an escape: the bytes reach users through the create-proposal refusal and
-// the persisted adoption issue, so they must equal Kotlin's.
+// the persisted adoption issue, so they must not change.
 const NOT_A_MAPPING_MESSAGE: &str = concat!(
     "frontmatter keys and values must be plain unquoted scalars \u{2014} quoted, flow, anchor/alias, tag, ",
     "and block-scalar syntax is not supported for in-place id insertion",
 );
 
 impl Default for FrontmatterPatcher {
-    /// A patcher with the default 64 KiB sanity bound: Kotlin's `FrontmatterPatcher()`.
+    /// A patcher with the default 64 KiB sanity bound.
     fn default() -> Self {
         Self::new(DEFAULT_MAX_BLOCK_BYTES)
     }
 }
 
 impl FrontmatterPatcher {
-    /// A patcher whose case-10 sanity bound is `max_block_bytes`: Kotlin's `FrontmatterPatcher(maxBlockBytes)`.
-    // The JVM server accepts a negative bound and refuses every block; `usize` excludes that unused input.
+    /// A patcher whose case-10 sanity bound is `max_block_bytes`.
+    // `usize` excludes a negative bound, which would refuse every block.
     // Existing callers use the default or a small positive test bound.
     pub fn new(max_block_bytes: usize) -> Self {
         Self { max_block_bytes }
@@ -210,22 +210,22 @@ impl FrontmatterPatcher {
         let Detection::Present(detection) = FrontmatterBlock::detect(original) else {
             return None;
         };
-        // Kotlin `String(bytes, Charsets.UTF_8)`, the same call as `decodeToString`.
+        // The reader's lenient decode: malformed input becomes U+FFFD.
         let inner_text =
-            kt::decode_to_string(&original[detection.inner_start..detection.inner_end]);
-        // Lines also end at bare CR, matching the JVM server. No CR remains within a line, so the subsequent
-        // CR trim is redundant but preserved.
-        kt::lines(&inner_text)
+            compat::decode_to_string(&original[detection.inner_start..detection.inner_end]);
+        // Lines also end at bare CR. No CR remains within a line, so the subsequent CR trim is redundant but
+        // preserved.
+        compat::lines(&inner_text)
             .find(|line| is_id_value_line(line.trim_end_matches('\r')))
-            // Use the JVM whitespace set for compatibility.
-            .map(|line| kt::trim(substring_after_colon(line)).to_owned())
+            // Unlike `str::trim`, U+001C to U+001F trim and U+0085 does not.
+            .map(|line| compat::trim(substring_after_colon(line)).to_owned())
     }
 
     /// Case 11: re-run the shared detector and the id extraction over the OUTPUT and require (1) a valid
     /// block is still found; (2) the extracted id equals the inserted UUID text exactly; (3) the body after
     /// the block is byte-identical to the input body. The backstop, not the fix.
     ///
-    /// Public (Kotlin `internal`) so the case-11 test can feed a deliberately corrupt output (the "injected
+    /// Public so the case-11 test can feed a deliberately corrupt output (the "injected
     /// faulty insertion" the contract mandates): a correct patcher never trips this organically, so the only
     /// honest way to exercise the refusal is to hand it a damaged output directly.
     #[must_use]
@@ -251,7 +251,7 @@ impl FrontmatterPatcher {
 
 /// The input offset the output body must match: the input block's body start, or the post-BOM offset.
 fn input_body_start(input: &[u8]) -> usize {
-    // Kotlin matches Present to `bodyStart` and Absent to `bomLength`; `Detection::body_start` is both.
+    // `Detection::body_start` is the block's body start when present and the BOM length when absent.
     FrontmatterBlock::detect(input).body_start()
 }
 
@@ -283,14 +283,14 @@ fn input_body_start(input: &[u8]) -> usize {
 fn is_block_mapping(inner_text: &str) -> bool {
     // Split on CR/LF. Blank filtering uses only ASCII space and tab; comment filtering removes leading spaces
     // only, so a tab followed by `#` is content.
-    let lines: Vec<&str> = kt::lines(inner_text)
+    let lines: Vec<&str> = compat::lines(inner_text)
         .filter(|line| line.chars().any(|c| c != ' ' && c != '\t'))
         .filter(|line| !line.trim_start_matches(' ').starts_with('#'))
         .collect();
     let key_indices: Vec<usize> = (0..lines.len())
         .filter(|&i| !lines[i].starts_with(' '))
         .collect();
-    // The order of these checks is Kotlin's `when` order: a comment-only block holding a YAML 1.1 break, or a
+    // The order of these checks is frozen: a comment-only block holding a YAML 1.1 break, or a
     // block whose only content is a tab-led line, must refuse before the empty block accepts.
     if inner_text.contains(YAML_1_1_EXTRA_BREAKS) || lines.iter().any(|line| line.starts_with('\t'))
     {
@@ -324,8 +324,8 @@ fn continuation_run_allowed(key_line: &str, run: &[&str]) -> bool {
     if run.is_empty() {
         return true;
     }
-    // Use the JVM whitespace set for compatibility.
-    if !kt::is_blank(substring_after_colon(before_inline_comment(key_line))) {
+    // Unlike `str::trim().is_empty()`, U+001C to U+001F count as blank and U+0085 does not.
+    if !compat::is_blank(substring_after_colon(before_inline_comment(key_line))) {
         return false;
     }
     // Leading ASCII spaces each occupy one UTF-16 unit and one byte, so the count is also the content byte offset.
@@ -357,7 +357,7 @@ fn continuation_shape(content: &str) -> Option<ContinuationShape> {
         return Some(ContinuationShape::SequenceEntry);
     }
     let first = content.chars().next()?;
-    let plain = !kt::is_whitespace(first)
+    let plain = !compat::is_whitespace(first)
         && !is_indicator(first)
         && has_no_mapping_colon(before_inline_comment(content));
     plain.then_some(ContinuationShape::PlainScalar)
@@ -376,7 +376,7 @@ fn is_sequence_entry(content: &str) -> bool {
     let Some(rest) = content.strip_prefix("- ") else {
         return false;
     };
-    // Strip only ASCII space and tab, as in the JVM server.
+    // Strip only ASCII space and tab.
     let item = rest.trim_start_matches([' ', '\t']);
     // An empty item is plain, so `is_simple_key_line` only ever sees a non-empty one.
     is_plain_scalar(item) || is_simple_key_line(item)
@@ -399,7 +399,7 @@ fn is_simple_key_line(line: &str) -> bool {
     let Some(first) = line.chars().next() else {
         return false;
     };
-    if kt::is_whitespace(first) || is_indicator(first) {
+    if compat::is_whitespace(first) || is_indicator(first) {
         return false;
     }
     // Strip any YAML inline comment first: it begins at the first `#` preceded by whitespace, so a `:` living
@@ -407,7 +407,7 @@ fn is_simple_key_line(line: &str) -> bool {
     // `#` (e.g. `title: foo#bar`) is not preceded by whitespace and survives.
     let content = before_inline_comment(line);
     // The first colon is the mapping colon (so the key itself contains none); it must terminate.
-    // This local byte offset identifies the same ASCII colon as the JVM UTF-16 index.
+    // The colon is ASCII, so its byte offset and its UTF-16 index name the same colon.
     let Some(colon) = content.find(':') else {
         return false;
     };
@@ -424,14 +424,14 @@ fn is_simple_key_line(line: &str) -> bool {
 /// Finally, a plain scalar carries no mapping colon ([`has_no_mapping_colon`], the `k: v: w` rule).
 #[must_use]
 fn is_plain_scalar(content: &str) -> bool {
-    // Strip only ASCII space and tab, as in the JVM server.
+    // Strip only ASCII space and tab.
     let scalar = before_inline_comment(content).trim_start_matches([' ', '\t']);
     let mut chars = scalar.chars();
     let Some(first) = chars.next() else {
         return true;
     };
-    // After an ASCII first character, the next byte is space or tab exactly when the next UTF-16 unit is.
-    // This preserves the JVM plain-scalar check without indexing UTF-16 units.
+    // After an ASCII first character, the next character is space or tab exactly when the next UTF-16 unit is,
+    // so no UTF-16 indexing is needed.
     let plain_first = !is_indicator(first)
         || (PLAIN_FIRST_EXEMPT.contains(first)
             && chars
@@ -470,17 +470,17 @@ fn before_inline_comment(line: &str) -> &str {
 /// Case 5: a column-0 `id` key, `^id[ \t]*:` (quoted `id` keys never reach here; case 9 refuses first).
 #[must_use]
 fn has_id_key(inner_text: &str) -> bool {
-    kt::lines(inner_text).any(is_id_key_line)
+    compat::lines(inner_text).any(is_id_key_line)
 }
 
 /// Extracts the value of the column-0 `id` key for the post-check (case 11). Mirrors the simple-key grammar:
 /// the first column-0 `id:` line wins; the value is everything after the colon, trimmed.
 #[must_use = "the extracted identity must be checked against the inserted id"]
 fn extract_id(inner_text: &str) -> Option<&str> {
-    // Split at CR/LF and trim the value with the JVM whitespace set for compatibility.
-    kt::lines(inner_text)
+    // Split at CR/LF; unlike `str::trim`, the value trim strips U+001C to U+001F and keeps U+0085.
+    compat::lines(inner_text)
         .find(|line| is_id_key_line(line))
-        .map(|line| kt::trim(substring_after_colon(line)))
+        .map(|line| compat::trim(substring_after_colon(line)))
 }
 
 #[must_use]
@@ -488,13 +488,13 @@ fn is_id_key_line(line: &str) -> bool {
     ID_KEY_LINE.is_match(line)
 }
 
-// `read_id_value` runs no mapping check, so Java line terminators must refuse here too.
+// `read_id_value` runs no mapping check, so NEL, LS and PS must refuse here too.
 #[must_use]
 fn is_id_value_line(line: &str) -> bool {
     ID_VALUE_LINE.is_match(line)
 }
 
-/// Kotlin `substringAfter(':')`: the text after the first colon, or the whole text when there is none.
+/// The text after the first colon, or the whole text when there is none.
 fn substring_after_colon(text: &str) -> &str {
     text.split_once(':').map_or(text, |(_, after)| after)
 }
@@ -567,11 +567,10 @@ fn line_end_after(original: &[u8], content_end: usize) -> usize {
     i
 }
 
-/// Strict UTF-8 decode (the JDK decoder with REPORT on malformed and unmappable input), or `None`; never
-/// emits U+FFFD.
-// The Rust and JVM strict UTF-8 decoders both reject overlong forms, encoded surrogates, values above U+10FFFF
-// and truncated sequences, and preserve a BOM as U+FEFF. Checked against JDK 25 over every byte string of one
-// to three bytes and a four-byte boundary set. Decode errors become `None` locally and never escape.
+/// Strict UTF-8 decode, or `None`; never emits U+FFFD.
+// std rejects overlong forms, encoded surrogates, values above U+10FFFF and truncated sequences, and keeps a BOM
+// as U+FEFF: the acceptance Plainbase 0.7 had, checked over every byte string of one to three bytes and a
+// four-byte boundary set. Decode errors become `None` locally and never escape.
 #[must_use = "invalid UTF-8 must refuse the block"]
 fn strict_utf8(bytes: &[u8]) -> Option<&str> {
     std::str::from_utf8(bytes).ok()
@@ -591,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_id_key() {
+    fn id_key_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -604,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn jvm_regex_id_value() {
+    fn id_value_pattern_matches_recorded_cases() {
         regex_oracle::assert_cases(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -639,7 +638,7 @@ mod tests {
         FrontmatterPatcher::default()
     }
 
-    /// Kotlin `shouldBeInstanceOf<PatchResult.Patched>()`, returning its bytes.
+    /// The bytes of a `Patched` result; panics on any other.
     fn patched(result: PatchResult) -> Vec<u8> {
         match result {
             PatchResult::Patched { bytes } => bytes,
@@ -647,7 +646,7 @@ mod tests {
         }
     }
 
-    /// Kotlin `shouldBeInstanceOf<PatchResult.Refused>()`, returning its reason and message.
+    /// The reason and message of a `Refused` result; panics on any other.
     fn refused(result: PatchResult) -> (RefusalReason, String) {
         match result {
             PatchResult::Refused { reason, message } => (reason, message),
@@ -723,7 +722,7 @@ mod tests {
         key_val: &str,
         body: &str,
     ) -> proptest::test_runner::TestCaseResult {
-        // The generator is printable ASCII, so this filter matches isLetterOrDigit on its inputs.
+        // The generator is printable ASCII, so an ASCII filter sees every letter and digit it can produce.
         let filtered: String = key_val
             .chars()
             .filter(char::is_ascii_alphanumeric)
@@ -744,22 +743,20 @@ mod tests {
         let tail = output.len() - input.len();
         prop_assert_eq!(&output[..k], &input[..k]);
         prop_assert_eq!(&output[k + tail..], &input[k..]);
-        prop_assert!(kt::decode_to_string(&output[k..k + tail]).contains(&id.value()));
+        prop_assert!(compat::decode_to_string(&output[k..k + tail]).contains(&id.value()));
         prop_assert!(patcher().post_check_holds(&input, &output, id));
         Ok(())
     }
 
     proptest! {
-        // Kotlin's `checkAll(200, ...)` sets no seed, so neither does this; the failure file is off so a
-        // counterexample is not written into the crate.
+        // 200 unseeded cases; the failure file is off so a counterexample is not written into the crate.
         #![proptest_config(ProptestConfig {
             cases: 200,
             failure_persistence: None,
             ..ProptestConfig::default()
         })]
 
-        /// Kotlin `Arb.string(0, 20)` and `Arb.string(0, 40)`: Kotest 6.2.5's default codepoints are
-        /// `printableAscii`, U+0020 to U+007E.
+        /// Keys up to 20 and bodies up to 40 printable ASCII characters, U+0020 to U+007E.
         #[test]
         fn property_every_patched_output_is_a_pure_single_point_insertion_satisfying_the_post_check(
             key_val in "[ -~]{0,20}",
@@ -771,7 +768,7 @@ mod tests {
 
     #[test]
     fn the_insertion_property_holds_at_the_string_generator_boundaries() {
-        // Kotest's string edge sampler chooses the minimum length or one above it, using a printable ASCII codepoint.
+        // The edges: the minimum length, one printable ASCII character, and the maximum lengths.
         assert_single_point_insertion("", "").unwrap();
         for ch in ' '..='~' {
             let edge = ch.to_string();
@@ -787,8 +784,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/frontmatter-patcher/patcher-oracle.tsv"
         ));
-        // SnakeYAML checked the mapping and all retained pairs on the JVM before these outputs were frozen.
-        // The refusal rows also catch a port that starts accepting a block outside the vetted set.
+        // A YAML parser checked the mapping and all retained pairs before these outputs were frozen.
+        // The refusal rows also catch a change that starts accepting a block outside the vetted set.
         let mut distinct = 0;
         let mut generated = 0;
         for row in corpus.split_terminator('\n').skip(1) {
@@ -869,7 +866,7 @@ mod tests {
         assert_eq!(patcher().read_id_value(&with_id), Some(id.value()));
     }
 
-    // ---- The byte-pair golden suite, read in place from the Kotlin test resources ----------------------
+    // ---- The byte-pair golden suite, read in place from server/src/test/resources/golden/patcher -------
 
     // Each `.out` here is permanently frozen: an accepted input and its insertion can never change. A
     // `.refused` case may LATER become an acceptance via a documented relaxation (never the reverse), so a
@@ -891,7 +888,7 @@ mod tests {
         golden(&format!("{case}.in"))
     }
 
-    /// Kotlin `RefusalReason.valueOf(name)`, which throws on an unknown name.
+    /// The reason a `.refused` golden names; panics on an unknown name.
     fn refusal_reason_value_of(name: &str) -> RefusalReason {
         match name {
             "INVALID_ENCODING" => RefusalReason::InvalidEncoding,
@@ -902,13 +899,13 @@ mod tests {
         }
     }
 
-    /// Kotlin context "Patched byte-pairs (.in/.out) are byte-identical to the golden".
+    /// Patched byte-pairs (.in/.out) are byte-identical to the golden.
     fn assert_golden_patched(case: &str) {
         let result = patched(patcher().patch(&input_of(case), id()));
         assert_eq!(result, golden(&format!("{case}.out")), "{case}");
     }
 
-    /// Kotlin context "AlreadyPresent cases return input-identical bytes (idempotent)".
+    /// AlreadyPresent cases return input-identical bytes (idempotent).
     fn assert_golden_already_present(case: &str) {
         let input = input_of(case);
         assert_eq!(
@@ -924,22 +921,22 @@ mod tests {
         );
     }
 
-    /// Kotlin context "Refused cases carry the frozen reason named in the golden". `named` is the reason the
-    /// Kotlin test name carries (read from the same file), so the Rust test name cannot drift from it.
+    /// Refused cases carry the frozen reason named in the golden. `named` is the reason the test name carries,
+    /// checked against the same file, so the test name cannot drift from it.
     fn assert_golden_refused(case: &str, named: &str) {
-        // Kotlin `File.readText().trim()`: a lenient UTF-8 decode, then the JDK whitespace trim.
-        let text = kt::decode_to_string(&golden(&format!("{case}.refused")));
-        let name = kt::trim(&text);
+        // A lenient UTF-8 decode, then a trim of the compat whitespace set.
+        let text = compat::decode_to_string(&golden(&format!("{case}.refused")));
+        let name = compat::trim(&text);
         assert_eq!(name, named, "{case}");
         let expected = refusal_reason_value_of(name);
         let (reason, message) = refused(patcher().patch(&input_of(case), id()));
         assert_eq!(reason, expected, "{case}");
         // Every refusal carries a non-empty rule-naming message (the actionable-output requirement).
-        assert!(!kt::is_blank(&message), "{case}");
+        assert!(!compat::is_blank(&message), "{case}");
     }
 
-    /// One test per fixture, named as Kotest names the generated test. Kotlin enumerates the fixture
-    /// directory; `the_golden_fixture_directory_holds_exactly_the_ported_cases` keeps this list equal to it.
+    /// One test per fixture, named after its case. `the_golden_fixture_directory_holds_exactly_the_ported_cases`
+    /// keeps this list equal to the fixture directory.
     macro_rules! golden_tests {
         ($($name:ident => $check:ident($case:literal $(, $reason:literal)?);)*) => {
             $(
@@ -1034,11 +1031,10 @@ mod tests {
             assert_golden_refused("case09z-unicode-space-only", "NOT_A_MAPPING");
     }
 
-    // The tests below are not in the Kotlin suite. Their expected values were produced by running the compiled
-    // Kotlin `FrontmatterPatcher` on the same bytes.
+    // The expected values below were recorded from Plainbase 0.7 on the same bytes.
 
-    /// Kotlin builds its golden tests from the directory listing, so a new fixture is tested without a code
-    /// change. This keeps the hand-listed Rust cases equal to that listing.
+    /// The golden tests are listed by hand, so this keeps them equal to the directory listing: a new fixture
+    /// fails here until it is listed.
     #[test]
     fn the_golden_fixture_directory_holds_exactly_the_ported_cases() {
         let mut listed: Vec<(String, &str)> = std::fs::read_dir(golden_dir())
@@ -1071,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn each_refusal_carries_the_kotlin_message() {
+    fn each_refusal_carries_its_frozen_message() {
         let (reason, message) = refused(patcher().patch(b"---\ntitle: caf\xE9\n---\nbody\n", id()));
         assert_eq!(reason, RefusalReason::InvalidEncoding);
         assert_eq!(message, "frontmatter block is not valid UTF-8");
@@ -1095,7 +1091,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strict_decode_refuses_what_the_jdk_decoder_reports() {
+    fn the_strict_decode_refuses_every_malformed_sequence() {
         // An encoded surrogate, an overlong NUL, a value above U+10FFFF, a truncated sequence and a lone
         // continuation byte are all invalid_encoding. A BOM inside the block decodes to U+FEFF, which is
         // neither whitespace nor an indicator, so it may even lead a key line.
@@ -1136,9 +1132,9 @@ mod tests {
     }
 
     #[test]
-    fn read_id_value_skips_a_line_that_java_dot_does_not_match() {
-        // U+2028, U+2029 and U+0085 end a line for Java `.` without DOTALL, so the line is not an id line, and
-        // the first id line after it wins. Vertical tab, form feed and U+001F are matched by `.` and trimmed.
+    fn read_id_value_skips_a_line_broken_by_nel_ls_or_ps() {
+        // U+2028, U+2029 and U+0085 end a line in the id-line grammar, so the line is not an id line, and the
+        // first id line after it wins. Vertical tab, form feed and U+001F are line content, and trimmed.
         for separator in ["\u{2028}", "\u{2029}", "\u{0085}"] {
             let input = format!("---\nid: a{separator}b\nid: second\n---\n");
             assert_eq!(
@@ -1163,7 +1159,8 @@ mod tests {
             patcher().read_id_value(b"---\nid:\n---\n").as_deref(),
             Some("")
         );
-        // Leniently decoded bytes after the colon are part of the raw value, one U+FFFD per JDK replacement.
+        // Leniently decoded bytes after the colon are part of the raw value: the encoded surrogate `ED A0 80` is
+        // one U+FFFD, as is `FF`.
         assert_eq!(
             patcher()
                 .read_id_value(b"---\nid: \xED\xA0\x80x\xFF\n---\n")
@@ -1195,7 +1192,7 @@ mod tests {
     }
 
     #[test]
-    fn the_post_check_skips_an_id_line_that_java_dot_does_not_match() {
+    fn the_post_check_skips_an_id_line_broken_by_nel_ls_or_ps() {
         // The post-check reads the id with `ID_KEY_LINE`, whose `.*` stops at U+0085, so a line holding one is not an
         // id line and the next one wins. `patch` cannot reach this (the mapping check refuses NEL first); a direct
         // call can. The control's first line is an ordinary id line, which wins and does not match.
@@ -1235,9 +1232,8 @@ mod tests {
         );
     }
 
-    /// The patcher half of ProposalApplyAuthzRouteTest's "explicit malformed create propose -> 400
-    /// invalid_create_content; a no-frontmatter blob is ACCEPTED; an agent-supplied id -> 400", with its
-    /// three proposed contents. The route and its proposal repository are not ported yet.
+    /// The patcher half of the create-proposal route's three proposed contents: a malformed block refuses (400
+    /// invalid_create_content), a no-frontmatter blob is ACCEPTED, and an agent-supplied id is already present (400).
     #[test]
     fn the_create_proposal_route_inputs_refuse_already_present_and_patch() {
         let (reason, _) = refused(patcher().patch(b"---\n\"quoted key\": v\n---\n\nbody\n", id()));
@@ -1255,10 +1251,8 @@ mod tests {
         );
     }
 
-    /// The patcher half of ProposalRouteTest's "the happy propose(create) path stores a PENDING create
-    /// proposal over an empty base" and "BOM/CRLF in the source survives verbatim through the proposed_content
-    /// BLOB (diff well-formed over it)", with their proposed contents: the 201 needs a Patched result, and
-    /// the BOM and CRLF survive with the block inserted after the BOM in the file's own terminator.
+    /// The patcher half of the create-proposal route's happy path and its BOM/CRLF case: the 201 needs a Patched
+    /// result, and the BOM and CRLF survive with the block inserted after the BOM in the file's own terminator.
     #[test]
     fn the_create_proposal_route_bodies_patch_verbatim() {
         assert_eq!(
@@ -1287,8 +1281,8 @@ mod tests {
         );
     }
 
-    /// The patcher half of AdoptCommandTest's `withCliTree` three-page tree: two patchable pages and one
-    /// case-9 refusal whose message the dry-run listing prints. The CLI and its adapters are not ported yet.
+    /// The patcher half of the adopt CLI's three-page tree: two patchable pages and one case-9 refusal whose
+    /// message the dry-run listing prints.
     #[test]
     fn the_adopt_cli_tree_patches_two_pages_and_refuses_the_quoted_key_one() {
         assert_eq!(
