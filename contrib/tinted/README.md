@@ -31,15 +31,16 @@ Architecture policy: The GPL builder stays in offline tooling outside the applic
 Run from the repository root:
 
 ```sh
-./gradlew :frontend:tintedTemplateCheck
+mise run frontend:tinted
 ```
 
 Review the captured CSS under `frontend/build/tinted/results/examples/`, then
 copy it manually to `contrib/tinted/generated/`. Tests never update the checked-in
-examples or provenance. Gradle's managed Node/npm toolchain owns all checks.
+examples or provenance. The checks run on the Node and npm that mise pins.
 
-The builder is `tinted-builder-rust v0.21.0`, SHA-256 pinned and cached by Gradle
-for these hosts:
+The builder is `tinted-builder-rust v0.21.0`, SHA-256 pinned in
+[`tinted_setup.py`](../../scripts/tasks/tinted_setup.py) and cached under
+`frontend/build/tinted/downloads/` for these hosts:
 
 | Host | Target |
 | --- | --- |
@@ -48,7 +49,7 @@ for these hosts:
 | Linux arm64 | `aarch64-unknown-linux-gnu` |
 
 Hosts outside these three pins, including Intel macOS, cannot run
-`./gradlew build`: the gate fails there by design. Local acceptance uses macOS
+`mise run build`: the gate fails there by design. Local acceptance uses macOS
 arm64; Linux x64 is the CI `frontend` witness. No arm64 CI job was added, and
 the Linux arm64 binary's glibc floor remains unverified.
 

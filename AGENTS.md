@@ -23,7 +23,7 @@ documents before doing the work**.
 - Commit and push only when authorized. Every commit needs DCO sign-off (`git commit -s`), including
   delegated commits. Use conventional messages and one logical concern per commit.
 - Server dependencies default to no. Give a reason for any Cargo addition.
-- Run frontend tests through Gradle's managed Node toolchain, never raw Vitest/Playwright/npm commands.
+- Run frontend tests through the mise tasks, never raw Vitest/Playwright/npm commands.
 - Server and offline commands default to `$HOME/.plainbase`, independently of the desktop app.
   Use explicit disposable state/content for development launches; do not disturb a live instance.
 - Trace a test's real input and assertion, or run it, before claiming it proves a behavior. An approved
@@ -43,9 +43,11 @@ review) -> Crew build (executor/advisor verification) -> verification gates -> c
 authorized. Fix validated minor build findings by default; resolve blocking findings before proceeding.
 Read [workflow details](docs/agents/workflow.md) for scope, host capabilities and review escalations.
 
-- The code-change floor is `./gradlew build`. It includes the frontend build and tests plus Cargo
-  formatting, Clippy and workspace tests through `:server-rs:cargoCheck`.
-- Changes under `server-rs/` also require `./gradlew :server-rs:productionDistCheck`.
+- The code-change floor is `mise run build`. It includes the frontend build and tests plus Cargo
+  formatting, Clippy and workspace tests through `mise run rust`.
+- Changes under `server-rs/` also require `mise run rust:dist-check`.
+- In a nested worktree under `.worktrees/` or `.claude/worktrees/`, set `MISE_CEILING_PATHS` to that
+  parent directory, or mise also loads the main checkout's config and can build the main checkout.
 - `server/` holds the retired Kotlin server. No build compiles or tests it; it stays only until it is
   deleted.
 

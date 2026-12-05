@@ -62,7 +62,7 @@ Color literals and primitive palette tokens belong only in the bundled definitio
 [`dark.css`](../../../frontend/src/styles/themes/dark.css). Components and app styles consume semantic
 tokens; the generic definition also stays free of literals and primitives. The
 [token-discipline tests](../../../frontend/src/__tests__/token-discipline.test.ts) enforce these boundaries
-through `./gradlew :frontend:npmTest`. Exact implementation (new steps vs. `color-mix`) is the chunk's
+through `mise run frontend:test`. Exact implementation (new steps vs. `color-mix`) is the chunk's
 call; the **targets** below are what must hold. See [theming](../../theming.md) for the current token contract.
 
 ### Dark (`[data-theme="dark"]`)
@@ -201,8 +201,7 @@ warming the gray ramp, and dark keeps today's tones.
 
 ## Acceptance checks (every chunk)
 
-- `./gradlew build` (JVM floor) and `./gradlew :frontend:build` green; server-touching
-  chunks also run the native gate.
+- `mise run build` green; server-touching chunks also run `mise run rust:dist-check`.
 - No new text under 12 px; contrast targets above hold in **both** themes.
 - Mono appears only on data (paths, tags, status, dates, keys, code).
 - Smoke tests that select by `.pb-*` / `data-pb-*` keep passing, or are updated in the

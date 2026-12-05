@@ -117,7 +117,7 @@ bucket CA previously configured in a Java truststore, configure the
    - **Compose with the published image:** Use the digest from the 0.8 release Compose asset in your
      service definition. Pull it with `docker compose pull plainbase`.
    - **Compose from a checkout:** From the 0.8 checkout, stage the binary and build the image.
-     Staging requires Java 25 and Docker. Use BuildKit and Compose v2.
+     Staging requires mise and Docker. Use BuildKit and Compose v2.
 
      ```sh
      bash scripts/ci/stage-docker-binary.sh amd64

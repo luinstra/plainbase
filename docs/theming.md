@@ -317,7 +317,7 @@ Advice: Do not assume an arbitrary palette is accessible. Check its contrast in 
 
 The examples reproduce from pinned sources. Their adaptations change palette values and the required adapted name and slug, while preserving the remaining scheme metadata. For each adjustment, the record lists exactly the contrast rows that fail when that slot alone is restored to its upstream value, with the other adjustments kept. The Gruvbox light example keeps its upstream `base05`.
 
-See [Tinted reproduction instructions](../contrib/tinted/README.md#reproduction). The offline example and oracle checks use the executable and version pinned by Gradle in [frontend/build.gradle.kts](../frontend/build.gradle.kts).
+See [Tinted reproduction instructions](../contrib/tinted/README.md#reproduction). The offline example and oracle checks use the executable and version pinned in [scripts/tasks/tinted_setup.py](../scripts/tasks/tinted_setup.py).
 
 Architecture policy: The GPL Tinted builder stays in offline tooling outside the application distribution. Plainbase converts selected schemes with its own code, checked against the template's builder output.
 
