@@ -31,8 +31,8 @@ docker compose -f deploy/proxy/docker-compose.proxy.yml --env-file deploy/proxy/
 ```
 
 `config --quiet` validates the configuration without printing interpolated secrets or building the image. Before starting the stack from a
-checkout, stage the Rust executable. The staging script builds the embedded frontend with Java 25
-and Gradle's managed Node tooling. Repeat staging after source changes. On amd64, run the first
+checkout, stage the Rust executable. The staging script builds the embedded frontend with the Node
+tooling that mise pins. Repeat staging after source changes. On amd64, run the first
 command below, then start Compose after staging succeeds.
 
 ```sh

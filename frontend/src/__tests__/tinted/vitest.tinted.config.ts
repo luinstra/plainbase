@@ -4,7 +4,7 @@ import { defineConfig } from "vitest/config";
 
 const root = fs.realpathSync.native(fileURLToPath(new URL("../../../", import.meta.url)));
 if (fs.realpathSync.native(process.cwd()) !== root) {
-  throw new Error("Tinted tests require the frontend cwd; run ./gradlew :frontend:tintedTemplateCheck");
+  throw new Error("Tinted tests require the frontend cwd; run mise run frontend:tinted");
 }
 
 export default defineConfig({

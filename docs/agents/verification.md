@@ -1,15 +1,16 @@
 # Verification
 
-Read before code changes, tests or build-result claims. Use Gradle from the target worktree.
-[Development](../DEVELOPMENT.md) covers setup and disposable state; build logic and
-[CI](../../.github/workflows/ci.yml) are the executable reference.
+Read before code changes, tests or build-result claims. Run mise tasks from the target worktree.
+[Development](../DEVELOPMENT.md) covers setup, including `MISE_CEILING_PATHS` for nested worktrees, and
+disposable state; [`mise.toml`](../../mise.toml) and [CI](../../.github/workflows/ci.yml) are the
+executable reference.
 
 ## Required code-change gates
 
-1. Run `./gradlew build`. It runs the frontend build and tests, plus `:server-rs:cargoCheck` for
+1. Run `mise run build`. It runs the frontend build and tests, plus `mise run rust` for
    Cargo formatting, Clippy with warnings denied, and workspace tests. See
    [the Rust toolchain setup](../DEVELOPMENT.md#building).
-2. For changes under `server-rs/`, also run `./gradlew :server-rs:productionDistCheck`. It checks
+2. For changes under `server-rs/`, also run `mise run rust:dist-check`. It checks
    the production frontend bundle and shell and runs a smoke against the release executable.
 3. Run the relevant additional integration, browser or operating checks for the changed contract.
 
@@ -18,11 +19,11 @@ behavior need the applicable code gates.
 
 ## Prove execution, not just discovery
 
-`BUILD SUCCESSFUL`, `SKIPPED`, cached output and missing counts do not establish a fresh run. If
-fresh execution is required and caching obscures it, rerun deliberately with
-`--rerun-tasks --console=plain` and retain the unfiltered output. Do not reuse historical test counts.
+A zero exit, a skipped task and missing counts do not establish a fresh run. Build and test tasks
+never skip; only the npm install is skipped while its inputs are unchanged. Retain the unfiltered
+output. Do not reuse historical test counts.
 
-For `:server-rs:productionDistCheck`, check the production-bundle test results and the release
+For `rust:dist-check`, check the production-bundle test results and the release
 executable smoke result. Confirm Vitest and browser summaries show the requested files and tests.
 A delegate's claimed pass needs its command, worktree/revision, exit result and relevant summary.
 Check actual PR checks before describing a PR as mergeable; after merging, inspect the separate
@@ -39,33 +40,37 @@ push-triggered `main` workflow when merge delivery is in scope.
   `auth.mode=off` cannot prove authorization. Inspect current CI and fixtures rather than assuming
   their auth mode from old notes.
 
-## Frontend: use Gradle's managed Node toolchain
+## Frontend: run checks through mise
 
 Never run raw `vitest`, `playwright`, npm, or `node_modules/.bin/*` for project verification.
 
 | Purpose | Command |
 | --- | --- |
-| One Vitest file | `./gradlew :frontend:vitestFile -PtestFile=src/__tests__/<file>` |
-| Full Vitest suite, including token discipline | `./gradlew :frontend:npmTest` or `./gradlew :frontend:vitestFile` |
-| Type check and production bundle | `./gradlew :frontend:build` |
-| Real-server Playwright smoke | `./gradlew :frontend:smokeTest` |
+| One Vitest file | `mise run frontend:test src/__tests__/<file>` |
+| Full Vitest suite, including token discipline | `mise run frontend:test` |
+| Type check and production bundle | `mise run frontend:build` |
+| Real-server Playwright smoke | `mise run frontend:smoke` |
 
-Without `-PtestFile`, `vitestFile` runs the same full suite as `npmTest`, including the token-discipline
-test. With a file filter, only matching tests run. `npmTest` always runs; it is never up-to-date cached.
-`npmTest` alone does not run the type check that `:frontend:build` provides. The smoke suite is
-separate from `build`, downloads Chromium on first use and includes headed caret tests. On headless
-Linux use `xvfb-run -a ./gradlew :frontend:smokeTest`. By default the task launches the Rust
-executable produced by `:server-rs:releaseBinary`. Pass `-PsmokeBinary=/absolute/path/to/plainbase`
-to use a different executable.
+Without arguments, `frontend:test` runs the full suite, including the token-discipline test. With a
+file filter, only matching tests run. `frontend:test` alone does not run the type check that
+`frontend:build` provides. The smoke suite is separate from `build`, downloads Chromium on first use
+and includes headed caret tests. On headless Linux use `xvfb-run -a mise run frontend:smoke`. By
+default the task runs `mise run rust:release` and launches that executable. Set
+`PLAINBASE_SMOKE_BINARY=/absolute/path/to/plainbase` to use a different executable without a rebuild;
+the task prints which binary it used.
+
+Arguments after a task name reach Vitest or Playwright unchanged, one argument each, so a value may
+contain spaces. No `--` separator is needed, except before `-h` or `--help`: mise answers those with
+the task's own help, and it drops the first `--` it sees.
 
 For discussion auth caret checks (display required):
 
 ```sh
-./gradlew :frontend:smokeTest -PsmokeArgs='discussions-auth.spec.ts --project=auth-caret' --console=plain
+mise run frontend:smoke discussions-auth.spec.ts --project=auth-caret
 ```
 
 For the headless review auth smoke:
 
 ```sh
-./gradlew :frontend:smokeTest -PsmokeArgs='review.spec.ts --project=auth' --console=plain
+mise run frontend:smoke review.spec.ts --project=auth
 ```

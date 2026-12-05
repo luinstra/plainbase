@@ -66,7 +66,7 @@ pub enum CommitGlobError {
 /// Hand-rolled, NOT a platform path matcher (the security crux): one carries the OS filesystem's
 /// case + separator semantics (case-INSENSITIVE on macOS, `\` on Windows), a platform-variant surface on a privilege
 /// gate. Matching over the SAME `/`-separated NFC segments the content tree uses keeps the gate deterministic across
-/// platforms and identical to the path the pipeline writes. No glob/path dependency (the allowlist gate forbids it).
+/// platforms and identical to the path the pipeline writes. No glob/path dependency (server dependencies default to no).
 ///
 /// Wildcard grammar (case-sensitive throughout, post-NFC):
 ///  - `*` matches zero-or-more non-`/` chars WITHIN one segment (never crosses a `/`);

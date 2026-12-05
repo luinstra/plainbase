@@ -15,18 +15,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
+          version: 2026.12.3
+          install_args: --locked
 
-      # Keep the existing Actions-cache provider instead of adopting the new commercial default.
-      - uses: gradle/actions/setup-gradle@v6
+      # Downloads are named by pin, and every run checks the builder archive and corpus content SHA-256s.
+      - name: Cache Tinted downloads
+        uses: actions/cache@v6
         with:
-          cache-provider: basic
+          path: frontend/build/tinted/downloads
+          key: tinted-downloads-${{ hashFiles('scripts/tasks/tinted_setup.py') }}
 
       - name: Build and test the frontend
-        run: ./gradlew :frontend:build --console=plain
+        run: mise run frontend
 
   rust-lint:
     name: Rust format and Clippy
@@ -36,14 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+          version: 2026.12.3
+          install_args: --locked
 
       - name: Install pinned Rust toolchain
         working-directory: server-rs
@@ -75,7 +73,7 @@ jobs:
           key: ${{ steps.manifest.outputs.hash }}
 
       - name: Check Rust formatting and Clippy lints
-        run: ./gradlew :server-rs:cargoLint --console=plain
+        run: mise run rust:lint
 
   rust-test:
     name: Rust workspace tests
@@ -89,14 +87,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+          version: 2026.12.3
+          install_args: --locked
 
       - name: Install pinned Rust toolchain
         working-directory: server-rs
@@ -133,7 +127,7 @@ jobs:
         run: cargo fetch --locked
 
       - name: Run Rust workspace tests
-        run: ./gradlew :server-rs:cargoTest --console=plain
+        run: mise run rust:test
 
   rust-production-dist:
     name: Rust production distribution
@@ -142,14 +136,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+          version: 2026.12.3
+          install_args: --locked
 
       - name: Install pinned Rust toolchain
         working-directory: server-rs
@@ -181,7 +171,7 @@ jobs:
           key: ${{ steps.manifest.outputs.hash }}
 
       - name: Build and verify the Rust release distribution
-        run: ./gradlew :server-rs:productionDistCheck --console=plain
+        run: mise run rust:dist-check
 
       - name: Enforced auth smoke (Rust release)
         run: bash scripts/ci/enforced-auth-smoke.sh ./server-rs/target/release/plainbase
@@ -274,8 +264,8 @@ jobs:
       - name: Enforced-mode transport + proxy smoke (non-loopback peer)
         run: bash scripts/ci/enforced-auth-docker-smoke.sh plainbase:ci
 
-  # ---- Playwright smoke (C1c): deliberately OUTSIDE `./gradlew build` (hermetic-floor rationale,
-  # frontend/build.gradle.kts) and a separate job so a browser-download/flake never paints the build
+  # ---- Playwright smoke (C1c): deliberately OUTSIDE `mise run build`, because Playwright downloads
+  # Chromium on first run, and a separate job so a browser-download/flake never paints the build
   # floor red. The test-scoped fixture starts exactly one of four scenarios per attempt: auth-off,
   # enforced-builtin (review.spec.ts approval flow), or either multi-root install. It carries the C1a CSP
   # zero-violation gate (csp.spec.ts) into CI. ----
@@ -286,14 +276,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v6
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
-
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          cache-provider: basic
+          version: 2026.12.3
+          install_args: --locked
 
       - uses: actions/download-artifact@v8
         with:
@@ -311,17 +297,17 @@ jobs:
           restore-keys: |
             playwright-chromium-
 
-      # --with-deps apt-installs Chromium's system libraries (no Gradle task exists for that);
+      # --with-deps apt-installs Chromium's system libraries (no mise task exists for that);
       # pinning npx to the package.json version guarantees the SAME browser build the tests expect.
-      # The tests themselves still run under the Gradle-managed hermetic node.
+      # Both this and the tests run under the mise-pinned Node.
       - name: Install Chromium + system deps
-        run: npx --yes playwright@1.63.0 install --with-deps chromium
+        run: mise exec -- npx --yes playwright@1.63.0 install --with-deps chromium
 
       - name: Playwright smoke (fixture owns a fresh server for every attempt)
         # The auth-caret project uses Chromium caret browsing in headed mode; review auth stays headless.
         run: |
           chmod +x "$RUNNER_TEMP/plainbase-release/plainbase"
-          xvfb-run -a ./gradlew :frontend:smokeTest --console=plain "-PsmokeBinary=$RUNNER_TEMP/plainbase-release/plainbase"
+          PLAINBASE_SMOKE_BINARY="$RUNNER_TEMP/plainbase-release/plainbase" xvfb-run -a mise run frontend:smoke
 
       - name: Upload Playwright failure artifacts
         if: failure()

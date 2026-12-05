@@ -14,7 +14,7 @@ if [[ ! $rust_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-./gradlew :frontend:npmBuild --console=plain
+mise run frontend:build
 
 dist_dir="$PWD/dist/docker"
 mkdir -p -- "$dist_dir"

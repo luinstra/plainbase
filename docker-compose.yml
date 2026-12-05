@@ -1,6 +1,6 @@
 # Plainbase local development and single-user Compose stack.
 #
-# Run these commands from the repo root. Staging builds the embedded frontend and requires Java 25.
+# Run these commands from the repo root. Staging builds the embedded frontend with mise.
 #   bash scripts/ci/stage-docker-binary.sh amd64
 #   DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build
 # For arm64, use `arm64` and `linux/arm64` together. Restage after source changes.

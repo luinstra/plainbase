@@ -26,7 +26,7 @@ Run this loop without being asked for each implementation chunk.
    checks. Tell it to stop and report when the plan conflicts with actual code. An advisor verifies the
    result. Fix validated minor findings by default; re-delegate blocking work.
 3. **Verify** with the [required gates](verification.md). Full code-change verification includes
-   `./gradlew build`. Changes under `server-rs/` also need the Rust production distribution check.
+   `mise run build`. Changes under `server-rs/` also need the Rust production distribution check.
    Documentation-only changes need a content/link/scope review, with code gates required if they
    alter executable behavior.
 4. **Commit only when authorized**, on the agreed branch, with conventional messages and DCO sign-off

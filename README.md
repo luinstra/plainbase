@@ -107,7 +107,7 @@ DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build
 ```
 
 Use `arm64` and `linux/arm64` together on arm64. The staging script builds the embedded frontend with
-Gradle and Java 25, then builds the Linux executable in Docker. Restage after source changes. The
+mise, then builds the Linux executable in Docker. Restage after source changes. The
 image runs as root on Debian trixie-slim with tini, Git and OS CA certificates. It uses `/data` for
 state, `/content` for documents and port `8080`.
 
@@ -193,7 +193,7 @@ stdout. See [logging and command channels](docs/configuration.md#logging-and-com
 
 ## Contributing & development
 
-`./gradlew build` is the verification floor; setup and the other gates live in
+`mise run build` is the verification floor; setup and the other gates live in
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Contribution mechanics, including
 the required DCO sign-off: [CONTRIBUTING.md](CONTRIBUTING.md).
 

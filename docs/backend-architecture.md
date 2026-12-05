@@ -66,8 +66,7 @@ CLI/config + root boot gates
 [`buildGuardedApplication`](../server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedApplicationFactory.kt) builds the one guarded graph;
 [`RestModule`](../server/src/main/kotlin/com/plainbase/frameworks/koin/RestModule.kt) owns its route-context registration. Shared
 wire vocabulary is under `frameworks/protocol`; HTTP-only response/status/cookie behavior remains in `frameworks/ktor`, and
-MCP session/SSE behavior remains in `frameworks/mcp`. Build implementation is in
-[`buildSrc`](../buildSrc/src/main/kotlin/com/plainbase/buildlogic/), with product/dependency settings remaining in the server Gradle files.
+MCP session/SSE behavior remains in `frameworks/mcp`.
 The configuration seam is documented in [configuration boundaries](design/configuration-boundaries.md) and the
 [backend configuration compatibility report](reports/backend-config-compatibility.md).
 

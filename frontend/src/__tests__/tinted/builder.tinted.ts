@@ -21,7 +21,7 @@ function observations(): Record<string, Observation> {
 }
 
 describe("pinned Tinted builder", () => {
-  it("K1: the gate runs the pinned builder from the Gradle cache", () => {
+  it("K1: the gate runs the pinned builder from the build directory", () => {
     const binary = requiredEnv("PB_TINTED_BUILDER");
     expect(path.isAbsolute(binary)).toBe(true);
     expect(binary.startsWith(path.join(FRONTEND_DIR, "build/tinted/builder") + path.sep)).toBe(true);

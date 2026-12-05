@@ -4,7 +4,7 @@ import { expect, type Locator, type Page, type Response } from "@playwright/test
  * Shared spec helpers. `playwright.config.ts` sets `testDir: "./e2e"` with the default `testMatch`
  * (`*.spec.ts`), so this module is never collected as a test file.
  *
- * `frontend/tsconfig.json` includes `e2e`, so `:frontend:build` typechecks these helpers.
+ * `frontend/tsconfig.json` includes `e2e`, so `mise run frontend` typechecks these helpers.
  */
 
 /** Opens a server-backed route and verifies the transport status before making DOM assertions. */

@@ -6,30 +6,36 @@ lists the server crates.
 
 ## Building
 
-- Use JDK 25 or newer for Gradle. Gradle provisions the Java 25 application toolchain and downloads its
-  own Node/npm for the frontend.
+- Install [mise](https://mise.jdx.dev) 2026.12.3 or newer. From the repository root, run `mise trust`
+  once, then `mise install`. It installs the Node and npm pinned in [`mise.toml`](../mise.toml) and
+  [`mise.lock`](../mise.lock). No JDK is needed.
+- In a nested worktree under `.worktrees/` or `.claude/worktrees/`, set `MISE_CEILING_PATHS` (or
+  `ceiling_paths` in your global mise config) to that parent directory. Otherwise mise also loads the main
+  checkout's config, and a worktree whose branch has no `mise.toml` runs the main checkout's tasks
+  against the main checkout.
 - Install rustup and put its `cargo` and `rustc` shims on `PATH`. From `server-rs/`, rustup
   selects the pinned channel and the Clippy and rustfmt components in
   [`rust-toolchain.toml`](../server-rs/rust-toolchain.toml). Homebrew Rust ignores this file.
-  Check `rustc --version` and `cargo --version` from that directory if Gradle reports a mismatch.
-- Use a host C toolchain for bundled SQLite and other native dependencies, and `python3` for the
-  release smoke. Full builds use one of the pinned builder hosts (macOS arm64, Linux x64 or Linux
-  arm64). See [the Tinted tooling](../contrib/tinted/README.md).
+  Check `rustc --version` and `cargo --version` from that directory if a Rust task reports a mismatch.
+- Use a host C toolchain for bundled SQLite and other native dependencies, and Python 3.11.4 or newer
+  as `python3` for the build scripts and the release smoke. Full builds use one of the pinned builder
+  hosts (macOS arm64, Linux x64 or Linux arm64). See [the Tinted tooling](../contrib/tinted/README.md).
 
 Run these commands from the repository root.
 
 ```sh
-./gradlew build
-./gradlew :server-rs:releaseBinary
-./gradlew :server-rs:productionDistCheck
+mise run build
+mise run rust:release
+mise run rust:dist-check
 ```
 
-`build` includes the frontend checks and runs `:server-rs:cargoCheck` for Rust workspace
-formatting, Clippy and tests. The Cargo checks use a fixture frontend. `releaseBinary` embeds the
-production frontend and writes the host executable to `server-rs/target/release/plainbase`.
-`productionDistCheck` builds that executable as needed, runs the bundle and shell checks, and smokes
-the binary. See [the Rust Gradle tasks](../server-rs/build.gradle.kts) and the
-[verification guide](agents/verification.md) for required gates.
+`build` runs the frontend checks (`mise run frontend`), then `mise run rust` for Rust workspace
+formatting, Clippy and tests. The Cargo checks use a fixture frontend. `rust:release` builds and embeds
+the production frontend and writes the host executable to `server-rs/target/release/plainbase`.
+`rust:dist-check` builds that executable, runs the bundle and shell checks, and smokes the binary.
+Build and test tasks never skip; only the npm install is skipped while its inputs are unchanged. Set
+`CARGO_NET_OFFLINE=true` to keep Cargo offline. `mise tasks` lists the tasks; see
+[`mise.toml`](../mise.toml) and the [verification guide](agents/verification.md) for required gates.
 
 The retired Kotlin server source remains in `server/` until it is deleted. No build compiles or tests it.
 
@@ -52,12 +58,12 @@ before running a command that needs the state lock.
 ## What CI checks
 
 The [PR and main workflow](../.github/workflows/ci.yml) runs its checks as parallel jobs: `frontend`
-runs `:frontend:build`, `rust-lint` runs `:server-rs:cargoLint` for formatting and Clippy,
-`rust-test` runs `:server-rs:cargoTest`, `rust-production-dist` runs
-`:server-rs:productionDistCheck`, `rust-deny` runs cargo-deny and `converter-test` runs the config
-converter tests. The enforced-auth, server-home, multi-root, startup, Playwright and
-Docker smokes run against the Rust release executable. The Dockerfile copies the Rust executable from
-`dist/docker/plainbase`. For a local image, stage it with the checkout's script.
+runs `mise run frontend`, `rust-lint` runs `mise run rust:lint` for formatting and Clippy,
+`rust-test` runs `mise run rust:test`, `rust-production-dist` runs `mise run rust:dist-check`,
+`rust-deny` runs cargo-deny and `converter-test` runs the config converter tests. The enforced-auth,
+server-home, multi-root, startup, Playwright and Docker smokes run against the Rust release
+executable. The Dockerfile copies the Rust executable from `dist/docker/plainbase`. For a local image,
+stage it with the checkout's script.
 
 ```sh
 bash scripts/ci/stage-docker-binary.sh amd64
@@ -65,11 +71,11 @@ DOCKER_DEFAULT_PLATFORM=linux/amd64 docker compose up --build
 ```
 
 Pair `arm64` with `linux/arm64` on that architecture. Restage after source changes. The script builds
-the frontend with Gradle and the Linux binary in Docker. BuildKit/Compose v2 packages the staged
-executable. For browser tests, use Gradle's managed Node toolchain as described in the
-[verification guide](agents/verification.md#frontend-use-gradles-managed-node-toolchain).
+the frontend with `mise run frontend:build` and the Linux binary in Docker. BuildKit/Compose v2
+packages the staged executable. For browser tests, use the mise tasks described in the
+[verification guide](agents/verification.md#frontend-run-checks-through-mise).
 
-The [tag workflow](../.github/workflows/release.yml) builds the production frontend with Gradle and
+The [tag workflow](../.github/workflows/release.yml) builds the production frontend with mise and
 uses pinned Cargo release builds on the target platforms. It runs the release executable smoke on
 each binary and packages the same tested Linux executables into the image.
 
@@ -110,7 +116,7 @@ workflow and artifacts afterward. Inspect post-merge CI separately.
 
 ## Pre-release checklist
 
-Run `./gradlew build` and `./gradlew :server-rs:productionDistCheck`. The tag workflow checks the
+Run `mise run build` and `mise run rust:dist-check`. The tag workflow checks the
 release version, packaged executables and image separately. The object-storage checks below require
 real credentials and a real bucket.
 

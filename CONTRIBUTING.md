@@ -28,9 +28,9 @@ unsigned commits fail the DCO check and can't merge.
 
 ## Ground rules the build enforces
 
-- **Verification floor:** `./gradlew build` must pass (frontend build and
+- **Verification floor:** `mise run build` must pass (frontend build and
   tests, Rust formatting, Clippy and tests). Changes under `server-rs/` also
-  need `./gradlew :server-rs:productionDistCheck`.
+  need `mise run rust:dist-check`.
 - **Server dependencies default to NO.** Give a reason for any Cargo
   addition. CI checks the dependency policy with `cargo-deny`.
 - **Formatting:** rustfmt (`cargo fmt --all` in `server-rs/`). The build fails

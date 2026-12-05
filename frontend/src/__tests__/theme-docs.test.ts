@@ -212,7 +212,7 @@ function configurationLeafDifferences(configuration: string, source: string): Di
 }
 
 function corpusCommit(source: string): string {
-  const commit = source.match(/\bval tintedSchemesCommit = "([a-f0-9]{40})"/)?.[1];
+  const commit = source.match(/^SCHEMES_COMMIT = "([a-f0-9]{40})"$/m)?.[1];
   if (commit === undefined) throw new Error("Missing scheme corpus commit");
   return commit;
 }
@@ -300,7 +300,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the guide cites the pinned scheme corpus commit", () => {
-    const expected = corpusCommit(readFileSync("build.gradle.kts", "utf8"));
+    const expected = corpusCommit(readFileSync("../scripts/tasks/tinted_setup.py", "utf8"));
     for (const file of ["../docs/theming.md", "../contrib/tinted/README.md"]) {
       expect.soft(documentedCorpusCommits(readFileSync(file, "utf8")), file).toEqual([expected]);
     }
@@ -415,7 +415,7 @@ describe("documentation comparison controls", () => {
   it("the corpus comparison detects a different cited commit", () => {
     const expected = "1".repeat(40);
     const changed = "2".repeat(40);
-    const source = 'val tintedSchemesCommit = "' + expected + '"';
+    const source = 'SCHEMES_COMMIT = "' + expected + '"';
     const mentions = (commit: string) => [
       "[Corpus](https://github.com/tinted-theming/schemes/tree/" + commit + ")",
       "[Scheme](https://github.com/tinted-theming/schemes/blob/" + commit + "/base16/example.yaml)",
