@@ -87,13 +87,15 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6.0.1
+      # Caching off, so a release installs its tools fresh rather than from a restored cache.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
-          distribution: temurin
-          java-version: "25"
+          version: 2026.12.3
+          install_args: --locked
+          cache: false
 
       - name: Build production frontend
-        run: ./gradlew :frontend:npmBuild --console=plain
+        run: mise run frontend:build
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Measures the median time from launching the Rust release to the first /healthz 200 over five fresh boots.
-# Run from the repo root after ./gradlew :server-rs:releaseBinary.
+# Run from the repo root after mise run rust:release.
 # Usage: native-startup-bound.sh [executable] [port (default 8082)] [budget-ms (default 1000)]
 set -euo pipefail
 

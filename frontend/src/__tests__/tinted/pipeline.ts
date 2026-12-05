@@ -58,7 +58,7 @@ export function hexOf(scalar: string): string { return "#" + scalar.replace(/^#/
 
 export function requiredEnv(name: string): string {
   const value = process.env[name];
-  if (!value) throw new Error(`${name} is required; run ./gradlew :frontend:tintedTemplateCheck`);
+  if (!value) throw new Error(`${name} is required; run mise run frontend:tinted`);
   return value;
 }
 

@@ -241,7 +241,7 @@ fn binaries() -> io::Result<Option<(PathBuf, PathBuf)>> {
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/release/plainbase"),
         PathBuf::from,
     );
-    let rust = executable(&rust, "PLAINBASE_TEST_RUST_BIN or :server-rs:releaseBinary")?;
+    let rust = executable(&rust, "PLAINBASE_TEST_RUST_BIN or mise run rust:release")?;
     Ok(Some((kotlin, rust)))
 }
 

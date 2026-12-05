@@ -2911,7 +2911,7 @@ mod tests {
                 let mut oracle = Self::without_corpus();
                 let base = std::env::var_os(CORPUS_VARIABLE).unwrap_or_else(|| {
                     panic!(
-                        "{CORPUS_VARIABLE} is required: the directory that ./gradlew :frontend:tintedCorpusSetup \
+                        "{CORPUS_VARIABLE} is required: the directory that mise run frontend:tinted-corpus \
                          fills, frontend/build/tinted/corpus"
                     )
                 });
@@ -2976,8 +2976,7 @@ mod tests {
 
             fn identity(&self) -> Vec<String> {
                 let mut checks = Comparisons::default();
-                let stale =
-                    "scheme oracle record is stale: rerun tintedTemplateCheck and copy by hand";
+                let stale = "scheme oracle record is stale: rerun frontend:tinted and copy by hand";
                 let hand_by_id = self.hand_by_id();
                 let projected: Vec<Json> = self
                     .record

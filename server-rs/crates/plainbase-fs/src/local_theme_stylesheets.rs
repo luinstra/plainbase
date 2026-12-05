@@ -746,7 +746,7 @@ mod tests {
             .expect("scheme-oracle.json names its corpusCommit");
         let base = std::env::var_os("PLAINBASE_TEST_TINTED_CORPUS").expect(
             "PLAINBASE_TEST_TINTED_CORPUS is required: the directory that \
-             ./gradlew :frontend:tintedCorpusSetup fills, frontend/build/tinted/corpus",
+             mise run frontend:tinted-corpus fills, frontend/build/tinted/corpus",
         );
         let corpus = PathBuf::from(base).join(commit);
         assert!(

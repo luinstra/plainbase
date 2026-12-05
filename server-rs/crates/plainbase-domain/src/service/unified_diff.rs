@@ -2,7 +2,7 @@
 
 /// The PB-DIFF-1 review diff of `proposed` against `base`.
 ///
-/// No diff library: the Gradle dependency allowlist bans one, so this is a bounded Myers line diff written here.
+/// No diff library: server dependencies default to no, so this is a bounded Myers line diff written here.
 ///
 /// Frozen format, where a change is a contract break, not a fix: three context lines per hunk, hunks separated by
 /// no more than six unchanged lines coalesce, `@@ -a,b +c,d @@` headers with no section heading, one prefix

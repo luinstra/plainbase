@@ -86,7 +86,7 @@ export async function startSmokeServer(
   const startupDeadline = Date.now() + startupTimeoutMs;
   const binary = process.env.PLAINBASE_SMOKE_BINARY;
   if (!binary || !path.isAbsolute(binary)) {
-    throw new Error("Run ./gradlew :frontend:smokeTest with an absolute -PsmokeBinary path if overriding the release.");
+    throw new Error("Run mise run frontend:smoke, with an absolute PLAINBASE_SMOKE_BINARY path if overriding the release.");
   }
   try {
     accessSync(binary, constants.X_OK);

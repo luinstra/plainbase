@@ -31,7 +31,7 @@ type Baseline = {
   modes: { light: Mode; dark: Mode };
 };
 
-const captureCommand = "./gradlew :frontend:smokeTest -PsmokeArgs='theme-baseline.spec.ts --project=open' --console=plain";
+const captureCommand = "mise run frontend:smoke theme-baseline.spec.ts --project=open";
 const colorProperties = new Set(["background-color", "color", "border-color", "border-left-color", "border-right-color", "fill", "stroke"]);
 const semanticNames = (JSON.parse(readFileSync("src/__tests__/fixtures/theme/legacy-tokens.json", "utf8")) as { semantic: string[] }).semantic;
 

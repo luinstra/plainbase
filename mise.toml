@@ -1,0 +1,99 @@
+# Plainbase build tasks. Run `mise tasks` for the list; `mise run build` is the code-change floor.
+# Logic beyond one command lives in scripts/tasks; dependency edges live only here.
+min_version = "2026.12.3"
+
+[tools]
+# Order is PATH precedence: npm must come first, or Node's bundled npm wins.
+"npm:npm" = "12.0.2"
+node = "26.8.2"
+
+[tasks."tools:check"]
+description = "Checks that mise runs this checkout's tasks and that Node and npm come from the pins above"
+hide = true
+run = [
+  "python3 scripts/tasks/checkout_guard.py",
+  """
+node_version=$(node --version)
+npm_version=$(npm --version)
+if [ "$node_version" != v26.8.2 ] || [ "$npm_version" != 12.0.2 ]; then
+  echo "Expected Node v26.8.2 and npm 12.0.2 from mise.toml, found Node $node_version and npm $npm_version. Run mise install." >&2
+  exit 1
+fi
+""",
+]
+
+[tasks.npm-install]
+description = "Installs the frontend dependencies from package-lock.json"
+hide = true
+depends = ["tools:check"]
+dir = "frontend"
+sources = ["package.json", "package-lock.json", "../mise.toml", "../mise.lock"]
+outputs = ["node_modules/.package-lock.json"]
+# --include=dev, so NODE_ENV=production cannot record an install without the build and test tools.
+run = "npm ci --include=dev"
+
+[tasks."frontend:build"]
+description = "Builds the production frontend into frontend/dist"
+depends = ["npm-install"]
+dir = "frontend"
+run = "npm run build"
+
+[tasks."frontend:test"]
+description = "Runs vitest, including the token-discipline gate; arguments such as a test file pass through"
+depends = ["npm-install"]
+dir = "frontend"
+run = "npm run test --"
+
+[tasks."frontend:tinted"]
+description = "Checks the offline Tinted template using the pinned builder"
+depends = ["npm-install"]
+run = "python3 scripts/tasks/tinted_setup.py check"
+
+[tasks."frontend:tinted-corpus"]
+description = "Sets up only the pinned Tinted scheme corpus"
+depends = ["tools:check"]
+run = "python3 scripts/tasks/tinted_setup.py corpus"
+
+[tasks.frontend]
+description = "Builds and tests the frontend, then runs the Tinted gate"
+run = [{ task = "frontend:build" }, { task = "frontend:test" }, { task = "frontend:tinted" }]
+
+[tasks."frontend:smoke"]
+description = "Runs Playwright against the Rust release or an absolute PLAINBASE_SMOKE_BINARY; arguments pass through"
+depends = ["npm-install"]
+run = "python3 scripts/tasks/frontend_smoke.py"
+
+[tasks."rust:lint"]
+description = "Checks formatting and lints all targets of the Rust workspace"
+depends = ["tools:check"]
+run = [
+  "python3 scripts/tasks/cargo.py --dist fixture fmt --all --check",
+  "python3 scripts/tasks/cargo.py --dist fixture clippy --workspace --all-targets -- -D warnings",
+]
+
+[tasks."rust:test"]
+description = "Tests the Rust workspace"
+depends = ["tools:check"]
+run = [
+  # The release-graph test resolves every target's dependency graph offline, which needs every platform's crates.
+  "python3 scripts/tasks/cargo.py --dist fixture fetch",
+  "python3 scripts/tasks/cargo.py --dist fixture test --workspace",
+]
+
+[tasks.rust]
+description = "Checks formatting, lints all targets, and tests the Rust workspace"
+run = [{ task = "rust:lint" }, { task = "rust:test" }]
+
+[tasks."rust:release"]
+description = "Builds the Rust release executable with the production frontend"
+depends = ["tools:check", "frontend:build"]
+run = "python3 scripts/tasks/release_binary.py"
+
+[tasks."rust:dist-check"]
+description = "Tests the production frontend bundle and smokes the Rust release executable"
+depends = ["rust:release"]
+run = "python3 scripts/tasks/production_dist_check.py"
+
+[tasks.build]
+description = "The code-change floor: the frontend, then the Rust workspace"
+run = [{ task = "frontend" }, { task = "rust" }]
