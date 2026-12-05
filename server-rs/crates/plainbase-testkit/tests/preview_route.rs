@@ -350,22 +350,34 @@ fn a_preview_without_text_markdown_is_415_unsupported_media_type() -> Result<(),
 #[test]
 fn no_preview_golden_exists_in_the_forever_suite_preview_is_private_non_contractual()
 -> Result<(), BoxError> {
-    // The shared REST corpus covers more cases than the Rust fixture directory.
-    // The scan is skipped in checkouts without the shared corpus.
-    let golden_dir = Path::new(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/test/resources/golden/rest"
-    ));
-    if golden_dir.is_dir() {
-        let mut private_goldens = 0;
-        for entry in fs::read_dir(golden_dir)? {
+    // Every directory that holds REST wire goldens.
+    let golden_dirs = [
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rest-golden"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/read-golden"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/write-golden"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/search-golden"),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/discussion_routes"
+        ),
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../plainbase-protocol/tests/fixtures/rest-golden"
+        ),
+    ];
+    let (mut scanned, mut private_goldens) = (0, 0);
+    for dir in golden_dirs {
+        for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.as_encoded_bytes();
+            scanned += 1;
             private_goldens +=
                 usize::from(name.starts_with(b"preview-") || name.starts_with(b"asset-"));
         }
-        assert_eq!(private_goldens, 0);
     }
+    // A scan that saw nothing would pass vacuously.
+    assert!(scanned > 50, "scanned only {scanned} golden files");
+    assert_eq!(private_goldens, 0);
     Ok(())
 }

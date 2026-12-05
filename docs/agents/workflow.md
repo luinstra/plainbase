@@ -27,8 +27,8 @@ Run this loop without being asked for each implementation chunk.
    result. Fix validated minor findings by default; re-delegate blocking work.
 3. **Verify** with the [required gates](verification.md). Full code-change verification includes
    `./gradlew build`. Changes under `server-rs/` also need the Rust production distribution check.
-   The Kotlin native gates apply only to changes under `server/`. Documentation-only changes
-   need a content/link/scope review, with code gates required if they alter executable behavior.
+   Documentation-only changes need a content/link/scope review, with code gates required if they
+   alter executable behavior.
 4. **Commit only when authorized**, on the agreed branch, with conventional messages and DCO sign-off
    (`git commit -s`). Include the sign-off requirement in executor briefs. Gitignored Crew artifacts
    stay local. Push when authorized; inspect actual PR checks and post-merge `main` CI when delivery

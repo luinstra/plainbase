@@ -289,7 +289,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the rejected forms cover their classes and witness phrases", () => {
-    const cases = JSON.parse(readFileSync("../server/src/test/resources/tinted/scheme-oracle-cases.json", "utf8")) as
+    const cases = JSON.parse(readFileSync("../fixtures/tinted/scheme-oracle-cases.json", "utf8")) as
       { rules: { classes: RejectedForm[] } };
     expect(rejectedFormDifferences(guide(), cases.rules.classes)).toEqual([]);
   });

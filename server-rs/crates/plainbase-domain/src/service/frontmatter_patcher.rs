@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(patcher().read_id_value(&with_id), Some(id.value()));
     }
 
-    // ---- The byte-pair golden suite, read in place from server/src/test/resources/golden/patcher -------
+    // ---- The byte-pair golden suite, read from tests/fixtures/frontmatter-patcher/golden -------
 
     // Each `.out` here is permanently frozen: an accepted input and its insertion can never change. A
     // `.refused` case may LATER become an acceptance via a documented relaxation (never the reverse), so a
@@ -879,7 +879,7 @@ mod tests {
 
     fn golden_dir() -> String {
         format!(
-            "{}/../../../server/src/test/resources/golden/patcher",
+            "{}/tests/fixtures/frontmatter-patcher/golden",
             env!("CARGO_MANIFEST_DIR")
         )
     }

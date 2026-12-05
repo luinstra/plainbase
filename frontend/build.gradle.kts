@@ -199,7 +199,7 @@ val tintedTemplateCheck = tasks.register<NpmTask>("tintedTemplateCheck") {
     inputs.files("package.json", "package-lock.json")
     inputs.files(tintedBuilderSetup)
     inputs.files(tintedCorpusSetup)
-    inputs.dir(rootProject.layout.projectDirectory.dir("server/src/test/resources/tinted"))
+    inputs.dir(rootProject.layout.projectDirectory.dir("fixtures/tinted"))
     inputs.property("version", tintedBuilderVersion)
     inputs.property("target", tintedBuilderPin.map { it.first })
     inputs.property("sha256", tintedBuilderPin.map { it.second })

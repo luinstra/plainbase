@@ -738,7 +738,7 @@ mod tests {
     /// Loads a golden TSV: skips blank and `#` lines, splits the rest on tabs and unescapes `\u{XXXX}` (1 to 6
     /// hex digits) and then the two-character `\t` inside each field.
     fn load_golden(name: &str) -> Vec<Vec<String>> {
-        let path = repo_path(&format!("server/src/test/resources/golden/{name}"));
+        let path = repo_path(&format!("server-rs/fixtures/golden/{name}"));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("golden resource not found: {}: {e}", path.display()));
         compat::lines(&text)

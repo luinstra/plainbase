@@ -5,7 +5,6 @@ plugins {
 
 rootProject.name = "plainbase"
 
-include(":server")
 include(":frontend")
 include(":server-rs")
 

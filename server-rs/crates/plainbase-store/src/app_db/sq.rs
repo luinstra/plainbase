@@ -10,101 +10,65 @@ use plainbase_domain::repository::StoreError;
 pub const SQL_SOURCES: &[(&str, &str)] = &[
     (
         "ApiTokens",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/ApiTokens.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/ApiTokens.sq")),
     ),
     (
         "AppMeta",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/AppMeta.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/AppMeta.sq")),
     ),
     (
         "AuditLog",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/AuditLog.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/AuditLog.sq")),
     ),
     (
         "DirtyPage",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/DirtyPage.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/DirtyPage.sq")),
     ),
     (
         "GitCheckpoint",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/GitCheckpoint.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/GitCheckpoint.sq")),
     ),
     (
         "IdMap",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/IdMap.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/IdMap.sq")),
     ),
     (
         "PageCheckpoint",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/PageCheckpoint.sq"
+            "/sql/PageCheckpoint.sq"
         )),
     ),
     (
         "Proposals",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/Proposals.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/Proposals.sq")),
     ),
     (
         "RootObservation",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/RootObservation.sq"
+            "/sql/RootObservation.sq"
         )),
     ),
     (
         "RootTopology",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/RootTopology.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/RootTopology.sq")),
     ),
     (
         "Sessions",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/Sessions.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/Sessions.sq")),
     ),
     (
         "SetupTokens",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/SetupTokens.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/SetupTokens.sq")),
     ),
     (
         "SubjectRole",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/SubjectRole.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/SubjectRole.sq")),
     ),
     (
         "Users",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/Users.sq"
-        )),
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/sql/Users.sq")),
     ),
 ];
 

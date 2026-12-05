@@ -36,7 +36,7 @@ export type OracleRecord = {
 type BuilderResult = ReturnType<typeof runBuilder>;
 type Span = { start: number; end: number; next: number };
 
-export const DATA_DIR = path.resolve(FRONTEND_DIR, "../server/src/test/resources/tinted");
+export const DATA_DIR = path.resolve(FRONTEND_DIR, "../fixtures/tinted");
 export const CASES_FILE = path.join(DATA_DIR, "scheme-oracle-cases.json");
 export const FROZEN_FILE = path.join(DATA_DIR, "scheme-oracle.json");
 export const OBSERVED_FILE = path.join(requiredEnv("PB_TINTED_RESULTS"), "scheme-oracle-observed.json");

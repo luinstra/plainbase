@@ -45,11 +45,11 @@ remains here as a historical reference until the Kotlin source is removed.
 | Published reads | `IndexBuilder.current` is the atomically published immutable `PageIndex`. It is a serving snapshot, not a transaction spanning the app DB, search DB and content source. |
 | History | Git and object-mode history bundles preserve optional commit history, which cannot be rebuilt from current content alone. They do not replace current content authority. See [Git ADR](decisions/0006-git-via-system-binary-not-jgit.md), [object-storage ADR](decisions/0010-object-storage-backend.md) and [operating guidance](operating-plainbase.md). |
 
-The authority split is implemented by [`PageIdentityService.resolve`](../server/src/main/kotlin/com/plainbase/domain/service/PageIdentityService.kt),
-the [`IdMapRepository`](../server/src/main/kotlin/com/plainbase/domain/repository/IdMapRepository.kt),
-the [SQLDelight identity schema](../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/IdMap.sq),
-[`SearchDb`](../server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt),
-and [`ObjectContentStore`](../server/src/main/kotlin/com/plainbase/frameworks/objectstore/ObjectContentStore.kt).
+The authority split is implemented by [`PageIdentityService::resolve`](../server-rs/crates/plainbase-domain/src/service/page_identity_service.rs),
+the [`IdMapRepository`](../server-rs/crates/plainbase-domain/src/repository/id_map_repository.rs),
+the [identity schema](../server-rs/crates/plainbase-store/sql/IdMap.sq),
+[`SearchDb`](../server-rs/crates/plainbase-store/src/search/search_db.rs),
+and [`ObjectContentStore`](../server-rs/crates/plainbase-objectstore/src/object_content_store.rs).
 See [ADR-0012](decisions/0012-per-root-page-identity.md) for rooted identity and retirement guarantees.
 
 ## Composition and ownership

@@ -69,14 +69,6 @@ Read for code, architecture, dependency, storage and configuration work. The
   and preserve the shared guarded authorization boundaries used by REST and MCP. Rust uses bundled
   SQLite through `rusqlite`. Keep the durable application database separate from the derived search
   and discussion indexes, which rebuild from their sources.
-- The frozen Kotlin server under `server/` retains its GraalVM native-image constraints. Netty,
-  Jackson, Gson and Exposed are banned, including transitive resolution. Ktor uses CIO and
-  serialization uses kotlinx.serialization. App state uses SQLDelight. Derived indexes use raw
-  JDBC over the same xerial driver, with drop/recreate for schema changes. See
-  [ADR-0004](../decisions/0004-raw-jdbc-for-derived-search-db.md).
-- For a runtime-classpath change under `server/`, update `server/dependency-allowlist.txt` with
-  `./gradlew :server:writeDependencyAllowlist` and include it with the catalog change. Keep
-  `DomainPurityTest` and `ChokePointArchitectureTest` in force for that server.
 - Future compute-heavy services such as embeddings/OCR belong outside this binary. Existing embedded
   FTS5 is part of the current design, not permission to add a large in-process compute stack.
 - Extract pure decision logic where it clarifies ownership, without layering abstractions merely to
@@ -88,8 +80,6 @@ Read for code, architecture, dependency, storage and configuration work. The
 - Match the cleanest nearby implementation and preserve domain-specific errors where the contract
   requires them. Use rustfmt and Clippy in the Rust workspace. Use tracing for operational logs and
   keep command results on stdout. The shared log level setting is `PLAINBASE_LOG_LEVEL`.
-- For edits under `server/`, use idiomatic Kotlin and follow Kotlinter/ktlint and `.editorconfig`
-  (140 columns). Use kotlin-logging for operational logs and reserve `println` for CLI output.
 - Explain decisions and invariants in comments, not control flow. Avoid build-cycle labels and
   references that only make sense alongside gitignored plans. Give each non-obvious invariant one
   maintained explanation instead of repeating proof essays.

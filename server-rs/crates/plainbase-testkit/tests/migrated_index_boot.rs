@@ -48,7 +48,7 @@ fn a_healthy_install_upgrades_to_v14_with_an_empty_limbo_set_22_the_boot_boundar
     fs::copy(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/schema/13.db"
+            "/../plainbase-store/schema/13.db"
         ),
         &db_path,
     )?;

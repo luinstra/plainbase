@@ -408,7 +408,7 @@ mod tests {
     #[test]
     fn reader_projection_of_okf_interop_fixtures() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../server/src/test/resources/okf-documents");
+            .join("../plainbase-testkit/tests/fixtures/okf-documents");
         for (name, expected_type) in [
             ("minimal.md", "Reference"),
             ("crlf.md", "Reference"),

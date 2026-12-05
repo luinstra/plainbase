@@ -15,7 +15,7 @@ macro_rules! migration {
     ($version:literal) => {
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../../server/src/main/sqldelight/com/plainbase/frameworks/sqldelight/",
+            "/sql/",
             stringify!($version),
             ".sqm"
         ))
@@ -262,10 +262,7 @@ mod tests {
         SqliteUrlAliasRepository, SqliteUserRepository, TreePathColumnAdapter, execute, query,
     };
 
-    const BASELINES: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/main/sqldelight/schema"
-    );
+    const BASELINES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/schema");
 
     macro_rules! fixture {
         ($name:literal) => {

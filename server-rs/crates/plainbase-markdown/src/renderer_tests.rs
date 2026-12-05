@@ -31,11 +31,11 @@ const INVALID: &str = include_str!(concat!(
 ));
 const HEADING_IDS: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../server/src/test/resources/golden/heading-ids.tsv"
+    "/../../fixtures/golden/heading-ids.tsv"
 ));
 const LINK_RESOLUTION: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../server/src/test/resources/golden/link-resolution.tsv"
+    "/../../fixtures/golden/link-resolution.tsv"
 ));
 const RANGES_INPUTS: &str = include_str!("../tests/fixtures/renderer/ranges-inputs.tsv");
 
@@ -1616,7 +1616,7 @@ fn rendered_sections_pass_through_the_domain_splitter() {
     };
     let golden = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../server/src/test/resources/golden/search/sections.tsv"
+        "/../plainbase-testkit/tests/fixtures/search_index/sections.tsv"
     ));
     let expected = rows(golden).collect::<Vec<_>>();
     assert_eq!(expected.len(), 7);

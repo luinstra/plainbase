@@ -15,7 +15,7 @@ const cases = JSON.parse(
   readFileSync(
     fileURLToPath(
       new URL(
-        "../../../server/src/test/resources/diagram-paths.json",
+        "../../../fixtures/diagram-paths.json",
         import.meta.url,
       ),
     ),

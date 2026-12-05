@@ -610,7 +610,7 @@ mod tests {
     /// Reads a golden in place from the checked-in test resources.
     fn golden(file: &str) -> Vec<u8> {
         let path = format!(
-            "{}/../../../server/src/test/resources/golden/diff/{file}",
+            "{}/tests/fixtures/unified-diff/{file}",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read(path).unwrap_or_else(|_| panic!("missing golden: {file}"))
