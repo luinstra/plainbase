@@ -731,7 +731,7 @@ mod tests {
                 let expected = BrokenReason::ENTRIES
                     .into_iter()
                     .find(|reason| reason.wire_value() == expected_class)
-                    .expect("Collection contains no element matching the predicate.");
+                    .unwrap_or_else(|| panic!("{label}: unknown broken reason {expected_class}"));
                 assert_eq!(*reason, expected, "{label}");
             }
             _ => panic!("{label}: expected broken({expected_class}), got {outcome:?}"),

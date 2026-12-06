@@ -1210,8 +1210,7 @@ fi"#,
     }
 
     #[test]
-    fn parse_sha_accepts_a_64_hex_sha_256_object_id_and_a_40_hex_sha_1_rejects_partial_garbage_r6e()
-    {
+    fn parse_sha_accepts_a_64_hex_sha_256_object_id_and_a_40_hex_sha_1_rejects_partial_garbage() {
         let cases = fixture!("sha-cases.tsv");
         assert_eq!(cases.lines().count(), 14);
         for line in cases.lines() {
@@ -1239,7 +1238,7 @@ fi"#,
     }
 
     #[test]
-    fn stderr_output_does_not_corrupt_a_parsed_sha_f1() {
+    fn stderr_output_does_not_corrupt_a_parsed_sha() {
         // Ownership warnings must never merge into the bytes used to identify a commit.
         let fixture = FakeGit::new(fixture!("sha.sh"));
         let result = fixture
@@ -1301,7 +1300,7 @@ fi"#,
     }
 
     #[test]
-    fn a_hung_git_is_force_killed_at_the_timeout_and_returns_a_git_result_failure_p1_1() {
+    fn a_hung_git_is_force_killed_at_the_timeout_and_returns_a_git_result_failure() {
         let fixture = FakeGit::new(fixture!("sleep.sh"));
         let start = Instant::now();
         let logs = LogCapture::default();
@@ -1393,7 +1392,7 @@ fi"#,
     }
 
     #[test]
-    fn a_large_stdin_payload_to_a_git_that_never_reads_it_still_force_kills_at_the_timeout_p2() {
+    fn a_large_stdin_payload_to_a_git_that_never_reads_it_still_force_kills_at_the_timeout() {
         // A payload larger than pipe capacity must not block the deadline observer.
         let fixture = FakeGit::new(fixture!("no-stdin.sh"));
         let start = Instant::now();
@@ -1409,7 +1408,7 @@ fi"#,
     }
 
     #[test]
-    fn stdout_exceeding_the_byte_cap_force_kills_git_and_returns_an_actionable_failure_never_an_oom_w5()
+    fn stdout_exceeding_the_byte_cap_force_kills_git_and_returns_an_actionable_failure_never_an_oom()
      {
         // An infinite producer checks that the byte cap acts before the time limit.
         let fixture = FakeGit::new(fixture!("flood-stdout.sh"));
@@ -1425,7 +1424,7 @@ fi"#,
     }
 
     #[test]
-    fn stderr_exceeding_its_byte_cap_also_force_kills_git_and_fails_loud_w5() {
+    fn stderr_exceeding_its_byte_cap_also_force_kills_git_and_fails_loud() {
         let fixture = FakeGit::new(fixture!("flood-stderr.sh"));
         let start = Instant::now();
         let result =
@@ -1438,7 +1437,7 @@ fi"#,
     }
 
     #[test]
-    fn output_under_the_cap_is_unaffected_a_normal_size_read_returns_its_full_stdout_w5() {
+    fn output_under_the_cap_is_unaffected_a_normal_size_read_returns_its_full_stdout() {
         // The cap must not truncate ordinary successful reads.
         let fixture = FakeGit::new(fixture!("under-cap.sh"));
         let result = fixture
@@ -1454,8 +1453,7 @@ fi"#,
     }
 
     #[test]
-    fn a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout_p2_1()
-     {
+    fn a_git_that_spawns_a_pipe_holding_child_and_hangs_still_returns_within_the_bounded_timeout() {
         // Killing only the shell leaves its child holding stdout open indefinitely.
         let fixture = FakeGit::new(fixture!("pipe-child.sh"));
         let executor = fixture.options(2, 64 * 1024 * 1024, 1024 * 1024);

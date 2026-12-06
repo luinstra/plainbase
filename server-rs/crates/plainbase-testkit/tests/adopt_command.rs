@@ -529,7 +529,7 @@ fn record_and_materialize_refuse_with_exit_1_when_a_server_holds_the_lock_touchi
 }
 
 #[test]
-fn storage_backend_object_is_real_c4_record_materialize_hydrate_the_data_dir_mirror_first_and_fail_fast_actionably_when_the_bucket_is_unreachable_under_the_lock_already_taken_unlike_the_old_outright_refusal_the_db_is_opened_migrated_before_the_hydrate_attempt_preview_never_hydrates_and_stays_lock_free()
+fn object_mode_adopt_exits_1_on_a_refused_bucket_list_and_its_preview_creates_no_mirror()
 -> Result<(), CommandFixtureError> {
     with_cli_tree(|config| {
         let plain = config.content_dir.join("plain.md");

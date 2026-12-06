@@ -108,7 +108,7 @@ fn _2b_truth_table_incomplete_absent_git_a_present_bundle_performs_init_fetch_re
 }
 
 #[test]
-fn hole_c_r16_confirm_fix_a_non_404_bundle_get_connect_refusal_aborts_the_restore_with_the_same_operator_actionable_refusal_object_hydrate_list_uses_not_a_raw_exception_no_repo_is_init_d()
+fn a_connect_refusal_on_the_bundle_get_aborts_the_restore_with_the_unreachable_boot_refusal_and_inits_no_repo()
  {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
@@ -128,7 +128,7 @@ fn hole_c_r16_confirm_fix_a_non_404_bundle_get_connect_refusal_aborts_the_restor
 }
 
 #[test]
-fn hole_c_r16_confirm_fix_a_non_404_bundle_get_tls_signature_rejection_aborts_the_restore_naming_the_tls_cause_specifically_never_disable_certificate_validation_no_repo_is_init_d()
+fn a_tls_rejection_on_the_bundle_get_aborts_the_restore_with_the_tls_boot_refusal_and_inits_no_repo()
  {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
@@ -257,8 +257,7 @@ fn git_state_a_real_crash_mid_fetch_partial_git_head_only_no_objects_classifies_
 // The bucket is the hybrid fixture's, whose own mirror exists, and only the DR's mirror root and executor point at the
 // missing directory. A 404 restore never reads the store's mirror.
 #[test]
-fn husk_reap_c_an_absent_mirror_root_with_an_empty_bucket_restores_nothing_and_never_throws_d1_boot_safety()
- {
+fn an_absent_mirror_root_with_an_empty_bucket_restores_nothing_and_does_not_fail() {
     // Empty: no bundle seeded, so the bundle GET answers 404.
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();

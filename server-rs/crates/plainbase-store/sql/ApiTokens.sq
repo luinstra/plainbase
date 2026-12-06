@@ -1,12 +1,13 @@
--- Agent `pb_` API tokens (Phase 4, chunk A2): the at-rest store for app-issued bearer tokens. App state
+-- Agent `pb_` API tokens: the at-rest store for app-issued bearer tokens. App state
 -- (security truth) — NEVER disposable search.db (ADR-0004). Landed by 4.sqm (v4 -> v5).
 --
 -- `id` is the PUBLIC hex lookup prefix (the `pb_<id>_…` segment; base64url is the SECRET alphabet only),
 -- stored verbatim; PRIMARY KEY gives
 -- the indexed prefix->row lookup and a collision backstop. `secret_hash` is the raw 32-byte SHA-256 of the
--- secret (a token hash, not the `sha256:` citation form). `(issuer, external_id)` is the identity A3's role
--- table will key on (agent tokens default issuer='agent', external_id=id). `mode` is the AgentMode enum name
--- (FIELD now, ENFORCEMENT Phase 5). Timestamps are epoch millis (NULL = none). All columns are primitive
+-- secret (a token hash, not the `sha256:` citation form). `(issuer, external_id)` uses the same key shape as
+-- `subject_role` (agent tokens default issuer='agent', external_id=id); an agent's role comes from `mode`, never
+-- from that table. `mode` is the AgentMode enum name.
+-- Timestamps are epoch millis (NULL = none). All columns are primitive
 -- (TEXT/BLOB/INTEGER) so the table needs NO custom column adapter — the repository maps the enum name and the
 -- clock's `OffsetDateTime` <-> epoch milliseconds at its boundary (the Stage idiom in SqliteDirtyPageRepository).
 
@@ -32,18 +33,16 @@ SELECT *
 FROM api_tokens
 WHERE id = :id;
 
--- A3 role resolution reads ONLY the agent's `mode` (→ Role) — never the secret_hash. A narrow projection so the
--- authZ path never loads the at-rest secret (defense-in-depth; the principal is already authenticated upstream).
--- Honors the SAME active predicate as `touchIfActive` (revoked_at IS NULL AND not expired): a REST request re-auths
--- the bearer per call (catching revocation at the A2 seam), but a LIVE MCP SSE session authenticates ONCE at connect
--- and reuses the captured Agent for every tool call — so role resolution itself MUST re-check revocation/expiry, or a
--- revoked/expired agent token would keep an open MCP session authorized. Denying here closes that window (P3).
+-- Role resolution reads ONLY the agent's `mode` (→ Role), never the secret_hash. A narrow projection so the
+-- authorization path never loads the at-rest secret (defense-in-depth; the principal is already authenticated upstream).
+-- Honors the SAME active predicate as `touchIfActive` (revoked_at IS NULL AND not expired), so a token revoked or
+-- expired after REST or MCP authenticated the bearer has no active mode, which an enforcing policy gate denies.
 modeOf:
 SELECT mode
 FROM api_tokens
 WHERE id = :id AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > :now);
 
--- C4 author labeling reads ONLY the agent's `agent_label` — never the secret_hash. A narrow projection so the
+-- Author labeling reads ONLY the agent's `agent_label`, never the secret_hash. A narrow projection so the
 -- (non-auth) propose-attribution path never loads the at-rest secret, like `modeOf` (defense-in-depth).
 agentLabelById:
 SELECT agent_label
@@ -58,11 +57,11 @@ SELECT id, agent_label, issuer, external_id, mode, created_at, last_used_at, exp
 FROM api_tokens
 ORDER BY created_at;
 
--- The atomic authenticate write (A2, TOCTOU fix): linearizes success through ONE conditional statement so a
+-- The atomic authenticate write (TOCTOU fix): linearizes success through ONE conditional statement so a
 -- concurrent revoke/expiry committing between the by-id read and this stamp can never let a stale row through.
 -- Stamps last_used_at ONLY for a token that is, AT THIS instant, still active (not revoked, not expired); the
 -- caller reads the affected-row count and grants Agent only when the secret verified AND exactly one row was
--- updated. expires_at is exclusive (now < expires_at), matching the service's `now >= expiresAt` rejection.
+-- updated. expires_at is exclusive (now < expires_at), the same predicate as `modeOf`.
 touchIfActive:
 UPDATE api_tokens
 SET last_used_at = :now

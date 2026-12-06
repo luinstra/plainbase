@@ -56,8 +56,7 @@ impl WriteHistoryHook for CountingHistoryHook {
 }
 
 #[test]
-fn an_asset_upload_fires_no_history_commit_assets_are_unversioned_in_phase_3()
--> Result<(), BoxError> {
+fn an_asset_upload_fires_no_history_commit() -> Result<(), BoxError> {
     let commits = Arc::new(CountingHistoryHook::default());
     write_rest_test(
         Path::new(concat!(

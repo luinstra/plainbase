@@ -1,7 +1,7 @@
--- v2 -> v3: Phase 2, chunk S2 — the complete and ONLY Phase-2 app-DB migration.
+-- v2 -> v3: drops the FTS5 spike table and adds the page checkpoint.
 --
--- The Phase-0 FTS5 spike table retires: production search lives in DATA_DIR/search.db on its own
--- connection (ADR-0004), never in the app database. page_checkpoint is the §B3 down-time move-aliasing
+-- The FTS5 spike table retires: production search lives in DATA_DIR/search.db on its own
+-- connection (ADR-0004), never in the app database. page_checkpoint is the down-time move-aliasing
 -- checkpoint (same DDL as PageCheckpoint.sq at the time).
 DROP TABLE page_search;
 

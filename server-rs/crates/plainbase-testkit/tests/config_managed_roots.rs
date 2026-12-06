@@ -262,8 +262,7 @@ fn the_two_files_merge_hand_declared_roots_and_cli_managed_roots_serve_side_by_s
 }
 
 #[test]
-fn t_cfg_2_a_root_declared_in_both_files_is_a_boot_error_naming_both_files_and_the_root()
--> TestResult {
+fn a_root_declared_in_both_files_is_a_boot_error_naming_both_files_and_the_root() -> TestResult {
     let install = Install::new(
         Some("[roots.docs]\npath = \"/roots/m\"\n\n[roots.notes]\npath = \"/roots/hand-notes\"\n"),
         Some("[roots.notes]\npath = \"/roots/cli-notes\"\n"),
@@ -335,7 +334,7 @@ fn an_empty_operator_roots_table_reports_the_missing_primary_root() -> TestResul
 }
 
 #[test]
-fn b_an_empty_block_plus_storage_backend_object_still_refuses_with_the_object_mode_message()
+fn an_empty_block_plus_storage_backend_object_still_refuses_with_the_object_mode_message()
 -> TestResult {
     // The second refusal that depends on the table's presence, and the one an emptiness test loses silently.
     let install = Install::new(Some("[roots]\n"), None)?;
@@ -363,14 +362,14 @@ fn b_an_empty_block_plus_storage_backend_object_still_refuses_with_the_object_mo
 }
 
 #[test]
-fn c_no_roots_key_at_all_stays_synthesized() -> TestResult {
+fn no_roots_key_at_all_stays_synthesized() -> TestResult {
     let install = Install::new(Some("contentDir = \"/roots/docs\"\n"), None)?;
     assert_eq!(install.load(&[])?.roots.origin, RootsOrigin::Synthesized);
     Ok(())
 }
 
 #[test]
-fn d_an_empty_block_in_the_managed_file_is_absence_the_asymmetry_is_the_point() -> TestResult {
+fn an_empty_block_in_the_managed_file_is_absence_the_asymmetry_is_the_point() -> TestResult {
     // No refusal depends on the managed file's presence (its one rule, that it must not declare docs, holds
     // trivially when it is empty), so an empty table returns the install to the synthesized topology rather
     // than forcing it through the explicit checks for nothing. An empty table is also what `plainbase root
@@ -382,7 +381,7 @@ fn d_an_empty_block_in_the_managed_file_is_absence_the_asymmetry_is_the_point() 
 }
 
 #[test]
-fn t_cfg_5_an_agent_direct_commit_glob_keyed_by_a_managed_root_resolves_it_names_a_configured_root_now()
+fn an_agent_direct_commit_glob_keyed_by_a_managed_root_resolves_it_names_a_configured_root_now()
 -> TestResult {
     let install = Install::new(
         Some("[auth.agentDirectCommit.roots]\nnotes = [\"drafts/**\"]\n"),
@@ -400,7 +399,7 @@ fn t_cfg_5_an_agent_direct_commit_glob_keyed_by_a_managed_root_resolves_it_names
 }
 
 #[test]
-fn t_cfg_5_control_a_glob_keyed_by_a_root_in_neither_file_still_refuses_the_boot() -> TestResult {
+fn control_a_glob_keyed_by_a_root_in_neither_file_still_refuses_the_boot() -> TestResult {
     let install = Install::new(
         Some("[auth.agentDirectCommit.roots]\nghost = [\"drafts/**\"]\n"),
         Some("[roots.notes]\npath = \"/roots/notes\"\n"),
@@ -421,7 +420,7 @@ fn t_cfg_5_control_a_glob_keyed_by_a_root_in_neither_file_still_refuses_the_boot
 }
 
 #[test]
-fn t_cfg_6_one_managed_root_flips_a_legacy_install_to_explicit_and_the_strict_matrix_subsumes_the_legacy_guards()
+fn one_managed_root_flips_a_legacy_install_to_explicit_and_the_strict_matrix_subsumes_the_legacy_guards()
 -> TestResult {
     // A legacy CONTENT_DIR install that runs one `root add` leaves the legacy checks for the full explicit
     // matrix. That is correct, since the matrix must cover the new extras, and it must not lose anything:
@@ -482,7 +481,7 @@ fn the_managed_files_knobs_parse_exactly_like_the_operators_history_native_edita
 }
 
 #[test]
-fn history_auto_in_the_managed_file_is_still_the_d4_boot_error_the_loader_owns_that_rule_not_the_clis_flag_grammar()
+fn history_auto_in_the_managed_file_is_still_the_boot_error_the_loader_owns_that_rule_not_the_clis_flag_grammar()
 -> TestResult {
     // The command's `--history off|native` grammar cannot build an auto extra. This is the other half: a
     // hand-edited managed file still meets the boot rule, because the rule lives in the loader.

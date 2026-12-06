@@ -12,7 +12,7 @@ use plainbase_git::NoOpHistoryProvider;
 use plainbase_testkit::{IndexHarness, IndexHarnessOptions, local_root, write_page};
 
 #[test]
-fn d_a_newcomer_sharing_an_incumbents_frontmatter_id_is_not_a_contest_both_roots_keep_the_id_per_root_identity_c5()
+fn a_newcomer_sharing_an_incumbents_frontmatter_id_is_not_a_contest_both_roots_keep_the_id_per_root_identity()
 -> Result<(), Box<dyn Error + Send + Sync>> {
     let id = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?;
     let relative_path = "guides/doc.md";

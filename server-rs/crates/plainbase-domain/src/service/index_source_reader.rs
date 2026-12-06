@@ -232,7 +232,7 @@ impl IndexSourceReader {
             .filter(|file| !file.path.name().ends_with(".md"))
             .map(|file| file.path.clone())
             .collect();
-        // Keep rawName verbatim: TreePath would normalize Unicode and erase the collision diagnostic's loser name.
+        // Keep `raw_name` verbatim: TreePath would normalize Unicode and erase the collision diagnostic's loser name.
         let inputs: Vec<PageInput> = drafts
             .iter()
             .map(|draft| PageInput {

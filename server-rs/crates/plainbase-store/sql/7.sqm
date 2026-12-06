@@ -1,4 +1,4 @@
--- v7 -> v8: Phase 5, chunk P1a — the proposals store (PB-PROPOSE-1).
+-- v7 -> v8: the proposals store (PB-PROPOSE-1).
 --
 -- Same DDL as Proposals.sq at the time (migrations are plain SQL). The committed v8 baseline is schema/8.db.
 CREATE TABLE proposals (

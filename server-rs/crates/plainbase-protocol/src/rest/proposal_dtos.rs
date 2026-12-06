@@ -168,8 +168,7 @@ mod tests {
     // The domain apply decision and degraded write response are covered in their own modules. Check exact wire bytes
     // for the encode-only apply and rebase responses here.
     #[test]
-    fn the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip()
-     {
+    fn apply_conflicted_and_rebased_responses_serialize_to_the_frozen_wire_bytes() {
         let proposed = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let diff = "@@ -0,0 +1,1 @@\n+x\n";
         let applied = ApplyResultResponse {

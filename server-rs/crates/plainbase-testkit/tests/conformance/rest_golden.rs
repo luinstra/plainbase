@@ -309,7 +309,7 @@ fn get_api_v1_pages_id_html_matches_the_frozen_golden_html_markup_itself_is_non_
 }
 
 #[test]
-fn get_api_v1_tree_matches_the_shape_scoped_golden_m4_types_membership_field_values_incl_url()
+fn get_api_v1_tree_matches_the_shape_scoped_golden_types_membership_field_values_incl_url()
 -> Result<(), BoxError> {
     golden_test(async |client, _| {
         let body = json_body(request(&client, Method::GET, "/api/v1/tree").await?).await?;

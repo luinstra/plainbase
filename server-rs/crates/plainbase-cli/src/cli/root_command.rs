@@ -321,7 +321,7 @@ impl RootCommand {
             true,
         )?;
         output.result(
-            "  - re-adding it later APPENDS its rank, which now decides SOURCE precedence only - per-root identity (C5) \
+            "  - re-adding it later APPENDS its rank, which now decides SOURCE precedence only - per-root identity \
              means no id is taken from another root. Re-adding under a DIFFERENT name is NOT a free rename: every \
              rooted /p/{root}/{id} permalink and agent citation into this root changes with the name.",
             true,

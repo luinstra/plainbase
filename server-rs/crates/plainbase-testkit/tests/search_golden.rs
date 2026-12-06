@@ -162,7 +162,7 @@ fn get_api_v1_search_matches_the_frozen_sentinel_single_hit_golden_score_normali
 }
 
 #[test]
-fn get_api_v1_search_matches_the_frozen_zero_hit_golden_empty_result_is_success_a1()
+fn get_api_v1_search_matches_the_frozen_zero_hit_golden_empty_result_is_success()
 -> Result<(), BoxError> {
     golden_test(async |client, _| {
         let request = Request::get("/api/v1/search?q=xyzzyplugh").body(Body::empty())?;
@@ -176,7 +176,7 @@ fn get_api_v1_search_matches_the_frozen_zero_hit_golden_empty_result_is_success_
 }
 
 #[test]
-fn invalid_query_error_envelopes_match_the_frozen_goldens_a1_a5_messages_name_the_rule()
+fn invalid_query_error_envelopes_match_the_frozen_goldens_messages_name_the_rule()
 -> Result<(), BoxError> {
     golden_test(async |client, _| {
         // Missing and whitespace-only q violate the same rule and share one envelope.
@@ -202,7 +202,7 @@ fn invalid_query_error_envelopes_match_the_frozen_goldens_a1_a5_messages_name_th
 }
 
 #[test]
-fn the_malformed_percent_encoding_envelope_matches_the_frozen_golden_a1_family_raw_socket_never_a_500()
+fn the_malformed_percent_encoding_envelope_over_a_raw_socket_matches_the_frozen_golden_never_a_500()
 -> Result<(), BoxError> {
     golden_test(async |client, _| {
         // Send the bare percent sign over HTTP/1 so no URL builder can escape it.
@@ -248,7 +248,7 @@ fn the_malformed_percent_encoding_envelope_matches_the_frozen_golden_a1_family_r
 }
 
 #[test]
-fn nullable_hit_fields_serialize_present_and_null_on_the_wire_a2_url_heading_id_heading_text_commit()
+fn nullable_hit_fields_serialize_present_and_null_on_the_wire_url_heading_id_heading_text_commit()
 -> Result<(), BoxError> {
     let source = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

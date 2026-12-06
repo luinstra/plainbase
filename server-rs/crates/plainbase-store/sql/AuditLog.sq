@@ -1,4 +1,4 @@
--- Authorization audit log (Phase 4, chunk A3): ONE pre-effect decision row per MUTATING `PolicyService` check (allowed AND
+-- Authorization audit log: ONE pre-effect decision row per MUTATING `PolicyService` check (allowed AND
 -- denied) — NOT per-request reads (volume). App state (security truth), never disposable search.db (ADR-0004).
 -- Landed by 5.sqm (v5 -> v6).
 --
@@ -25,9 +25,9 @@ insert:
 INSERT INTO audit_log(id, ts, principal_kind, issuer, external_id, action, resource, decision)
 VALUES (:id, :ts, :principalKind, :issuer, :externalId, :action, :resource, :decision);
 
--- The A4b audit-view read surface: the most recent N decisions, newest-first. The `id` secondary key makes the
+-- The admin audit-view read surface: the most recent N decisions, newest-first. The `id` secondary key makes the
 -- order DETERMINISTIC when rows share a `ts` (UUIDv7 ids are time-ordered, so id DESC keeps the within-ts tie-break
--- newest-first too). Query-only change (no schema/migration).
+-- newest-first too).
 selectRecent:
 SELECT *
 FROM audit_log

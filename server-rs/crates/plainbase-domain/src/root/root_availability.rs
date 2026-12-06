@@ -124,8 +124,8 @@ impl Snapshot {
 /// cannot be trusted afterwards. Recovery is an operator restart, and the health/503 surfaces say so.
 ///
 /// Publishing immutable snapshot OBJECTS (rather than mutating a concurrent set) is load-bearing: the
-/// tree JSON memo keys on `(pageIndex, availabilitySnapshot)` identity, so a watcher-failure flip that
-/// publishes no page snapshot still invalidates the cached `available: true`.
+/// tree JSON cache (`TreeJsonCache`) keys on the identity of both the page index and the availability snapshot, so a
+/// watcher-failure flip that publishes no page snapshot still invalidates the cached `available: true`.
 pub struct RootAvailability {
     clock: Arc<dyn compat::Clock>,
     // A reader sees a whole snapshot and every mark that completed before the read; `compare_and_set` is an

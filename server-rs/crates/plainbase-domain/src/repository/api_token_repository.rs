@@ -19,11 +19,10 @@ pub trait ApiTokenRepository: Send + Sync {
     fn find_by_id(&self, id: &str) -> Result<Option<ApiTokenRow>, StoreError>;
 
     /// The agent token's [`AgentMode`], or `None` if unknown, REVOKED or EXPIRED at `now`. Role resolution reads ONLY
-    /// the mode for an already-authenticated agent principal, never the secret hash: a narrow projection, so the authZ
-    /// path never loads the at-rest secret. The active predicate (the `touch_if_active` one) is load-bearing for a LIVE
-    /// MCP SSE session: it authenticates ONCE at connect and reuses the captured agent for every tool call, so role
-    /// resolution itself must deny a token revoked or expired mid-session (REST re-authenticates per request, MCP
-    /// does not).
+    /// the mode for an already-authenticated agent principal, never the secret hash: a narrow projection, so the
+    /// authorization path never loads the at-rest secret. Under the active predicate (the `touch_if_active` one), a
+    /// token revoked or expired after REST or MCP authenticated the bearer has no active mode, which an enforcing
+    /// policy gate denies.
     fn mode_of(&self, id: &str, now: OffsetDateTime) -> Result<Option<AgentMode>, StoreError>;
 
     /// The agent token's `agent_label`, or `None` if unknown. Author labeling reads ONLY the label for an

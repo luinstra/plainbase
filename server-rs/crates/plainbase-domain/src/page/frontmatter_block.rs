@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn closer_is_accepted_a3() {
+    fn closer_is_accepted() {
         let source = "---\ntitle: x\n...\nbody\n";
         let d = present(detect(source));
         assert_eq!(&source[d.body_start..], "body\n");

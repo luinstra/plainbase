@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pb_propose_1_request_dtos_decode_through_rest_json_e3() {
+    fn the_pb_propose_1_request_dtos_decode_through_rest_json() {
         let propose_json = format!(
             "{{\"operation\":\"edit\",\"page_id\":\"{PAGE}\",\"base_hash\":\"sha256:{}\",\n \
              \"proposed_content\":\"# New\\n\",\"rationale\":\"r\"}}",

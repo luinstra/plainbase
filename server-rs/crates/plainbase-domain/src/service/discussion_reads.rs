@@ -2274,7 +2274,7 @@ mod tests {
                 .page_rows(&root(), &page, &snapshot, None, limit)
                 .unwrap_err();
             assert!(matches!(error, ServiceError::Internal(_)), "{error:?}");
-            assert_eq!(error.to_string(), "Failed requirement.");
+            assert_eq!(error.to_string(), "discussion limit is out of range");
             assert_eq!(unsynced_cause(&world.sync), None);
         }
     }
@@ -3252,7 +3252,7 @@ mod tests {
                     .unwrap_err(),
             ] {
                 assert!(matches!(error, ServiceError::Internal(_)));
-                assert_eq!(error.to_string(), "Failed requirement.");
+                assert_eq!(error.to_string(), "discussion limit is out of range");
             }
         }
         assert_eq!(world.rows.reads.load(Count::SeqCst), 0);
@@ -3263,7 +3263,7 @@ mod tests {
         let world = world(FakeRows::default(), FakeStore::default(), false);
         let error = page_list(&world, None, DiscussionReads::PAGE_LIMIT + 1).unwrap_err();
         assert!(matches!(error, ServiceError::Internal(_)));
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "discussion limit is out of range");
     }
 
     #[test]
@@ -3271,7 +3271,7 @@ mod tests {
         let world = world(FakeRows::default(), FakeStore::default(), false);
         let error = root_list(&world, None, 0).unwrap_err();
         assert!(matches!(error, ServiceError::Internal(_)));
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "discussion limit is out of range");
     }
 
     #[test]
@@ -3287,7 +3287,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(error, ServiceError::Internal(_)));
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "discussion limit is out of range");
     }
 
     #[test]

@@ -160,7 +160,7 @@ fn root_list_remains_available_when_theme_values_are_rejected() {
 }
 
 #[test]
-fn t_cli_1_add_writes_roots_conf_exits_0_prints_the_absolute_path_and_restart_to_apply() {
+fn add_writes_roots_conf_exits_0_prints_the_absolute_path_and_restart_to_apply() {
     let world = World::new(None, None).unwrap();
     let extra = world.tmp("notes");
     fs::create_dir(&extra).unwrap();
@@ -182,8 +182,7 @@ fn t_cli_1_add_writes_roots_conf_exits_0_prints_the_absolute_path_and_restart_to
 }
 
 #[test]
-fn t_cli_2_plainbase_conf_is_byte_identical_before_and_after_every_add_and_remove_comments_and_all()
-{
+fn plainbase_conf_is_byte_identical_before_and_after_every_add_and_remove_comments_and_all() {
     let world = World::new(
         Some(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -210,7 +209,7 @@ fn t_cli_2_plainbase_conf_is_byte_identical_before_and_after_every_add_and_remov
 }
 
 #[test]
-fn t_cli_3_root_add_docs_and_root_remove_docs_are_usage_errors_exit_2_docs_is_never_cli_managed() {
+fn root_add_docs_and_root_remove_docs_are_usage_errors_exit_2_docs_is_never_cli_managed() {
     let world = World::new(None, None).unwrap();
     let err = CommandOutputCapture::default().capture_stderr(|capture| {
         assert_eq!(world.root(&["add", "docs", "/tmp/whatever"], capture), 2);
@@ -221,7 +220,7 @@ fn t_cli_3_root_add_docs_and_root_remove_docs_are_usage_errors_exit_2_docs_is_ne
 }
 
 #[test]
-fn t_cli_3b_root_add_main_is_a_reserved_segment_usage_error() {
+fn root_add_main_is_a_reserved_segment_usage_error() {
     let world = World::new(None, None).unwrap();
     let err = CommandOutputCapture::default().capture_stderr(|capture| {
         assert_eq!(world.root(&["add", "main", "/tmp/whatever"], capture), 2);
@@ -231,7 +230,7 @@ fn t_cli_3b_root_add_main_is_a_reserved_segment_usage_error() {
 }
 
 #[test]
-fn t_cli_8_history_auto_is_exit_2_auto_is_not_in_the_flags_grammar_so_nothing_can_construct_it() {
+fn history_auto_is_exit_2_auto_is_not_in_the_flags_grammar_so_nothing_can_construct_it() {
     let world = World::new(None, None).unwrap();
     let err = CommandOutputCapture::default().capture_stderr(|capture| {
         assert_eq!(
@@ -243,8 +242,7 @@ fn t_cli_8_history_auto_is_exit_2_auto_is_not_in_the_flags_grammar_so_nothing_ca
 }
 
 #[test]
-fn t_cli_10_an_unknown_subcommand_a_missing_arg_and_a_surplus_arg_are_all_exit_2_with_usage_on_stderr()
- {
+fn an_unknown_subcommand_a_missing_arg_and_a_surplus_arg_are_all_exit_2_with_usage_on_stderr() {
     let world = World::new(None, None).unwrap();
     let err = CommandOutputCapture::default().capture_stderr(|capture| {
         assert_eq!(world.root(&["frobnicate"], capture), 2);
@@ -342,7 +340,7 @@ fn an_empty_path_is_exit_2_root_add_docs_docs_dir_with_the_var_unset_must_not_se
 }
 
 #[test]
-fn t_cli_3b_adding_a_name_plainbase_conf_already_declares_fails_with_the_loaders_overlap_message() {
+fn adding_a_name_plainbase_conf_already_declares_fails_with_the_loaders_overlap_message() {
     let world = World::new(
         Some(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -365,8 +363,7 @@ fn t_cli_3b_adding_a_name_plainbase_conf_already_declares_fails_with_the_loaders
 }
 
 #[test]
-fn t_cli_6_removing_a_root_while_its_agent_direct_commit_globs_exist_fails_with_the_loaders_message()
- {
+fn removing_a_root_while_its_agent_direct_commit_globs_exist_fails_with_the_loaders_message() {
     let world = World::new(
         Some(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -385,8 +382,7 @@ fn t_cli_6_removing_a_root_while_its_agent_direct_commit_globs_exist_fails_with_
 }
 
 #[test]
-fn t_cli_6_control_with_the_glob_gone_the_same_remove_succeeds_so_the_refusal_was_the_config_not_a_check()
- {
+fn control_with_the_glob_gone_the_same_remove_succeeds_so_the_refusal_was_the_config_not_a_check() {
     // Keep the same managed root so the glob's absence accounts for the successful remove.
     let world = World::new(None, Some(EDITABLE_NOTES)).unwrap();
     CommandOutputCapture::default().capture_stdout(|capture| {
@@ -396,7 +392,7 @@ fn t_cli_6_control_with_the_glob_gone_the_same_remove_succeeds_so_the_refusal_wa
 }
 
 #[test]
-fn t_cli_7_root_add_in_object_mode_fails_with_the_loaders_roots_plus_object_message() {
+fn root_add_in_object_mode_fails_with_the_loaders_roots_plus_object_message() {
     let world = World::new(None, None).unwrap();
     let mut env = world.env();
     env.extend([
@@ -424,7 +420,7 @@ fn t_cli_7_root_add_in_object_mode_fails_with_the_loaders_roots_plus_object_mess
 }
 
 #[test]
-fn t_cli_4_a_nesting_add_is_refused_and_nothing_lands_in_data_dir_but_the_lock_itself() {
+fn a_nesting_add_is_refused_and_nothing_lands_in_data_dir_but_the_lock_itself() {
     let world = World::new(None, None).unwrap();
     let outer = world.tmp("outer");
     let inner = outer.join("inner");
@@ -571,8 +567,7 @@ fn a_typod_path_is_added_it_may_be_an_unmounted_volume_but_the_boot_warning_is_s
 }
 
 #[test]
-fn t_cli_11_removing_the_last_managed_root_deletes_roots_conf_returning_the_install_to_synthesized()
-{
+fn removing_the_last_managed_root_deletes_roots_conf_returning_the_install_to_synthesized() {
     let world = World::new(None, None).unwrap();
     let extra = world.tmp("notes");
     fs::create_dir(&extra).unwrap();
@@ -595,7 +590,7 @@ fn t_cli_11_removing_the_last_managed_root_deletes_roots_conf_returning_the_inst
 }
 
 #[test]
-fn c04_06_removing_the_last_managed_root_refuses_while_a_regular_backup_preserves_the_live_file() {
+fn removing_the_last_managed_root_refuses_while_a_regular_backup_preserves_the_live_file() {
     let world = World::new(None, None).unwrap();
     let extra = world.tmp("notes");
     fs::create_dir(&extra).unwrap();
@@ -748,7 +743,7 @@ fn removing_one_of_two_managed_roots_rewrites_the_file_and_keeps_the_survivor() 
 }
 
 #[test]
-fn t_cli_17_root_remove_prints_the_detached_rows_outcome_and_the_all_detached_boot_refusal() {
+fn root_remove_prints_the_detached_rows_outcome_and_the_all_detached_boot_refusal() {
     let world = World::new(None, Some(MANAGED_REMOVE_NOTES)).unwrap();
     // The roots lock does not authorize opening the app DB. The conditional notice explains
     // why a successful command can still leave the next boot unable to serve.
@@ -782,7 +777,7 @@ fn write_nested_operator_roots(world: &World) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn t_cli_12_a_pre_existing_refusal_never_blocks_a_verb_the_cli_does_not_hold_an_operator_hostage() {
+fn a_pre_existing_refusal_never_blocks_a_verb_the_cli_does_not_hold_an_operator_hostage() {
     let world = World::new(None, None).unwrap();
     // Both snapshots contain the nested pair. Blocking every invalid candidate would prevent
     // operators from repairing an already broken configuration one change at a time.
@@ -850,8 +845,7 @@ impl Drop for SearchBitDrop<'_> {
 }
 
 #[test]
-fn t_cli_12_sibling_a_legacy_install_whose_content_dir_lost_its_search_bit_is_warned_not_held_hostage()
- {
+fn a_legacy_install_whose_content_dir_lost_its_search_bit_is_warned_not_held_hostage() {
     let world = World::new(None, None).unwrap();
     let Some(_search_bit_drop) = SearchBitDrop::apply(&world.content) else {
         return;
@@ -881,7 +875,7 @@ fn t_cli_12_sibling_a_legacy_install_whose_content_dir_lost_its_search_bit_is_wa
 }
 
 #[test]
-fn t_cli_12_sibling_on_that_same_broken_install_an_add_that_introduces_a_new_fault_is_still_refused()
+fn with_an_existing_nested_root_pair_an_add_nested_inside_the_primary_is_refused_naming_only_the_new_fault()
  {
     let world = World::new(None, None).unwrap();
     write_nested_operator_roots(&world);
@@ -910,7 +904,7 @@ fn t_cli_12_sibling_on_that_same_broken_install_an_add_that_introduces_a_new_fau
 }
 
 #[test]
-fn t_cli_9_list_shows_provenance_and_an_on_disk_probe_and_never_claims_to_know_serving_state() {
+fn list_shows_provenance_and_an_on_disk_probe_and_never_claims_to_know_serving_state() {
     let world = World::new(Some(OPERATOR_HAND), None).unwrap();
     world.rewrite_main().unwrap();
     let cli = world.tmp("cli");
@@ -936,7 +930,7 @@ fn t_cli_9_list_shows_provenance_and_an_on_disk_probe_and_never_claims_to_know_s
 }
 
 #[test]
-fn t_cli_9b_a_synthesized_main_is_reported_as_coming_from_content_dir_not_from_plainbase_conf() {
+fn a_synthesized_main_is_reported_as_coming_from_content_dir_not_from_plainbase_conf() {
     let world = World::new(None, Some(MANAGED_REMOVE_NOTES)).unwrap();
     // The loader snapshot carries both kinds of provenance so lock-free listing needs one read.
     let out = CommandOutputCapture::default().capture_stdout(|capture| {
@@ -947,8 +941,7 @@ fn t_cli_9b_a_synthesized_main_is_reported_as_coming_from_content_dir_not_from_p
 }
 
 #[test]
-fn t_cli_9c_a_root_it_cannot_read_is_reported_not_readable_never_present_the_server_would_503_on_it()
- {
+fn a_root_it_cannot_read_is_reported_not_readable_never_present_the_server_would_503_on_it() {
     let world = World::new(None, None).unwrap();
     let locked = world.tmp("locked");
     fs::create_dir(&locked).unwrap();
@@ -979,8 +972,7 @@ fn t_cli_9c_a_root_it_cannot_read_is_reported_not_readable_never_present_the_ser
 }
 
 #[test]
-fn t_cli_14_data_dir_from_env_equals_config_data_dir_set_unset_and_against_a_conf_that_tries_to_set_it()
- {
+fn data_dir_from_env_equals_config_data_dir_set_unset_and_against_a_conf_that_tries_to_set_it() {
     // The lock locator and config loader must agree on which directory the command edits.
     let world = World::new(None, None).unwrap();
     let inputs = InvocationInputs::capture_for(world.env()).unwrap();

@@ -606,7 +606,7 @@ fn assert_contained_failure(
 }
 
 #[test]
-fn storage_backend_object_with_an_incomplete_q9_matrix_fails_fast_at_require_content_dir_exit_1_taking_no_lock_and_writing_nothing_c4_replaced_the_outright_refusal_with_real_object_wiring_but_require_content_dir_s_pre_lock_q9_gate_still_refuses_a_config_missing_its_required_keys()
+fn storage_backend_object_with_an_incomplete_object_config_exits_1_creates_neither_database_and_leaves_the_lock_available()
 -> Result<(), CommandFixtureError> {
     with_reindex_tree(|config| {
         let mut config = config.clone();
@@ -1367,7 +1367,7 @@ fn assert_both_roots_indexed(provider: &Fts5SearchProvider) -> Result<(), StoreE
 }
 
 #[test]
-fn criterion_14_a_running_server_s_data_dir_lock_makes_reindex_refuse_with_exit_1_and_write_nothing()
+fn a_running_server_s_data_dir_lock_makes_reindex_refuse_with_exit_1_and_write_nothing()
 -> Result<(), CommandFixtureError> {
     with_reindex_tree(|config| {
         let lock = DataDirLock::try_acquire(&config.data_dir, Marker::DataDir)?

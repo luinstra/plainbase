@@ -1975,7 +1975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_target_path_disagreeing_with_the_resolved_path_is_invalid_request_c3() {
+    fn a_client_target_path_disagreeing_with_the_resolved_path_is_invalid_request() {
         let reader = edit_reader(OLD);
         let repo = Arc::new(MemRepo::default());
         let svc = service(&reader, &repo);

@@ -19,7 +19,7 @@ pub struct PageId {
 
 uuid_id!(PageId, PageIdError);
 
-/// Why text or bytes are not a [`PageId`]. The messages keep Plainbase 0.7's wording.
+/// Why text or bytes are not a [`PageId`]. The `require` message keeps Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PageIdError {
     /// `require` was given text that [`PageId::of`] rejects.
@@ -53,7 +53,7 @@ mod tests {
     }
 
     #[test]
-    fn uppercase_input_parses_to_the_same_id_and_emits_lowercase_a4() {
+    fn uppercase_input_parses_to_the_same_id_and_emits_lowercase() {
         let upper = CANONICAL.to_ascii_uppercase();
         let id = PageId::of(&upper).unwrap();
         assert_eq!(id.value(), CANONICAL);
@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn errors_carry_the_recorded_messages() {
-        // Expected messages recorded from Plainbase 0.7.
+        // The `require` message is recorded from Plainbase 0.7.
         assert_eq!(
             PageId::require("nope").unwrap_err().to_string(),
             "not a valid UUID: 'nope'"
@@ -115,12 +115,11 @@ mod tests {
             PageId::from_byte_array(&[0xff, 0x7f, 0x80, 1])
                 .unwrap_err()
                 .to_string(),
-            "Expected exactly 16 bytes, but was [-1, 127, -128, 1] of size 4"
+            "expected 16 UUID bytes, found 4"
         );
         assert_eq!(
             PageId::from_byte_array(&[0; 33]).unwrap_err().to_string(),
-            "Expected exactly 16 bytes, but was [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, \
-             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...] of size 33"
+            "expected 16 UUID bytes, found 33"
         );
     }
 

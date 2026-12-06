@@ -299,7 +299,7 @@ fn expired_bootstrap_token_is_rejected_before_hashing_without_writes_on_sqlite()
 }
 
 #[test]
-fn the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one_fix_e_on_sqlite()
+fn the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let counter = Arc::new(CountingPasswordHasher {
@@ -480,7 +480,7 @@ impl UnitOfWork for ReadingScope<'_> {
 }
 
 #[test]
-fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mutated_b2b_on_sqlite()
+fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mutated_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let sessions = sessions_over(&fixture.db);
@@ -521,7 +521,7 @@ fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mut
 }
 
 #[test]
-fn a_concurrent_password_change_committed_before_the_txn_body_wrong_current_password_the_newer_hash_survives_b2b_drift_on_sqlite()
+fn a_concurrent_password_change_committed_before_the_txn_body_wrong_current_password_the_newer_hash_survives_drift_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let sessions = sessions_over(&fixture.db);

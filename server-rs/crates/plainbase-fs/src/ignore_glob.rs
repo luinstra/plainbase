@@ -25,34 +25,67 @@ pub struct IgnoreGlob {
     tokens: Vec<Token>,
 }
 
-/// A malformed or unsupported glob, retaining its description, diagnostic pattern and index.
+/// A malformed or unsupported glob: the glob, what is wrong with it, and where.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GlobError {
-    #[error("{description} near index {index}\n{pattern}{caret}", caret = caret_line(pattern, *index))]
+    #[error("invalid glob '{pattern}': {fault}{at}", at = position(*fault, *index))]
     Syntax {
-        description: &'static str,
+        fault: GlobFault,
         pattern: String,
+        /// UTF-16 units into the glob, or code points into the translated pattern for a fault found there.
         index: usize,
     },
 }
 
-/// The message's caret line: none at or past the pattern end, and pattern tabs keep alignment.
-fn caret_line(pattern: &str, index: usize) -> String {
-    if index >= pattern.encode_utf16().count() {
-        return String::new();
+/// What is wrong with a glob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GlobFault {
+    #[error("a trailing backslash escapes nothing")]
+    TrailingBackslash,
+    #[error("'/' inside a character class")]
+    SeparatorInClass,
+    #[error("invalid character range")]
+    InvalidRange,
+    #[error("unclosed '['")]
+    UnclosedBracket,
+    #[error("'{{' groups cannot nest")]
+    NestedGroup,
+    #[error("unclosed '{{'")]
+    UnclosedBrace,
+    #[error("a character range cannot end in a backslash")]
+    BackslashRangeEnd,
+    #[error("named character escapes are unsupported")]
+    NamedEscape,
+    // The faults below are found in the translated pattern, so their index is no position in the glob.
+    #[error("character class never closes")]
+    ClassNeverCloses,
+    #[error("reversed character range")]
+    ReversedRange,
+    #[error("pattern ends early")]
+    MissingCharacter,
+    #[error("invalid Unicode")]
+    InvalidUnicode,
+    #[error("unexpected group separator")]
+    StraySeparator,
+    #[error("unexpected group end")]
+    StrayGroupEnd,
+}
+
+fn position(fault: GlobFault, index: usize) -> String {
+    use GlobFault::*;
+    match fault {
+        TrailingBackslash | SeparatorInClass | InvalidRange | NestedGroup | BackslashRangeEnd
+        | NamedEscape => format!(" at position {index}"),
+        // An unclosed '[' or '{' is detected where the scan ran out, which is not where the bracket is.
+        UnclosedBracket | UnclosedBrace | ClassNeverCloses | ReversedRange | MissingCharacter
+        | InvalidUnicode | StraySeparator | StrayGroupEnd => String::new(),
     }
-    let padding: String = pattern
-        .encode_utf16()
-        .take(index)
-        .map(|unit| if unit == 9 { '\t' } else { ' ' })
-        .collect();
-    format!("\n{padding}^")
 }
 
 /// A path containing NUL, refused before any matching.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GlobPathError {
-    #[error("Nul character not allowed: {path}")]
+    #[error("path contains a NUL character: {path}")]
     Nul { path: String },
 }
 
@@ -95,16 +128,23 @@ impl IgnoreGlob {
         if let Some(index) = pattern.find("\\N{") {
             return Err(syntax(
                 &pattern.encode_utf16().collect::<Vec<_>>(),
-                "Named-character escapes are unsupported",
+                GlobFault::NamedEscape,
                 pattern[..index].encode_utf16().count(),
             ));
         }
         // NFC on both operands gives canonical equivalence with code-point matching and no
         // grapheme segmentation quirks. The domain helper owns the pinned Unicode data.
-        let regex = translate(&Nfc::normalize(pattern))?;
-        Ok(Self {
-            tokens: compile(&regex)?,
-        })
+        let pattern = Nfc::normalize(pattern);
+        let regex = translate(&pattern)?;
+        // A fault found in the translated pattern still names the normalized glob, not the regex.
+        let tokens = compile(&regex).map_err(|GlobError::Syntax { fault, index, .. }| {
+            GlobError::Syntax {
+                fault,
+                pattern: pattern.clone(),
+                index,
+            }
+        })?;
+        Ok(Self { tokens })
     }
 
     /// Matches the whole path after collapsing repeated slashes and dropping a trailing slash.
@@ -178,9 +218,9 @@ impl IgnoreGlob {
     }
 }
 
-fn syntax(pattern: &[u16], description: &'static str, index: usize) -> GlobError {
+fn syntax(pattern: &[u16], fault: GlobFault, index: usize) -> GlobError {
     GlobError::Syntax {
-        description,
+        fault,
         pattern: String::from_utf16_lossy(pattern),
         index,
     }
@@ -205,7 +245,7 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
         match c {
             92 => {
                 let Some(&next) = input.get(i) else {
-                    return Err(syntax(&input, "No character to escape", i - 1));
+                    return Err(syntax(&input, GlobFault::TrailingBackslash, i - 1));
                 };
                 i += 1;
                 if b"\\*?[{.^$+]|()".iter().any(|b| u16::from(*b) == next) {
@@ -238,7 +278,7 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
                         break;
                     }
                     if c == 47 {
-                        return Err(syntax(&input, "Explicit 'name separator' in class", i - 1));
+                        return Err(syntax(&input, GlobFault::SeparatorInClass, i - 1));
                     }
                     if c == 92 || c == 91 || (c == 38 && input.get(i) == Some(&38)) {
                         out.push(92);
@@ -246,7 +286,7 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
                     out.push(c);
                     if c == 45 {
                         if !has_start {
-                            return Err(syntax(&input, "Invalid range", i - 1));
+                            return Err(syntax(&input, GlobFault::InvalidRange, i - 1));
                         }
                         c = input.get(i).copied().unwrap_or(0);
                         i += 1;
@@ -254,7 +294,7 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
                             break;
                         }
                         if c < last {
-                            return Err(syntax(&input, "Invalid range", i - 3));
+                            return Err(syntax(&input, GlobFault::InvalidRange, i - 3));
                         }
                         // The end is appended raw, so a backslash would escape whatever follows
                         // it in the regex class and reach any regex class construct. Refuse.
@@ -269,13 +309,13 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
                     }
                 }
                 if c != 93 {
-                    return Err(syntax(&input, "Missing ']", i - 1));
+                    return Err(syntax(&input, GlobFault::UnclosedBracket, i - 1));
                 }
                 append(&mut out, "]]");
             }
             123 => {
                 if in_group {
-                    return Err(syntax(&input, "Cannot nest groups", i - 1));
+                    return Err(syntax(&input, GlobFault::NestedGroup, i - 1));
                 }
                 append(&mut out, "(?:(?:");
                 in_group = true;
@@ -303,15 +343,11 @@ fn translate(pattern: &str) -> Result<Vec<u16>, GlobError> {
         }
     }
     if in_group {
-        return Err(syntax(&input, "Missing '}", i - 1));
+        return Err(syntax(&input, GlobFault::UnclosedBrace, i - 1));
     }
     // Refused only after the whole scan, so any other glob error in the pattern takes precedence.
     if let Some(index) = backslash_range_end {
-        return Err(syntax(
-            &input,
-            "Backslash class range ends are unsupported",
-            index,
-        ));
+        return Err(syntax(&input, GlobFault::BackslashRangeEnd, index));
     }
     out.push(36);
     Ok(out)
@@ -341,23 +377,23 @@ impl RegexCursor<'_> {
     fn scalar(&mut self) -> Result<char, GlobError> {
         let scalar = char::decode_utf16(self.input[self.pos..].iter().copied())
             .next()
-            .ok_or_else(|| self.error("Missing character"))?
-            .map_err(|_| self.error("Invalid Unicode scalar"))?;
+            .ok_or_else(|| self.error(GlobFault::MissingCharacter))?
+            .map_err(|_| self.error(GlobFault::InvalidUnicode))?;
         self.pos += scalar.len_utf16();
         Ok(scalar)
     }
 
-    fn error(&self, description: &'static str) -> GlobError {
+    fn error(&self, fault: GlobFault) -> GlobError {
         // Class compile errors report code-point indices, unlike the translator's UTF-16 indices.
         let index = char::decode_utf16(self.input[..self.pos].iter().copied())
             .count()
             .saturating_sub(1);
-        syntax(self.input, description, index)
+        syntax(self.input, fault, index)
     }
 
     fn class_scalar(&mut self) -> Result<u32, GlobError> {
         if self.pos >= self.input.len() {
-            return Err(self.error("Unclosed character class"));
+            return Err(self.error(GlobFault::ClassNeverCloses));
         }
         // With backslash range ends refused, a class backslash is always one the translator added
         // before `\`, `[`, `&` or `^`, so it quotes that character literally.
@@ -370,7 +406,7 @@ impl RegexCursor<'_> {
         let mut parts = Vec::new();
         loop {
             if self.pos >= self.input.len() {
-                return Err(self.error("Unclosed character class"));
+                return Err(self.error(GlobFault::ClassNeverCloses));
             }
             if !parts.is_empty() && self.take("]") {
                 break;
@@ -396,7 +432,7 @@ impl RegexCursor<'_> {
                 self.pos += 1;
                 let end = self.class_scalar()?;
                 if end < start {
-                    return Err(self.error("Illegal character range"));
+                    return Err(self.error(GlobFault::ReversedRange));
                 }
                 parts.push(CharacterClass::Range(start, end));
             } else {
@@ -428,14 +464,14 @@ fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
         } else if cursor.take(")|(?:") {
             let (_, branches, jumps) = group
                 .as_mut()
-                .ok_or_else(|| cursor.error("Unmatched group separator"))?;
+                .ok_or_else(|| cursor.error(GlobFault::StraySeparator))?;
             jumps.push(tokens.len());
             tokens.push(Token::Jump(0));
             branches.push(tokens.len());
         } else if cursor.take("))") {
             let (start, branches, jumps) = group
                 .take()
-                .ok_or_else(|| cursor.error("Unmatched group end"))?;
+                .ok_or_else(|| cursor.error(GlobFault::StrayGroupEnd))?;
             for jump in jumps {
                 tokens[jump] = Token::Jump(tokens.len());
             }
@@ -460,6 +496,8 @@ fn compile(regex: &[u16]) -> Result<Vec<Token>, GlobError> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     #[test]
@@ -504,27 +542,51 @@ mod tests {
                 .matches(path)
                 .map(|matched| matched.to_string())
                 .unwrap_or_else(|_| "path".to_owned()),
-            Err(GlobError::Syntax {
-                description, index, ..
-            }) => {
-                let hex = description
-                    .bytes()
-                    .map(|b| format!("{b:02x}"))
-                    .collect::<String>();
-                format!("syntax:{index}:{hex}")
-            }
+            Err(GlobError::Syntax { fault, index, .. }) => format!("syntax:{index}:{fault:?}"),
         }
     }
 
+    /// One recorded syntax row per old error description, paired with the fault it must produce. The anchor's
+    /// recorded description then fixes the expected fault for every other row that shares it.
+    const ANCHORS: [(&str, GlobFault); 7] = [
+        ("class-emoji-range", GlobFault::InvalidRange),
+        ("invalid-85", GlobFault::TrailingBackslash),
+        ("invalid-86", GlobFault::UnclosedBracket),
+        ("invalid-87", GlobFault::ClassNeverCloses),
+        ("invalid-89", GlobFault::SeparatorInClass),
+        ("invalid-95", GlobFault::UnclosedBrace),
+        ("invalid-96", GlobFault::NestedGroup),
+    ];
+
     #[test]
     fn recorded_outcomes_match_every_non_combining_non_zwj_case() {
-        let mut count = 0;
-        for line in ORACLE.lines().filter(|line| !line.starts_with('#')) {
-            let fields: Vec<_> = line.split('\t').collect();
-            if fields[1] != "differential" {
-                continue;
-            }
-            count += 1;
+        let rows: Vec<Vec<&str>> = ORACLE
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .map(|line| line.split('\t').collect::<Vec<_>>())
+            .filter(|fields| fields[1] == "differential")
+            .collect();
+        let fault_of: HashMap<&str, GlobFault> = ANCHORS
+            .iter()
+            .map(|&(id, fault)| {
+                let row = rows
+                    .iter()
+                    .find(|fields| fields[0] == id)
+                    .unwrap_or_else(|| panic!("no differential row {id}"));
+                let (_, description) = row[4]
+                    .strip_prefix("syntax:")
+                    .and_then(|recorded| recorded.split_once(':'))
+                    .unwrap_or_else(|| panic!("{id} is not a syntax row"));
+                (description, fault)
+            })
+            .collect();
+        assert_eq!(
+            fault_of.len(),
+            ANCHORS.len(),
+            "two anchors share a recorded description"
+        );
+        let mut mapped = 0;
+        for fields in &rows {
             let pattern = decode(fields[2]);
             let path = decode(fields[3]);
             assert_eq!(
@@ -532,22 +594,29 @@ mod tests {
                 "oracle platforms disagree: {}",
                 fields[0]
             );
-            assert_eq!(
-                outcome(&pattern, &path),
-                fields[4],
-                "{}: {pattern:?}, {path:?}",
-                fields[0]
-            );
+            let context = format!("{}: {pattern:?}, {path:?}", fields[0]);
+            let expected = match fields[4].strip_prefix("syntax:") {
+                Some(recorded) => {
+                    mapped += 1;
+                    let (index, description) = recorded.split_once(':').unwrap();
+                    let fault = fault_of.get(description).unwrap_or_else(|| {
+                        panic!("{context}: no anchor has this recorded description")
+                    });
+                    format!("syntax:{index}:{fault:?}")
+                }
+                None => fields[4].to_owned(),
+            };
+            assert_eq!(outcome(&pattern, &path), expected, "{context}");
         }
-        assert_eq!(count, 135);
+        assert_eq!((rows.len(), mapped), (135, 37));
     }
 
     #[test]
     fn backslash_class_range_ends_refuse_the_entire_pattern() {
         // Recorded deviation: Plainbase 0.7 appended a range end raw, so a backslash end escaped
         // the next regex class character. It matched "5" with `[ -\\d]` and a newline with
-        // `[ -\\v]`, missed "a" with `[ab -\&&]`, and reported "Bad intersection syntax" for
-        // `[ab -\\\&&]`. All of them refuse, as do spellings it read as intended, such as
+        // `[ -\\v]`, missed "a" with `[ab -\&&]`, and refused `[ab -\\\&&]` as a malformed
+        // intersection. All of them refuse, as do spellings it read as intended, such as
         // `[A-\x5A]`. A glob error anywhere in the pattern still wins, so those rows stay in the
         // differential.
         let mut count = 0;
@@ -562,7 +631,7 @@ mod tests {
                 matches!(
                     IgnoreGlob::new(&pattern),
                     Err(GlobError::Syntax {
-                        description: "Backslash class range ends are unsupported",
+                        fault: GlobFault::BackslashRangeEnd,
                         ..
                     })
                 ),
@@ -574,18 +643,39 @@ mod tests {
     }
 
     #[test]
-    fn messages_follow_the_caret_line_layout() {
-        // A message omits the caret line at or past the pattern end and pads with the pattern's
-        // own tabs. The first two messages were recorded from Plainbase 0.7.
+    fn syntax_messages_name_the_glob_and_the_fault() {
+        // A position counts UTF-16 units into the glob. An unclosed '[' or '{' is detected where the scan runs out,
+        // and a class that never closes is found in the translated pattern, so those messages name no position.
         let message = |pattern: &str| IgnoreGlob::new(pattern).unwrap_err().to_string();
-        assert_eq!(message("[a-"), "Missing '] near index 3\n[a-");
+        assert_eq!(message("[a-"), "invalid glob '[a-': unclosed '['");
+        assert_eq!(message("{abc"), "invalid glob '{abc': unclosed '{'");
         assert_eq!(
             message("[!-\tp-h]"),
-            "Invalid range near index 4\n[!-\tp-h]\n   \t^"
+            "invalid glob '[!-\tp-h]': invalid character range at position 4"
         );
         assert_eq!(
             message("[ -\\\\d]"),
-            "Backslash class range ends are unsupported near index 3\n[ -\\\\d]\n   ^"
+            "invalid glob '[ -\\\\d]': a character range cannot end in a backslash at position 3"
+        );
+        assert_eq!(
+            message("\\"),
+            "invalid glob '\\': a trailing backslash escapes nothing at position 0"
+        );
+        assert_eq!(
+            message("[]"),
+            "invalid glob '[]': character class never closes"
+        );
+        assert_eq!(
+            message("[a/b]"),
+            "invalid glob '[a/b]': '/' inside a character class at position 2"
+        );
+        assert_eq!(
+            message("{a,{b,c}}"),
+            "invalid glob '{a,{b,c}}': '{' groups cannot nest at position 3"
+        );
+        assert_eq!(
+            message("x\\N{SPACE}"),
+            "invalid glob 'x\\N{SPACE}': named character escapes are unsupported at position 1"
         );
     }
 

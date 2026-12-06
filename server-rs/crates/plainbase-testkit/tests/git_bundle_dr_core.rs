@@ -242,7 +242,7 @@ fn restore_a_complete_but_unreadable_mirror_dubious_ownership_aborts_the_boot_ne
 }
 
 #[test]
-fn hole_a_blocking_4_reconcile_force_removes_a_tip_file_absent_from_authority_incl_a_leading_dash_hostile_name_and_blocking_3_the_live_index_matches_the_new_tip_afterward()
+fn reconcile_force_removes_a_tip_file_absent_from_authority_incl_a_leading_dash_hostile_name_and_the_live_index_matches_the_new_tip_afterward()
  {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();

@@ -1,4 +1,4 @@
--- v12 -> v13: the binding latch (C3) - where each root points, and whether we believe it.
+-- v12 -> v13: the binding latch - where each root points, and whether we believe it.
 --
 -- Purely ADDITIVE. No backfill, and deliberately no rows: a root with no `root_topology` row has never
 -- been observed, which is the no-authority state, and the first boot after the upgrade writes it as

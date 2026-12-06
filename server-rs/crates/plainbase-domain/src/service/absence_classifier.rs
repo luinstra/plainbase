@@ -152,7 +152,7 @@ impl AbsenceClassifier {
         };
         if self.allows_file(&binding.path) {
             // Read, mutating, proposal and discussion facades pass `AbsenceUnverified` and id map failures to the
-            // transport. HTTP answers the former with 503 `absence_unverified`; MCP uses `unverifiedResult`.
+            // transport. HTTP answers the former with 503 `absence_unverified`; MCP returns it as a tool error.
             // Id map failures are `Internal`.
             return Err(AbsenceUnverified {
                 root: root.clone(),
@@ -182,7 +182,7 @@ impl AbsenceClassifier {
 ///
 /// `subject` is the page id or the rooted path the caller was asking about - a message, never a decision.
 // Absence checks, writes, proposal application, adoption and discussion facades propagate this error.
-// HTTP answers 503 `absence_unverified`; MCP uses `unverifiedResult`. Discussion reads propagate it too.
+// HTTP answers 503 `absence_unverified` and MCP an `absence_unverified` tool error. Discussion reads propagate it too.
 #[derive(Debug, Clone)]
 pub struct AbsenceUnverified {
     pub root: RootName,

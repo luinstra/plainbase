@@ -1,4 +1,4 @@
--- PB-WRITE-1 write-ahead dirty-page journal (Phase 3, chunk W1): durable recovery state for a save
+-- PB-WRITE-1 write-ahead dirty-page journal: durable recovery state for a save
 -- that wrote bytes to disk but did not finish its post-write steps. App state (recovery truth), like
 -- page_checkpoint — NEVER disposable search.db (ADR-0004). The mark is written BEFORE the disk write
 -- and cleared only after every post-step succeeds.
@@ -16,10 +16,10 @@ CREATE TABLE dirty_page (
   PRIMARY KEY (root, id)
 );
 
--- Indexed lookup by (root, path) for the object-mode poll's live dirty-ahead guard (MINOR-1): the guard
+-- Indexed lookup by (root, path) for the object-mode poll's live dirty-ahead guard: the guard
 -- runs once PER poll candidate under apply_lock, so a full `selectAll` per candidate is O(candidates * rows);
 -- this index makes `isDirty` an indexed single-row EXISTS instead. Composite since 10.sqm (v10 -> v11,
--- multi-root C2); the single-column form landed by 9.sqm.
+-- multiple roots); the single-column form landed by 9.sqm.
 CREATE INDEX dirty_page_root_path ON dirty_page(root, path);
 
 upsert:

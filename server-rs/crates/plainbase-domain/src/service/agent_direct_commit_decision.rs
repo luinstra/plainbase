@@ -164,7 +164,7 @@ impl CommitGlob {
     }
 
     /// Parses `raw` into a [`CommitGlob`], failing (naming the bad pattern) on a malformed input: the
-    /// `requireParseableCidrs` fail-fast idiom, called at config load. A single leading `/` is stripped (operator
+    /// `require_parseable_cidrs` fail-fast idiom, called at config load. A single leading `/` is stripped (operator
     /// convenience; absoluteness is meaningless here); a single trailing `/` (empty trailing segment) is dropped; an
     /// interior empty segment, a `.`/`..` segment, a blank pattern, or a pattern that normalizes to zero segments is
     /// REJECTED. Each surviving segment is NFC-normalized (so an operator's NFD-form glob matches the always-NFC
@@ -305,7 +305,7 @@ mod tests {
     #[test]
     fn an_nfd_form_glob_is_nfc_normalized_at_parse_so_it_matches_the_always_nfc_tree_path() {
         // "cafe-acute/notes.md" authored via escapes so the input is unambiguously NFD regardless of how this source
-        // file is normalized on disk. TreePath.value is always NFC, so without the parse-time NFC normalize an NFD
+        // file is normalized on disk. `TreePath::value` is always NFC, so without the parse-time NFC normalize an NFD
         // glob would silently NEVER match the NFC path.
         let nfd = "caf\u{0065}\u{0301}/notes.md"; // ASCII e + U+0301 combining acute (decomposed, NFD)
         let nfc_path = "caf\u{00e9}/notes.md"; // precomposed U+00E9 (composed, NFC)

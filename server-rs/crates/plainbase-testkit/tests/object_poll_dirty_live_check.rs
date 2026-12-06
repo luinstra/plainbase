@@ -46,7 +46,7 @@ fn a_dirty_mark_added_mid_poll_after_the_list_before_the_delete_decision_protect
 }
 
 #[test]
-fn minor_1_the_poll_guard_consults_the_per_path_is_dirty_predicate_per_candidate() -> TestResult {
+fn the_poll_guard_consults_the_per_path_is_dirty_predicate_per_candidate() -> TestResult {
     let probed = Arc::new(Mutex::new(Vec::new()));
     let recorded = probed.clone();
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {

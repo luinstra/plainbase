@@ -2236,7 +2236,7 @@ mod tests {
         assert!(world.rows.cleared_under_write_lock.load(Ordering::SeqCst));
     }
 
-    // "afterClear is skipped when a newer generation prevents clear". `before_clear` calls `enter` from inside the run.
+    // `before_clear` calls `enter` from inside the run.
     #[test]
     fn after_clear_is_skipped_when_a_newer_generation_prevents_clear() {
         let world = World::new(Store::new());

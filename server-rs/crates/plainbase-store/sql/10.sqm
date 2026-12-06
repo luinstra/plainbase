@@ -1,5 +1,7 @@
--- v10 -> v11: multi-root C2 (ADR-0011) - composite (root, path) keys on every path-bearing table,
--- every existing row stamped root = 'main' (safe forever: the name is reserved, ADR-0011 D1).
+-- v10 -> v11: multiple roots (ADR-0011) - a root column on every path-bearing table, every existing row
+-- stamped root = 'main' (safe forever: the name is reserved, ADR-0011 D1). id_map and url_alias are keyed
+-- by (root, path); dirty_page and page_checkpoint stay keyed by id (dirty_page gains a (root, path) index),
+-- and identity_issue's UNIQUE key includes root and other_root.
 --
 -- SQLite cannot alter a PRIMARY KEY, so the five typed tables rebuild (CREATE new + INSERT ... SELECT
 -- + DROP + ALTER RENAME); proposals takes the 8.sqm ADD COLUMN idiom (the DEFAULT backfills and
@@ -16,7 +18,7 @@ INSERT INTO id_map_v11 SELECT 'main', path, id, materialized FROM id_map;
 DROP TABLE id_map;
 ALTER TABLE id_map_v11 RENAME TO id_map;
 
--- other_root stamps the '' sentinel: no cross-root issue kind can predate C2.
+-- other_root stamps the '' sentinel: no cross-root issue kind existed before multiple roots.
 CREATE TABLE identity_issue_v11 (
   kind TEXT NOT NULL,
   root TEXT NOT NULL,
@@ -60,7 +62,7 @@ CREATE TABLE dirty_page_v11 (
 INSERT INTO dirty_page_v11 SELECT id, 'main', path, expected_hash, stage FROM dirty_page;
 DROP TABLE dirty_page;
 ALTER TABLE dirty_page_v11 RENAME TO dirty_page;
--- The old dirty_page_path index died with the dropped table; the composite replaces it (MINOR-1).
+-- The old dirty_page_path index died with the dropped table; the composite replaces it.
 CREATE INDEX dirty_page_root_path ON dirty_page(root, path);
 
 ALTER TABLE proposals ADD COLUMN root TEXT NOT NULL DEFAULT 'main';

@@ -117,7 +117,7 @@ protocol package, but transport errors and session behavior remain intentionally
 | Surface | REST | MCP |
 | --- | --- | --- |
 | Successful shared results | HTTP status/body/header contract | Tool result over the MCP session; successful shared JSON is characterized against REST where specified |
-| Unknown read root | HTTP 404 with `page_not_found` after the read gate | `invalid_root` for the connect-authenticated root-pin path |
+| Unknown read root | HTTP 404 with `page_not_found` after the read gate | `invalid_root` for the root-pin path |
 | Ordinary failure | HTTP status and `internal_error`/HTTP envelopes | MCP `isError` and `internal`/`not_found` envelopes |
 | Ambiguity | HTTP status plus candidate URLs | Candidate root arguments and `isError` |
 | Proposal creation | Shared response structure; each insert mints a new proposal ID | Same structure; a separate insert naturally has a different ID |

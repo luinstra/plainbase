@@ -34,7 +34,7 @@ impl SqliteUrlAliasRepository {
 }
 
 // SQL and decode failures from loading `aliases()` in the registry constructor cause reindex exit status 1 or failed
-// startup. Failures from `register` and `dropShadowed` leave the index builder's alias pass as a scheduler-logged error,
+// startup. Failures of `register` and `drop_shadowed` leave the index builder's alias pass as a scheduler-logged error,
 // `WrittenButUnindexed` from the write pipeline or reindex exit status 1. `find` has no production caller: the registry
 // is the repository's only consumer and answers from its in-memory view. Keep the capability error for those callers.
 impl UrlAliasRepository for SqliteUrlAliasRepository {
@@ -256,7 +256,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cross_root_target_round_trips_its_own_root_not_the_alias_paths_root_c2() {
+    fn a_cross_root_target_round_trips_its_own_root_not_the_alias_paths_root() {
         with_repos(|aliases, _| {
             // The alias lives in main's URL space but its target page lives under extra: find() must carry the
             // target's root, not the row's root.
@@ -301,8 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn re_pointing_an_alias_to_a_target_in_a_different_root_carries_the_new_target_root_fix_blocking_1()
-     {
+    fn re_pointing_an_alias_to_a_target_in_a_different_root_carries_the_new_target_root() {
         with_repos(|aliases, _| {
             // First point at extra's X, then re-point the SAME (root, path) to main's Y. The DO UPDATE arm must
             // re-set target_root or the read-back keeps the STALE extra root.
@@ -320,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn the_same_alias_path_in_two_roots_is_two_independent_rows_per_root_url_space_c2() {
+    fn the_same_alias_path_in_two_roots_is_two_independent_rows_per_root_url_space() {
         with_repos(|aliases, _| {
             let mirrored = RootedPath {
                 root: extra(),
@@ -419,7 +418,7 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 aliases.aliases().unwrap_err().to_string(),
-                "Expected exactly 16 bytes, but was [-70, -37, -83] of size 3"
+                "expected 16 UUID bytes, found 3"
             );
         });
     }

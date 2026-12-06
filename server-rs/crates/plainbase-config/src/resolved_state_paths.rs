@@ -123,7 +123,7 @@ pub enum StatePathsError {
     BlankDataDir,
     #[error("{INVALID_HOME}")]
     InvalidHome,
-    #[error("Nul character not allowed: {input}")]
+    #[error("path contains a NUL character: {input}")]
     InvalidPath { input: String },
 }
 
@@ -234,8 +234,18 @@ mod tests {
 
     #[test]
     fn lexical_paths_and_refusal_messages_match_the_oracle_dump() {
+        let mut mapped = 0;
         for (label, expected) in oracle::rows("state") {
             let label = label.unwrap();
+            // The recording words a NUL path in JVM text; Plainbase uses its own words around the same input.
+            let expected = match expected.strip_prefix("InvalidPathException:") {
+                Some(recorded) => {
+                    mapped += 1;
+                    let (_, input) = recorded.split_once(": ").unwrap();
+                    format!("InvalidPathException:path contains a NUL character: {input}")
+                }
+                None => expected,
+            };
             let (key, value) = label.split_once(':').unwrap();
             let actual = match resolve_state_paths(&env(key, value), Path::new("/launch/../cwd")) {
                 Ok(paths) => format!(
@@ -256,6 +266,7 @@ mod tests {
             };
             assert_eq!(actual, expected, "{label:?}");
         }
+        assert_eq!(mapped, 1);
     }
 
     #[test]

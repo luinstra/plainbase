@@ -74,7 +74,7 @@ impl Stage {
     // propagate it; `is_dirty` uses EXISTS and parses no stage.
     // Startup reconciliation reads `all()` before its per-page error handler, so a decode failure fails boot.
     // On the write path, `get` failures reach the HTTP 500 `internal_error` or MCP `internal` tool-error handler.
-    // In object mode, serve, reindex and adopt supply `dirtyPaths` closures over `all()` to hydration, which
+    // In object mode, serve, reindex and adopt supply `dirty_paths` closures over `all()` to hydration, which
     // propagates failures: serve refuses startup, adopt reports `adopt: <message>`, and reindex exits with status 1.
     pub fn value_of(name: &str) -> Option<Self> {
         Self::ENTRIES.into_iter().find(|stage| stage.name() == name)

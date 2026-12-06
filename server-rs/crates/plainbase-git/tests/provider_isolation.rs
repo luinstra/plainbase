@@ -481,7 +481,7 @@ fn a_same_branch_advance_after_update_ref_skips_the_live_index_sync_no_stale_rev
 // the fresh tip. HEAD advances out of band right after the no-op branch's write-tree (after the old-head capture); the
 // save's bytes equal the old head's tree.
 #[test]
-fn the_no_op_branch_raises_not_silent_no_op_when_head_advanced_out_of_band_after_capture_p2_3() {
+fn the_no_op_branch_raises_not_silent_no_op_when_head_advanced_out_of_band_after_capture() {
     let repo = GitRepo::new();
     let root = repo.root();
     let provider = provider_over(repo.executor(), root, repo.home());

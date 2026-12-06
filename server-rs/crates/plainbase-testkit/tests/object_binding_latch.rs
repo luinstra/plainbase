@@ -370,7 +370,7 @@ fn an_errored_list_page_publishes_no_generation_and_mints_no_proof_a_partial_man
 }
 
 #[test]
-fn an_object_roots_enabled_mirror_git_provider_is_never_asked_for_the_c4_absence_oracle_members_the_backend_gate()
+fn an_object_roots_enabled_mirror_git_provider_is_never_asked_for_the_absence_oracle_members_the_backend_gate()
 -> TestResult {
     let mut world = ObjectAbsenceWorld::new()?;
     let (bucket, _) = handbook()?;

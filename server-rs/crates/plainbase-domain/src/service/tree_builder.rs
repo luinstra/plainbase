@@ -820,7 +820,7 @@ mod tests {
                 page("range.md", "Range", Some("2026-13-45")),
                 // Impossible calendar date (Feb 30): real calendar validation must reject it.
                 page("impossible.md", "Impossible", Some("2026-02-30")),
-                // Expanded/signed ISO years LocalDate.parse accepts on its own: the shape gate must reject them.
+                // Expanded/signed ISO years, which a lenient ISO date parser accepts: the shape gate must reject them.
                 page("expanded.md", "Expanded", Some("+12020-08-30")),
                 page("signed.md", "Signed", Some("-2026-01-01")),
                 // Arbitrary frontmatter that must never surface on a tree node.

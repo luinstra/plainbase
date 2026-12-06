@@ -339,7 +339,7 @@ fn a_crash_between_restore_and_reconcile_is_recovered_via_the_fork_2_sentinel_on
 }
 
 #[test]
-fn husk_reap_a_the_rename_aside_mints_a_husk_and_the_reap_keeps_only_the_newest_husk_keep_count() {
+fn husk_reap_the_rename_aside_mints_a_husk_and_the_reap_keeps_only_the_newest_husk_keep_count() {
     let parent = temp_dir("plainbase-bundledr-native");
     let fake = Arc::new(FakeObjectStore::default());
 
@@ -413,7 +413,7 @@ fn husk_reap_a_the_rename_aside_mints_a_husk_and_the_reap_keeps_only_the_newest_
 }
 
 #[test]
-fn husk_reap_b_the_absent_git_clear_branch_bounds_legacy_husks_even_when_none_are_minted() {
+fn husk_reap_the_absent_git_clear_branch_bounds_legacy_husks_even_when_none_are_minted() {
     let parent = temp_dir("plainbase-bundledr-native");
     let fake = Arc::new(FakeObjectStore::default());
     let source_root = new_dir(parent.path(), "husk-b-source");

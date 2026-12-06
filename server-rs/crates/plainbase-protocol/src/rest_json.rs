@@ -135,9 +135,9 @@ impl DecodedFields {
 pub enum RequestDecodeError {
     #[error("Invalid JSON at UTF-16 offset {0}")]
     Syntax(usize),
-    #[error("Encountered an unknown key '{0}'")]
+    #[error("Unknown key '{0}'")]
     UnknownKey(String),
-    #[error("Field '{0}' is required but it was missing")]
+    #[error("Missing required field '{0}'")]
     MissingField(&'static str),
     #[error("Expected a string value for key '{0}'")]
     NotAString(&'static str),

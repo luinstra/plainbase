@@ -70,7 +70,7 @@ pub fn disposition_of(outcome: &WriteOutcome, proposed_hash: &str) -> ApplyDispo
             reason: format!("unsupported_edit: {field}"),
         },
         // Create-only. STABLE no-interpolation reasons: the raw path, url or reason is logged server-side
-        // (ProposalService.apply), never woven into the wire `status_reason`, so the golden stays deterministic and
+        // (`ProposalService::apply`), never woven into the wire `status_reason`, so the golden stays deterministic and
         // leak-free.
         WriteOutcome::AlreadyExists { .. } => ApplyDisposition::Failed {
             reason: "create_path_taken".to_owned(),
@@ -104,8 +104,7 @@ mod tests {
     }
 
     #[test]
-    fn the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip()
-     {
+    fn disposition_of_maps_written_conflict_and_already_exists_to_applied_conflicted_and_failed() {
         let proposed = format!("sha256:{}", "a".repeat(64));
         let current_hash = format!("sha256:{}", "b".repeat(64));
 
@@ -293,8 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn the_three_create_only_variants_map_to_a_stable_no_interpolation_create_failed_reason_c1_reachable()
-     {
+    fn the_three_create_only_variants_map_to_a_stable_no_interpolation_create_failed_reason() {
         let proposed = format!("sha256:{}", "a".repeat(64));
         let path = TreePath::require("guides/deploy.md").unwrap();
         // No interpolation: a varying path, url or reason does NOT change the wire `status_reason` (deterministic and

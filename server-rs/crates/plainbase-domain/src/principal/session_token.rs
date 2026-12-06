@@ -32,7 +32,7 @@ pub trait SessionTokenMinter: Send + Sync {
 /// The one place a cookie string becomes its `sessions` key.
 ///
 /// The raw SHA-256 is used, not a slow KDF: the session token is high-entropy random bytes, so a KDF buys
-/// nothing. The minter stores this hash at mint, and `SessionService.authenticate` hashes the raw cookie on read,
+/// nothing. The minter stores this hash at mint, and `SessionService::authenticate` hashes the raw cookie on read,
 /// so both keys are computed identically. The function lives in the domain because the framework-free service
 /// calls it.
 pub trait HashCookie: TokenSecretHasher {

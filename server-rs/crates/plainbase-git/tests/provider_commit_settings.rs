@@ -211,7 +211,7 @@ fn a_commit_on_a_detached_head_advances_the_detached_head_itself_not_a_branch() 
 // and update-ref plumbing must carry them, and the unborn create-compare-and-swap must expect the 64-zero object id. The
 // repo is initialized with --object-format=sha256 first, so the provider finds `.git` and skips its own init.
 #[test]
-fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughout_r6e() {
+fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughout() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     // The object format is fixed at init time.

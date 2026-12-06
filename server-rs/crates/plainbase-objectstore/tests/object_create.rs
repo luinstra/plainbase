@@ -39,8 +39,7 @@ fn assert_unreadable(result: CreateResult, expected_mutation: bool, expected_cau
 }
 
 #[test]
-fn q8a_create_the_put_threw_ambiguously_before_applying_and_get_confirms_absence_unreadable_false()
-{
+fn create_the_put_threw_ambiguously_before_applying_and_get_confirms_absence_unreadable_false() {
     let hybrid = HybridFixture::default();
     let path = path("q8a-create-not-landed.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
@@ -54,7 +53,7 @@ fn q8a_create_the_put_threw_ambiguously_before_applying_and_get_confirms_absence
 }
 
 #[test]
-fn q8a_create_the_put_and_disambiguating_get_both_fail_outcome_unknown_with_mutation_retained() {
+fn create_the_put_and_disambiguating_get_both_fail_outcome_unknown_with_mutation_retained() {
     let hybrid = HybridFixture::default();
     let path = path("q8a-create-unknown.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
@@ -76,7 +75,7 @@ fn q8a_create_the_put_and_disambiguating_get_both_fail_outcome_unknown_with_muta
 }
 
 #[test]
-fn q8a_create_the_put_lands_before_its_ambiguous_failure_created_and_mirror_apply_completes() {
+fn create_the_put_lands_before_its_ambiguous_failure_created_and_mirror_apply_completes() {
     let hybrid = HybridFixture::default();
     let path = path("q8a-create-landed.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
@@ -96,8 +95,8 @@ fn q8a_create_the_put_lands_before_its_ambiguous_failure_created_and_mirror_appl
 }
 
 #[test]
-fn q8a_create_another_generation_wins_after_the_ambiguous_failure_exists_and_mirror_heals_to_authority()
- {
+fn create_another_generation_wins_after_the_ambiguous_failure_exists_and_mirror_heals_to_authority()
+{
     let hybrid = HybridFixture::default();
     let path = path("q8a-create-external-winner.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
@@ -119,7 +118,7 @@ fn q8a_create_another_generation_wins_after_the_ambiguous_failure_exists_and_mir
 }
 
 #[test]
-fn q8c_unconditional_write_two_definitive_failures_exhaust_the_single_retry_and_leave_both_stores_unchanged()
+fn unconditional_write_two_definitive_failures_exhaust_the_single_retry_and_leave_both_stores_unchanged()
  {
     let hybrid = HybridFixture::default();
     let path = path("q8c-retry-exhausted.md");
@@ -139,8 +138,7 @@ fn q8c_unconditional_write_two_definitive_failures_exhaust_the_single_retry_and_
 }
 
 #[test]
-fn q8b_create_twin_post_create_put_mirror_write_failure_unreadable_target_mutated_true_no_map_entry_tagged_mark_retained_the_c2_field_used()
- {
+fn a_create_whose_mirror_write_fails_is_unreadable_mutated_durable_but_unmirrored_with_no_etag() {
     let hybrid = HybridFixture::default();
     let path = path("q8b-create.md");
     hybrid.mirror_atomics.fail_always();
@@ -152,7 +150,7 @@ fn q8b_create_twin_post_create_put_mirror_write_failure_unreadable_target_mutate
 }
 
 #[test]
-fn q8c_the_audit_head_runs_exactly_once_per_write_call_drift_logs_a_warn_and_never_gates_a_null_or_a_throwing_head_still_lets_the_unconditional_put_land()
+fn the_audit_head_runs_exactly_once_per_write_call_drift_logs_a_warn_and_never_gates_a_null_or_a_throwing_head_still_lets_the_unconditional_put_land()
  {
     let hybrid = HybridFixture::default();
     let target = path("q8c-write.md");
@@ -189,7 +187,7 @@ fn q8c_the_audit_head_runs_exactly_once_per_write_call_drift_logs_a_warn_and_nev
 }
 
 #[test]
-fn create_family_nfc_collision_close_codex_r2_a_q8b_durable_but_unmirrored_create_resolves_to_exists_on_retry_via_the_exact_key_if_absent_put_412_get_heal_keeping_exactly_one_bucket_key_and_healing_the_mirror_no_dirty_paths_pre_heal_needed_opus_r3()
+fn create_family_nfc_collision_close_durable_but_unmirrored_create_resolves_to_exists_on_retry_via_the_exact_key_if_absent_put_412_get_heal_keeping_exactly_one_bucket_key_and_healing_the_mirror_no_dirty_paths_pre_heal_needed()
  {
     let hybrid = HybridFixture::default();
     let path = path("collide.md");
@@ -216,7 +214,7 @@ fn create_family_nfc_collision_close_codex_r2_a_q8b_durable_but_unmirrored_creat
 }
 
 #[test]
-fn create_family_nfc_collision_close_write_asset_exclusive_twin_a_q8b_durable_but_unmirrored_asset_resolves_to_exists_on_retry_one_bucket_key_via_the_same_if_absent_412_get_heal_path()
+fn create_family_nfc_collision_close_write_asset_exclusive_twin_a_durable_but_unmirrored_asset_resolves_to_exists_on_retry_one_bucket_key_via_the_same_if_absent_412_get_heal_path()
  {
     let hybrid = HybridFixture::default();
     fs::create_dir_all(hybrid.mirror_root.join("folder")).unwrap();
@@ -247,7 +245,7 @@ fn create_family_nfc_collision_close_write_asset_exclusive_twin_a_q8b_durable_bu
 }
 
 #[test]
-fn clean_create_is_network_light_opus_r3_a_fresh_create_exclusive_with_the_path_already_write_ahead_marked_dirty_exactly_as_write_pipeline_create_does_before_calling_it_issues_exactly_one_put_and_zero_get_head_list_locks_out_any_dirty_paths_gated_read_back_regression()
+fn clean_create_is_network_light_a_fresh_create_exclusive_with_the_path_already_write_ahead_marked_dirty_exactly_as_write_pipeline_create_does_before_calling_it_issues_exactly_one_put_and_zero_get_head_list_locks_out_any_dirty_paths_gated_read_back_regression()
  {
     let hybrid = HybridFixture::default();
     let path = path("fresh.md");
@@ -267,7 +265,7 @@ fn clean_create_is_network_light_opus_r3_a_fresh_create_exclusive_with_the_path_
 }
 
 #[test]
-fn finding_6_recovery_on_create_a_create_over_a_path_whose_mirror_file_was_deleted_but_whose_mirror_state_entry_survived_eagerly_heals_from_the_bucket_first_then_returns_exists_one_key()
+fn recovery_on_create_a_create_over_a_path_whose_mirror_file_was_deleted_but_whose_mirror_state_entry_survived_eagerly_heals_from_the_bucket_first_then_returns_exists_one_key()
  {
     let hybrid = HybridFixture::default();
     let path = path("recovered.md");

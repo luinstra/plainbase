@@ -56,7 +56,7 @@ pub enum ProtocolWireError {
 impl fmt::Display for ProtocolWireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidLimit => f.write_str("Failed requirement."),
+            Self::InvalidLimit => f.write_str("Local protocol frame limit is too small"),
             Self::TooLarge(error) => error.fmt(f),
         }
     }

@@ -15,8 +15,10 @@ use crate::service::{RootStoreError, RootUnavailable};
 /// **Which failures are even candidates** is derived from what a ROOTED call can collaborate with, never from a blanket
 /// catch (which is exactly what would launder a bug into "the disk is gone"):
 ///  - the content store's filesystem surface raises an IO error;
-///  - every history call is `git -C <workTree>`, so a work tree that vanished exits non-zero and raises a
-///    `HistoryCommandException` (the port's own type, which is WHY it lives in the domain).
+///  - history work-tree commands run as `git -C <work tree>`, so once the work tree vanished they exit non-zero,
+///    and a call that reports the failure raises a `HistoryCommandException` (the port's own type, which is WHY it
+///    lives in the domain). Reads that fold a failed command into `None` or `false`, such as `current_head`, raise
+///    nothing.
 ///
 /// A store call that has ALREADY classified itself (the store's own mark-then-fail) arrives as `RootUnavailable` and
 /// is not a candidate: it is marked, and there is nothing left to decide.

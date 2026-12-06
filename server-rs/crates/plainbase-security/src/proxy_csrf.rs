@@ -18,10 +18,10 @@ const NONCE_BYTES: usize = 16;
 const MAC_BYTES: usize = 32; // HMAC-SHA256 output.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("Empty key")]
+#[error("the proxy CSRF key is empty")]
 pub struct ProxyCsrfError;
 
-/// Stateless proxy-mode double-submit CSRF: base64url(nonce16 || HMAC-SHA256(serverKey, nonce16)).
+/// Stateless proxy-mode double-submit CSRF: base64url(nonce16 || HMAC-SHA256(server key, nonce16)).
 /// Proxy identity is reasserted on each request, so there is no app session to bind a synchronizer token to.
 /// Store no session row: set the token as the readable (HttpOnly=false) pb_proxy_csrf cookie and echo it
 /// as X-CSRF-Token. Same-origin policy prevents another origin reading the cookie to echo it; the HMAC
@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_base64_value_false_never_an_unhandled_exception_minor_fold_in() {
+    fn a_malformed_base64_value_false_never_an_unhandled_exception() {
         let csrf = csrf();
         assert!(!csrf.validate(Some("not valid base64 !!!"), Some("not valid base64 !!!")));
         // Valid base64 of the wrong decoded length must fail cleanly too.
@@ -245,6 +245,6 @@ mod tests {
     fn empty_key_is_rejected_at_construction() {
         let error = ProxyCsrf::new(vec![]).unwrap_err();
         assert_eq!(error, ProxyCsrfError);
-        assert_eq!(error.to_string(), "Empty key");
+        assert_eq!(error.to_string(), "the proxy CSRF key is empty");
     }
 }

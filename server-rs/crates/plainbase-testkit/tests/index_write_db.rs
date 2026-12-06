@@ -139,7 +139,7 @@ fn h4_witnessed_apply_proofs_write_lock_hold() -> TestResult {
 }
 
 #[test]
-fn c2_tombstone_refused_spot_check() -> TestResult {
+fn tombstone_refused_spot_check() -> TestResult {
     let seed = Seed::new(N)?;
     // The refused bind contends with a surviving batch (H2) and with a batch of stale per-cover proofs (H3a).
     let mut failures = Vec::new();

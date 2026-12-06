@@ -22,10 +22,9 @@ const MAX_LENGTH: usize = 32;
 /// to maintain. `/v2` is NOT one of them: it is a perfectly legal slug, closed instead by [`ReservedSegments`]'s
 /// `v[0-9]+` rule, which is a shape too and so needs no list either.
 ///
-/// A tight slug is NOT the same thing as an inert HOCON key, and the difference is a real bug we shipped
-/// into review: `include` satisfies this regex and is also a HOCON directive. The writer therefore QUOTES
-/// the key (`ManagedRootsFile.serialize`) rather than the name banning a reserved word, because the ban
-/// list is the format's, it can grow, and it is not this type's business to track it.
+/// A tight slug is still not trusted as a config key: the writer QUOTES every root-name key
+/// (`ManagedRootsFile::serialize`) rather than this type banning words, because key rules belong to the file
+/// format and are not this type's business to track.
 ///
 /// [`ReservedSegments`] is the same argument applied to the product's own word list, and it is why the rules
 /// that make a name UNPARSEABLE live here while the rules that only refuse a NEW registration (the word list,

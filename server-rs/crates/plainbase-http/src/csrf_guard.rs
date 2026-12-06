@@ -168,7 +168,7 @@ impl CsrfGuard {
 fn token_matches(presented: &[u8], expected: &[u8]) -> bool {
     let same_length = presented.len() == expected.len();
     let expected = if expected.is_empty() { &[0] } else { expected };
-    // Like MessageDigest.isEqual, use the first stored byte wherever the presented input extends past it.
+    // Use the first stored byte wherever the presented input extends past the stored token.
     let bytes_match = presented
         .chunks(32)
         .enumerate()

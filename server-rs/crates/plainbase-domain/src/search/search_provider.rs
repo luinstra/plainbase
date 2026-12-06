@@ -86,7 +86,7 @@ pub trait SearchProvider: Send + Sync {
         retired: Option<IndexSet<RootedPageId>>,
     ) -> Result<(), RebuildError>;
 
-    /// The engine's own record of what it has indexed: the diff base for `SearchIndexer.sync`. Root rides the
+    /// The engine's own record of what it has indexed: the diff base for `SearchIndexer::sync`. Root rides the
     /// `RootedPageId` key; the value carries the change-detection payload. Diffing against this instead of a separate
     /// checkpoint is what makes the first sync after startup reconcile downtime drift and a deleted engine database
     /// self-heal (empty state means a full upsert).

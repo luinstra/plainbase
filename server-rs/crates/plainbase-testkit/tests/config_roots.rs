@@ -525,8 +525,7 @@ fn explicit_main_history_and_the_legacy_git_switch_cannot_contradict_each_other(
 }
 
 #[test]
-fn an_explicit_roots_block_combined_with_storage_backend_object_is_a_boot_error_d10() -> TestResult
-{
+fn an_explicit_roots_block_combined_with_storage_backend_object_is_a_boot_error() -> TestResult {
     let error = DataDir::new(Some("[roots.docs]\npath = \"/roots/m\"\n"))?
         .with_env(&[
             ("PLAINBASE_STORAGE_BACKEND", "object"),
@@ -552,7 +551,7 @@ fn an_explicit_roots_block_combined_with_storage_backend_object_is_a_boot_error_
 // --- warnings --------------------------------------------------------------------------------------
 
 #[test]
-fn an_explicit_block_with_an_explicitly_set_content_dir_warns_that_the_legacy_key_is_ignored_d11()
+fn an_explicit_block_with_an_explicitly_set_content_dir_warns_that_the_legacy_key_is_ignored()
 -> TestResult {
     let data = DataDir::new(Some("[roots.docs]\npath = \"/roots/m\"\n"))?
         .with_env(&[("CONTENT_DIR", "/roots/legacy")]);
@@ -569,7 +568,7 @@ fn an_explicit_block_with_an_explicitly_set_content_dir_warns_that_the_legacy_ke
 }
 
 #[test]
-fn the_c1_unserved_extras_warning_is_retired_extras_are_served_now_so_warning_about_them_would_be_a_lie()
+fn the_unserved_extras_warning_is_retired_extras_are_served_now_so_warning_about_them_would_be_a_lie()
 -> TestResult {
     let data = DataDir::new(Some(
         "[roots.docs]\npath = \"/roots/m\"\n\n[roots.memoria]\npath = \"/roots/mem\"\n\n[roots.notes]\npath = \"/roots/n\"\n",
@@ -595,7 +594,7 @@ fn a_synthesized_legacy_config_emits_no_roots_warnings_even_with_content_dir_set
 }
 
 #[test]
-fn the_c1_dormant_knob_warning_is_retired_editable_history_are_enforced_now() -> TestResult {
+fn the_dormant_knob_warning_is_retired_editable_history_are_enforced_now() -> TestResult {
     let data = DataDir::new(Some(
         "[roots.docs]\npath = \"/roots/m\"\neditable = false\n",
     ))?;
@@ -836,7 +835,7 @@ fn merging_managed_extras_preserves_the_primary_roots_declared_rank() -> TestRes
 }
 
 #[test]
-fn b_a_hand_declared_root_at_a_high_line_number_still_outranks_a_cli_added_root_at_a_low_one()
+fn a_hand_declared_root_at_a_high_line_number_still_outranks_a_cli_added_root_at_a_low_one()
 -> TestResult {
     // A sort by line number across both files gets this backwards: zebra sits deep in plainbase.toml while notes
     // sits at the top of roots.toml, so that sort would rank the managed notes first. Order is compared within a
@@ -854,7 +853,7 @@ fn b_a_hand_declared_root_at_a_high_line_number_still_outranks_a_cli_added_root_
 }
 
 #[test]
-fn c_adding_a_root_leaves_the_relative_rank_of_every_existing_root_unchanged_and_the_newcomer_lands_last()
+fn adding_a_root_leaves_the_relative_rank_of_every_existing_root_unchanged_and_the_newcomer_lands_last()
 -> TestResult {
     // The managed files come from the real writer, not hand-written text: the writer keeps the roots in the order
     // it is given, so a hand-written fixture would test the fixture. Adding a root appends it last; aardvark sorts
@@ -891,7 +890,7 @@ fn c_adding_a_root_leaves_the_relative_rank_of_every_existing_root_unchanged_and
 }
 
 #[test]
-fn c2_removing_a_root_preserves_the_survivors_relative_order() -> TestResult {
+fn removing_a_root_preserves_the_survivors_relative_order() -> TestResult {
     let all = [
         managed_root("alpha")?,
         managed_root("beta")?,

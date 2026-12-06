@@ -89,38 +89,38 @@ pub struct QuoteCaptureFields {
     pub heading_path: HeadingPath,
 }
 
-/// Why [`QuoteCapture::new`] or [`QuoteCapture::at`] refused a capture. Each rule keeps the Plainbase 0.7 message.
+/// Why [`QuoteCapture::new`] or [`QuoteCapture::at`] refused a capture.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum QuoteCaptureError {
     #[error(transparent)]
     Heading(#[from] super::EntryError),
     /// The quote is empty or longer than `AnchorLimits::MAX_QUOTE_BYTES`.
-    #[error("Failed requirement.")]
+    #[error("quote is empty or longer than {max} bytes", max = AnchorLimits::MAX_QUOTE_BYTES)]
     QuoteSize,
     /// The prefix is longer than `AnchorLimits::MAX_CONTEXT_BYTES`.
-    #[error("Failed requirement.")]
+    #[error("prefix is longer than {max} bytes", max = AnchorLimits::MAX_CONTEXT_BYTES)]
     PrefixSize,
     /// The suffix is longer than `AnchorLimits::MAX_CONTEXT_BYTES`.
-    #[error("Failed requirement.")]
+    #[error("suffix is longer than {max} bytes", max = AnchorLimits::MAX_CONTEXT_BYTES)]
     SuffixSize,
     /// The offsets are not `0 <= body_start <= byte_start <= byte_end`.
-    #[error("Failed requirement.")]
+    #[error("quote offsets are negative or out of order")]
     Offsets,
     /// `byte_end - byte_start` is not the quote's byte length.
-    #[error("Failed requirement.")]
+    #[error("quote offsets do not span the quote's byte length")]
     Span,
     /// The line is below 1.
-    #[error("Failed requirement.")]
+    #[error("line must be 1 or more")]
     Line,
-    /// `at`: the range is empty or reaches past `raw`.
-    #[error("Failed requirement.")]
+    /// `at`: the range is empty or reversed, or reaches past `raw`.
+    #[error("capture range is empty, reversed or past the end of the page")]
     Range,
     /// `at`: the range starts before the body.
-    #[error("Failed requirement.")]
+    #[error("capture range starts before the page body")]
     BeforeBody,
     /// `at`: a captured slice is not strict UTF-8. The message names the length of the first malformed sequence, as
     /// `compat::decode_to_string_strict` measures it.
-    #[error("Input length = {input_length}")]
+    #[error("captured text is not valid UTF-8 (malformed sequence length {input_length})")]
     Malformed { input_length: usize },
 }
 
@@ -491,7 +491,12 @@ mod tests {
                 QuoteCaptureError::Malformed { input_length },
                 "{bytes:02X?}"
             );
-            assert_eq!(error.to_string(), format!("Input length = {input_length}"));
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "captured text is not valid UTF-8 (malformed sequence length {input_length})"
+                )
+            );
         }
     }
 
@@ -584,6 +589,7 @@ mod tests {
         let at = |start, end| QuoteCapture::at(raw, start, end, &[], AnchorSelection::Narrowed);
         assert_eq!(at(10, 10), Err(QuoteCaptureError::Range));
         assert_eq!(at(10, 15), Err(QuoteCaptureError::Range));
+        assert_eq!(at(12, 11), Err(QuoteCaptureError::Range));
         assert_eq!(at(9, 11), Err(QuoteCaptureError::BeforeBody));
         assert_eq!(at(10, 14).map(|it| it.fields().body_start), Ok(10));
     }

@@ -624,8 +624,8 @@ fn a_malformed_operator_file_boolean_is_refused() -> TestResult {
 // Storage: a strict backend parse, and the required object-mode keys with their exact messages.
 
 #[test]
-fn storage_backend_defaults_to_local_with_the_q9_defaults_region_auto_no_prefix_path_style_60s_poll()
--> TestResult {
+fn storage_backend_defaults_to_local_with_region_auto_no_prefix_path_style_60s_poll() -> TestResult
+{
     let storage = from_env(&config_test_env(&[]))?.storage;
     assert_eq!(storage.backend, StorageBackend::Local);
     assert_eq!(storage.region, "auto");
@@ -975,7 +975,7 @@ fn local_mode_tracks_ignored_object_settings_by_their_toml_key_path() -> TestRes
 }
 
 #[test]
-fn content_dir_source_tracks_env_over_file_over_default_q10() -> TestResult {
+fn content_dir_source_tracks_env_over_file_over_default() -> TestResult {
     assert_eq!(
         from_env(&config_test_env(&[("CONTENT_DIR", "/tmp/pb-env-tree")]))?.content_dir_source,
         ConfigSource::Env
@@ -1040,7 +1040,7 @@ fn an_http_object_endpoint_is_refused_cleartext_sig_v4_unless_the_insecure_overr
 }
 
 #[test]
-fn require_content_dir_in_object_mode_ignores_the_directory_and_validates_the_q9_matrix_instead()
+fn require_content_dir_in_object_mode_ignores_the_directory_and_validates_the_object_storage_keys_instead()
 -> TestResult {
     // A CONTENT_DIR that does not exist must not fail in object mode, where it is ignored...
     ConfigBootInspector::require_content_dir(&from_env(&object_env(&[(

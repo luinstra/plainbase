@@ -127,7 +127,7 @@ impl LocalContentStore {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
                         tracing::warn!(
-                            "ATOMIC_MOVE unsupported for {path}; falling back to copy+delete (non-atomic)"
+                            "atomic rename unsupported for {path}; falling back to copy+delete (non-atomic)"
                         );
                         if let Err(error) = self.atomics.copy_replace(tmp, &target) {
                             // Copy may have truncated the target. Keep the journal so reconciliation
@@ -267,22 +267,22 @@ impl LocalContentStore {
                 {
                     Err(path_io_error(target, error))
                 }
-                // OS link errors and unsupported-operation errors select the fallback,
-                // rather than claiming root loss.
-                Err(_) if asset => {
+                // Other OS link errors and unsupported-operation errors fail an asset closed and send a
+                // page to the fallback, rather than claiming root loss.
+                Err(error) if asset => {
                     // Assets have no dirty-page recovery. An empty reservation could wedge uploads forever.
                     tracing::warn!(
-                        "createLink unavailable for asset {path}; failing closed (no reserve-then-move)"
+                        "hard link failed for asset {path}: {error}; failing closed (no reserve-then-move)"
                     );
-                    Ok(CreateResult::unreadable(
-                        "hardlink unavailable on this filesystem; asset write fails closed",
-                    ))
+                    Ok(CreateResult::unreadable(format!(
+                        "hard link failed: {error}; asset write fails closed"
+                    )))
                 }
-                Err(_) => {
+                Err(error) => {
                     // Pages can self-heal an empty reservation after a crash: rebuild indexes it and
                     // reconciliation drift-skips the stale intent, whose expected hash differs.
                     tracing::warn!(
-                        "createLink unsupported for {path}; falling back to reserve-then-move"
+                        "hard link failed for {path}: {error}; falling back to reserve-then-move"
                     );
                     self.reserve_then_move(path, target, bytes, hasher)
                 }
@@ -355,7 +355,7 @@ impl LocalContentStore {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
                 // Non-atomic filesystems rely on the pre-write intent log to reconcile interrupted copies.
                 tracing::warn!(
-                    "ATOMIC_MOVE unsupported for {path}; falling back to copy+delete (non-atomic)"
+                    "atomic rename unsupported for {path}; falling back to copy+delete (non-atomic)"
                 );
                 self.atomics
                     .copy_replace(tmp, target)
@@ -797,8 +797,10 @@ mod tests {
                 &hash,
             )
             .unwrap();
+        // Every link error except AlreadyExists that carries an OS code or is Unsupported (this fixture's)
+        // lands here, so the cause names the error rather than guessing at it.
         assert!(
-            matches!(result, CreateResult::Unreadable { cause, .. } if cause.contains("hardlink unavailable"))
+            matches!(result, CreateResult::Unreadable { cause, .. } if cause == "hard link failed: no hardlinks; asset write fails closed")
         );
         assert!(!root.path().join("page/img.png").exists());
         assert_eq!(residue(&root.path().join("page")), 0);
