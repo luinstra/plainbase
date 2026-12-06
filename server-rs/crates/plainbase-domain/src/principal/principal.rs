@@ -13,7 +13,7 @@ pub enum Principal {
 /// A built-in or proxy-asserted human. `issuer` and `external_id` name the source and the user (for example
 /// `builtin` and a user id, or `proxy` and an SSO subject), the key the role table uses.
 ///
-/// The `(issuer, externalId)` pair rides from day one so SSO is an addition, not a migration.
+/// The `(issuer, external_id)` pair rides from day one so SSO is an addition, not a migration.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Human {
     pub issuer: String,

@@ -1,4 +1,4 @@
--- The GIT absence oracle's checkpoint (C4), one per eligible local root: the last HEAD whose committed
+-- The GIT absence oracle's checkpoint, one per eligible local root: the last HEAD whose committed
 -- deletions this root has already reaped (or recorded a baseline against).
 --
 -- **No row = no oracle** for that root. Absence of a baseline is itself a fail-closed arm: the first

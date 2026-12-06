@@ -1,7 +1,8 @@
--- Subject → role table (Phase 4, chunk A3): the authZ choke point's role source for a human/agent identity.
+-- Subject → role table: the authorization choke point's role source for a human identity. An agent's role
+-- comes from its token's `api_tokens.mode` instead, so a row here for an agent subject has no effect.
 -- App state (security truth) — NEVER disposable search.db (ADR-0004). Landed by 5.sqm (v5 -> v6).
 --
--- `(issuer, external_id)` is the SAME identity key the A2 api_tokens row uses (a Human's login subject, or an
+-- `(issuer, external_id)` is a Human's login subject; the api_tokens row uses the same key shape (for an
 -- agent token's issuer='agent'/external_id=id). `role` is the Role enum NAME (VIEWER/EDITOR/ADMIN) — the
 -- repository maps it via `Role::value_of` at its boundary (like `AgentMode`). The role×action MATRIX is hardcoded
 -- in PolicyService, never data-driven from this table (the non-escalation guarantee): this table stores
@@ -17,19 +18,19 @@ CREATE TABLE subject_role (
   PRIMARY KEY (issuer, external_id)
 );
 
--- The role lookup every `PolicyService` check runs per mutating/read request: the role for an identity, or no row (→ default deny).
+-- The role lookup `PolicyService` runs for a human principal: the role for an identity, or no row (→ default deny).
 selectByIdentity:
 SELECT *
 FROM subject_role
 WHERE issuer = :issuer AND external_id = :externalId;
 
--- Idempotent insert-or-replace — the A4b admin UI's grant/regrant write, and the test seeding path.
+-- Idempotent insert-or-replace: the admin grant/regrant write, and the test seeding path.
 upsert:
 INSERT INTO subject_role(issuer, external_id, role, created_at)
 VALUES (:issuer, :externalId, :role, :createdAt)
 ON CONFLICT(issuer, external_id) DO UPDATE SET role = excluded.role;
 
--- The future A4b list surface.
+-- The admin role list surface.
 selectAll:
 SELECT *
 FROM subject_role

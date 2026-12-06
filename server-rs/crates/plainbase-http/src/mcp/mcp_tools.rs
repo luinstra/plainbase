@@ -122,7 +122,7 @@ fn id_schema(description: &str) -> Value {
 
 // Only id is required. A bare id in multiple roots yields ambiguous_page_id and candidate roots;
 // a malformed retry slug yields invalid_root. Root names are public and reads mint no write audit,
-// so this disambiguator is permitted on a connect-authenticated read.
+// so this disambiguator is permitted on any authenticated read.
 fn page_id_schema(description: &str) -> Value {
     tool_schema(
         json!({
@@ -139,7 +139,7 @@ fn page_id_schema(description: &str) -> Value {
 pub fn search_schema() -> Value {
     tool_schema(
         json!({
-            "q": string_property("The search query (the PB-SEARCH-1 §A1 grammar)."),
+            "q": string_property("The search query."),
             "limit": string_property("Maximum number of hits to return (optional; the server validates the range)."),
             "offset": string_property("Result offset for pagination (optional).")
         }),
@@ -287,7 +287,8 @@ mod tests {
         for absent in inventory["absent"].as_array().unwrap() {
             assert!(!McpTools::ALL.contains(&absent.as_str().unwrap()));
         }
-        // Literals recorded from Plainbase 0.7's tests, independent of this module and the schema oracle.
+        // Literals recorded from Plainbase 0.7's tests, independent of this module and the schema oracle. The search
+        // description has since dropped a planning reference.
         let page_schema = frozen_schema(
             r#"{
                 "id":{"type":"string","description":"The canonical-shape page UUID."},
@@ -300,7 +301,7 @@ mod tests {
                 "search",
                 frozen_schema(
                     r#"{
-                "q":{"type":"string","description":"The search query (the PB-SEARCH-1 §A1 grammar)."},
+                "q":{"type":"string","description":"The search query."},
                 "limit":{"type":"string","description":"Maximum number of hits to return (optional; the server validates the range)."},
                 "offset":{"type":"string","description":"Result offset for pagination (optional)."}
             }"#,

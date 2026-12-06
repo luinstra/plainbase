@@ -26,7 +26,7 @@ fn the_reindex_endpoint_produces_a_freshly_generation_swapped_index_409s_a_concu
 }
 
 #[test]
-fn the_plainbase_reindex_cli_exits_0_2_prints_the_exact_summary_and_refuses_to_run_under_a_server_s_data_dir_lock_criterion_14()
+fn the_plainbase_reindex_cli_exits_0_2_prints_the_exact_summary_and_refuses_to_run_under_a_server_s_data_dir_lock()
 -> Result<(), BoxError> {
     let selection = "reindex_command";
     let mut command = cargo_suite("plainbase-testkit", &["--test", "reindex_command"]);
@@ -52,7 +52,7 @@ fn the_plainbase_reindex_cli_exits_0_2_prints_the_exact_summary_and_refuses_to_r
     not(target_os = "linux"),
     ignore = "requires the Linux filesystem watcher"
 )]
-fn criterion_7_a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_watcher_linux_only()
+fn a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_watcher_linux_only()
 -> Result<(), BoxError> {
     let demo_docs = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

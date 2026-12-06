@@ -111,7 +111,7 @@ impl ReservedSegments {
     pub const PREFIXES: &'static [&'static str] = &["pb-", "plainbase-"];
 
     /// Whether `name` may not be registered as a root: a reserved word (whole-name match), a reserved prefix
-    /// (`startsWith`), or the version shape (whole-string match, see [`is_version_shape`]).
+    /// (`starts_with`), or the version shape (whole-string match, see [`is_version_shape`]).
     pub fn is_reserved(name: &RootName) -> bool {
         let value = name.value();
         WORDS.contains(value)
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn a_name_that_merely_starts_with_a_stem_is_not_reserved_the_prefix_rule_needs_the_hyphen() {
-        // Without these the prefix rows pass under a bare `startsWith("pb")`, which would eat every root name
+        // Without these the prefix rows pass under a bare `starts_with("pb")`, which would eat every root name
         // beginning with those letters.
         assert!(!reserved("pbx"));
         assert!(!reserved("pbdocs"));
@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn a_name_that_merely_starts_with_v_is_not_reserved_the_version_rule_needs_the_digits_and_nothing_after()
      {
-        // Without these the version rows pass under a bare `startsWith("v")`, which would eat every root name
+        // Without these the version rows pass under a bare `starts_with("v")`, which would eat every root name
         // beginning with that letter.
         assert!(!reserved("vector"));
         assert!(!reserved("v1x"));

@@ -1,4 +1,4 @@
--- WHERE each root points, and whether we believe it (C3).
+-- WHERE each root points, and whether we believe it.
 --
 -- A root's NAME is not its identity. Its BINDING is: the local path, or the endpoint|bucket|prefix of its
 -- bucket. ONE mechanism, both backends - there is no separate `object_binding` table - because the hole is

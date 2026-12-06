@@ -573,7 +573,7 @@ fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError
         }),
         _ => {
             return Err(StoreError::new(format!(
-                "No enum constant IdentityIssue.Kind.{kind}"
+                "unknown IdentityIssue kind '{kind}'"
             )));
         }
     })
@@ -833,7 +833,7 @@ mod tests {
         )
     }
     fn live_path(repo: &SqliteIdMapRepository, id: PageId) -> Option<RootedPath> {
-        // Same single-claimant test helper as MultiRootRestHarness.livePathOf.
+        // The same single-claimant rule as the testkit's `live_path_of` helper.
         let roots = repo.roots_holding_id(id).unwrap();
         (roots.len() == 1)
             .then(|| repo.binding_in_root(&roots[0], id).unwrap().map(|b| b.path))
@@ -1238,7 +1238,7 @@ mod tests {
     }
 
     #[test]
-    fn per_root_identity_c5_the_same_relative_path_under_another_root_leaves_both_bindings_live_no_cross_root_supersede()
+    fn per_root_identity_the_same_relative_path_under_another_root_leaves_both_bindings_live_no_cross_root_supersede()
      {
         let f = Fixture::new();
         let mirrored = path("extra", &a().path.value());
@@ -1843,8 +1843,8 @@ mod tests {
                 .unwrap();
         }
 
-        /// `(observation_id, binding_epoch)` through the labeled query. `query_row` fails on no row, as `executeAsOne`
-        /// does, but takes the first of several; the root primary key rules out a second row.
+        /// `(observation_id, binding_epoch)` through the labeled query. `query_row` fails on no row but takes the first
+        /// of several; the root primary key rules out a second row.
         fn observation_and_epoch(&self, root: &RootName) -> (i64, i64) {
             self.repo
                 .db
@@ -1996,7 +1996,7 @@ mod tests {
         let none = Supersession::none();
         let both: HashSet<_> = [RootName::PRIMARY, extra].into_iter().collect();
 
-        // X lives in BOTH roots: rootsHoldingId returns both, a state UNIQUE(id) made unreachable.
+        // X lives in BOTH roots: `roots_holding_id` returns both, a state UNIQUE(id) made unreachable.
         f.repo.bind(&p_a, x, false, &none).unwrap();
         f.repo.bind(&p_b, x, false, &none).unwrap();
         assert_eq!(
@@ -2094,9 +2094,9 @@ mod tests {
     #[test]
     fn a_cross_root_duplicate_id_survives_displacement_and_reclaim() {
         // A real dual-root duplicate must survive, not be silently wiped. The root-scoped reads and the incumbent
-        // guard fail loudly on the first mis-scoped duplicate, while a global unbind-stale or unretire succeeds and
-        // destroys silently, so a test that only checks for One or for no error passes a half-scoped change. This
-        // one builds the duplicate and asserts its survival.
+        // guard fail loudly on the first mis-scoped duplicate, while a stale sweep or tombstone reclaim that ignored
+        // the root would succeed and destroy the other root's copy silently, so a test that only checks for One or
+        // for no error passes a half-scoped change. This one builds the duplicate and asserts its survival.
         let f = Fixture::new();
         let main = RootName::PRIMARY;
         let extra = RootName::require("extra").unwrap();

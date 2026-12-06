@@ -162,7 +162,7 @@ impl<'a> ObjectMirrorFiles<'a> {
             written.and(closed)?;
             match self.atomics.atomic_move(&tmp, &target) {
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                    tracing::warn!("ATOMIC_MOVE unsupported for '{raw_relative}'; falling back to copy+delete (non-atomic)");
+                    tracing::warn!("atomic rename unsupported for '{raw_relative}'; falling back to copy+delete (non-atomic)");
                     self.atomics.copy_replace(&tmp, &target)
                 }
                 result => result,

@@ -11,14 +11,14 @@
   "bad_epochs": [["real", "1.5", 0], ["integer", "-1", -1], ["integer", "9223372036854775807", 9223372036854775807]],
   "mismatches": ["swapped", "missing", "unmaterialized", "extra", "tombstone"],
   "bad_issues": [
-    ["kind = 'duplicate_id'", "No enum constant IdentityIssue.Kind.duplicate_id"],
-    ["kind = 'UNKNOWN'", "No enum constant IdentityIssue.Kind.UNKNOWN"],
+    ["kind = 'duplicate_id'", "unknown IdentityIssue kind 'duplicate_id'"],
+    ["kind = 'UNKNOWN'", "unknown IdentityIssue kind 'UNKNOWN'"],
     ["kind = 'DUPLICATE_ID'", "DUPLICATE_ID issue has no page_id"],
     ["kind = 'PATH_COLLISION'", "PATH_COLLISION issue has no other_path"],
     ["kind = 'PATH_SLUG_COLLISION'", "PATH_SLUG_COLLISION issue has no other_path"],
     ["kind = 'REDIRECT_CONFLICT', message = NULL", "REDIRECT_CONFLICT issue has no message"],
     ["message = NULL", "PATCH_REFUSED issue has no message"],
-    ["page_id = x'01'", "Expected exactly 16 bytes"],
+    ["page_id = x'01'", "expected 16 UUID bytes, found 1"],
     ["root = 'INVALID/'", "not a valid root name"],
     ["path = '/invalid'", "not a valid content-relative path"]
   ]

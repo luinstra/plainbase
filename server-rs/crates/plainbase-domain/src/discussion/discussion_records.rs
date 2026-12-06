@@ -26,11 +26,11 @@ pub struct DiscussionRecordFields {
     pub extras: FrontmatterExtras,
 }
 
-/// Why a [`DiscussionRecord`] was refused, with the Plainbase 0.7 message.
+/// Why a [`DiscussionRecord`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DiscussionRecordError {
     /// A page anchor carries a reattachment.
-    #[error("Failed requirement.")]
+    #[error("a page anchor cannot carry a reattachment")]
     PageAnchorReattached,
 }
 
@@ -83,11 +83,11 @@ pub struct FrontmatterExtras {
     leading_length: usize,
 }
 
-/// Why [`FrontmatterExtras::new`] was refused, with the Plainbase 0.7 message.
+/// Why [`FrontmatterExtras::new`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FrontmatterExtrasError {
     /// `leading_length` is past the end of `content`, or inside a character.
-    #[error("Failed requirement.")]
+    #[error("leading length is past the end of the content or inside a character")]
     LeadingLength,
 }
 

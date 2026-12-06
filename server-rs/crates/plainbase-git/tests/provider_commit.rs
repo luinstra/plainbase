@@ -249,7 +249,7 @@ fn commit_succeeds_despite_a_failing_pre_commit_hook() {
 }
 
 #[test]
-fn the_returned_commit_sha_is_commit_trees_own_sha_never_a_post_update_ref_rev_parse_head_f7() {
+fn the_returned_commit_sha_is_commit_trees_own_sha_never_a_post_update_ref_rev_parse_head() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     // A maintenance dispatcher that, AFTER update-ref, advances HEAD out-of-band with an unrelated commit, modelling a
@@ -326,7 +326,7 @@ fn the_returned_commit_sha_is_commit_trees_own_sha_never_a_post_update_ref_rev_p
 // masking the staged value); the committed tree entry, `git log`, the live index and the message ALL use the
 // resolver's string, proving the provider never falls back to the path's value.
 #[test]
-fn commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_value_r6b() {
+fn commit_stages_the_raw_on_disk_path_from_the_resolver_not_the_nfc_tree_path_value() {
     let repo = GitRepo::new();
     let root = repo.root();
     // What the write pipeline hands the provider (NFC).

@@ -14,7 +14,7 @@ use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
 const TEN_SECONDS: Duration = Duration::from_secs(10);
 
 #[test]
-fn w2_closing_an_object_watcher_waits_for_its_in_flight_real_poll_callback() {
+fn closing_an_object_watcher_waits_for_its_in_flight_real_poll_callback() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
         poll_interval: Duration::from_millis(10),
         ..HybridFixtureOptions::default()
@@ -28,7 +28,7 @@ fn w2_closing_an_object_watcher_waits_for_its_in_flight_real_poll_callback() {
 }
 
 #[test]
-fn w2_a_healthy_object_watcher_closes_without_pending_poll_work() {
+fn a_healthy_object_watcher_closes_without_pending_poll_work() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
         poll_interval: Duration::from_secs(60),
         ..HybridFixtureOptions::default()

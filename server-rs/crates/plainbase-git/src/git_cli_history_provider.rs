@@ -1915,8 +1915,9 @@ pub enum GitError {
     /// A failed git step: surfaces the step, exit and stderr to the write-pipeline catch.
     ///
     /// The concrete git flavor of the port's [`HistoryCommandException`], which is what a DOMAIN root-loss
-    /// classifier catches: every git call is `git -C <workTree>`, so a work tree that vanished under a running
-    /// server exits non-zero here and this is the carrier it arrives as.
+    /// classifier catches: work-tree commands run as `git -C <work tree>`, so when the work tree vanishes under a
+    /// running server they exit non-zero, and a call that reports the failure returns this variant (`current_head`
+    /// and the other `Option` and `bool` reads fold it into `None` or `false` instead).
     #[error("git {step} failed (exit {exit_code}): {}", stderr_or_placeholder(.stderr))]
     Command {
         step: String,

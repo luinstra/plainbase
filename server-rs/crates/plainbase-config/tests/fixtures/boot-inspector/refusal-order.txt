@@ -1,5 +1,5 @@
 PrimaryUnusable|docs|roots.docs.path does not exist or is not a directory: @base@/missing
 RootPair|zeta,alpha|roots.zeta and roots.alpha resolve to the same directory: @base@/data
-RootVsDataDir|zeta|roots.zeta and DATA_DIR must be different directories (both are @base@/data): app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the watcher after every rebuild (§4 separation)
-RootVsDataDir|alpha|roots.alpha and DATA_DIR must be different directories (both are @base@/data): app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the watcher after every rebuild (§4 separation)
+RootVsDataDir|zeta|roots.zeta and DATA_DIR must be different directories (both are @base@/data): app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the watcher after every rebuild
+RootVsDataDir|alpha|roots.alpha and DATA_DIR must be different directories (both are @base@/data): app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the watcher after every rebuild
 BindGuard||binds 0.0.0.0 with auth.mode=off but no TLS/trusted-proxy and no insecure override. Remedies: (1) front with a TLS proxy and set PLAINBASE_TRUSTED_PROXY CIDRs; (2) bind loopback (PLAINBASE_HOST=127.0.0.1) behind the proxy; (3) set PLAINBASE_INSECURE_HTTP=1 to knowingly serve plaintext.

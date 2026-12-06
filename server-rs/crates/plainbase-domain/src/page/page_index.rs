@@ -59,7 +59,7 @@ pub enum PageIndexError {
 ///
 /// **URL emission is root-qualified:** [`IndexedPage::url`] is `/{root}/{path}` and asset URLs are
 /// `/assets/{root}/{path}`, so two roots holding the same relative URL path can no longer emit identical `url`
-/// strings. `by_url_path` stays keyed (root, urlPath): the root segment on the wire and the composite key agree by
+/// strings. `by_url_path` stays keyed (root, url_path): the root segment on the wire and the composite key agree by
 /// construction.
 ///
 /// The index does not implement [`PageIndexView`]; it vends per-root views instead. [`PageIndex::view`] is the
@@ -166,7 +166,7 @@ impl PageIndex {
             });
         }
         // Per root, per-parent segment uniqueness (the canonical URL builder's collision policy) implies FULL
-        // URL-path uniqueness within one tree. The composite (root, urlPath) key makes this exact check per root; a
+        // URL-path uniqueness within one tree. The composite (root, url_path) key makes this exact check per root; a
         // duplicate means the builder is broken.
         let with_url_path = pages.iter().filter(|page| page.url_path.is_some()).count();
         if by_url_path.len() != with_url_path {
@@ -449,7 +449,7 @@ pub struct IndexedPage {
     /// frontmatter included, invalid sequences as U+FFFD. Deliberately unlike the patcher's strict decode: what an
     /// agent reads must be exactly what `base_hash` hashes, ever after.
     pub markdown: String,
-    /// The frozen content hash (`CitationFactory.contentHash`) over the same raw bytes.
+    /// The frozen content hash (`CitationFactory::content_hash`) over the same raw bytes.
     pub content_hash: String,
     /// The last commit touching this file in Git mode, captured at index time and served disk-free exactly like
     /// `content_hash`; `None` off Git or for an as-yet-uncommitted page.

@@ -175,7 +175,7 @@ fn candidates(body: &str, field: &'static str) -> Result<Vec<String>, BoxError> 
 }
 
 #[test]
-fn r31_a_single_registered_tombstone_no_live_bare_p_410_bare_rest_read_404_bare_propose_stale_base()
+fn a_single_registered_tombstone_no_live_bare_p_410_bare_rest_read_404_bare_propose_stale_base()
 -> Result<(), BoxError> {
     fail_closed(false, async |client, harness, id| {
         registered_tombstone(harness, "docs", "guides/gone.md", id)?;
@@ -200,7 +200,7 @@ fn r31_a_single_registered_tombstone_no_live_bare_p_410_bare_rest_read_404_bare_
 }
 
 #[test]
-fn r31_two_registered_tombstones_no_live_bare_p_300_disambiguating_which_tombstone_d7_rank_order()
+fn two_registered_tombstones_no_live_bare_p_300_disambiguating_which_tombstone_in_rank_order()
 -> Result<(), BoxError> {
     fail_closed(false, async |client, harness, id| {
         // Insertion order and lexical order both start with docs, opposite registry rank.
@@ -223,8 +223,8 @@ fn r31_two_registered_tombstones_no_live_bare_p_300_disambiguating_which_tombsto
 }
 
 #[test]
-fn r20_r21_r22_r22b_live_in_notes_a_registered_tombstone_in_main_the_fail_closed_mixed_arms()
--> Result<(), BoxError> {
+fn live_in_notes_a_registered_tombstone_in_main_the_fail_closed_mixed_arms() -> Result<(), BoxError>
+{
     fail_closed(true, async |client, harness, id| {
         registered_tombstone(harness, "docs", "m/gone.md", id)?;
         let bare_page = format!("/api/v1/pages/{ID}");

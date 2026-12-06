@@ -89,7 +89,7 @@ fn role_value(name: &str) -> Result<Role, StoreError> {
     // Match the exact stored enum names, with no aliases or case folding.
     // HTTP, MCP and admin-command callers handle an invalid stored role as an internal failure,
     // not an absent identity.
-    Role::value_of(name).ok_or_else(|| StoreError::new(format!("No enum constant Role.{name}")))
+    Role::value_of(name).ok_or_else(|| StoreError::new(format!("unknown Role value '{name}'")))
 }
 
 #[cfg(test)]
@@ -190,7 +190,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let message = "No enum constant Role.editor";
+        let message = "unknown Role value 'editor'";
         assert_eq!(
             repo.role_of("builtin", "alice").unwrap_err().to_string(),
             message

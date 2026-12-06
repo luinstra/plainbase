@@ -1821,7 +1821,7 @@ mod tests {
             assert!(
                 matches!(&data, DecoderInputError::Path(StatePathsError::InvalidPath { input }) if input == "bad\0data")
             );
-            assert_eq!(data.to_string(), "Nul character not allowed: bad\0data");
+            assert_eq!(data.to_string(), "path contains a NUL character: bad\0data");
         }
 
         #[test]
@@ -2896,17 +2896,17 @@ mod tests {
         }
 
         reset_tests! {
-            reset_b: "legacy";
-            reset_c0: "legacy";
-            reset_c1: "legacy";
-            reset_x00: "parse", "no_roots";
-            reset_x01: "parse", "no_roots";
-            reset_x10: "parse", "no_roots";
-            reset_x11: "parse", "no_roots";
+            reset_only_a_legacy_backup: "legacy";
+            reset_a_legacy_file_without_a_backup: "legacy";
+            reset_a_legacy_file_with_a_backup: "legacy";
+            reset_a_broken_roots_file: "parse", "no_roots";
+            reset_a_broken_roots_file_with_a_legacy_backup: "parse", "no_roots";
+            reset_a_broken_roots_file_with_a_legacy_file: "parse", "no_roots";
+            reset_a_broken_roots_file_with_a_legacy_file_and_a_backup: "parse", "no_roots";
         }
 
         #[test]
-        fn a() {
+        fn no_roots_files_load_an_empty_root_table() {
             let files = Files::new(false, false);
             let input = load_managed_roots(&files.data).unwrap();
             assert_eq!(input.tree.root().iter().len(), 0);
@@ -2922,12 +2922,12 @@ mod tests {
         }
 
         #[test]
-        fn g() {
+        fn a_valid_roots_file_loads_without_a_legacy_file() {
             assert_valid_row(false);
         }
 
         #[test]
-        fn h() {
+        fn a_valid_roots_file_loads_beside_a_legacy_file() {
             assert_valid_row(true);
         }
 
@@ -3108,7 +3108,7 @@ mod tests {
         fn operator_and_managed_entries_retain_regular_file_follow_behavior_across_nio_entry_kinds()
         {
             let case = refusal_cases()
-                .find(|case| case.name == "reset_x00" && case.fault == "no_roots")
+                .find(|case| case.name == "reset_a_broken_roots_file" && case.fault == "no_roots")
                 .unwrap();
             for kind in [NonRegular::Directory, NonRegular::DanglingLink] {
                 let files = Files::new(false, false);
@@ -3126,7 +3126,7 @@ mod tests {
         #[test]
         fn live_link_to_a_device_is_refused_before_reading() {
             let case = refusal_cases()
-                .find(|case| case.name == "reset_x00" && case.fault == "no_roots")
+                .find(|case| case.name == "reset_a_broken_roots_file" && case.fault == "no_roots")
                 .unwrap();
             for remedy in remedies(&case) {
                 let files = Files::new(false, false);
@@ -3146,7 +3146,9 @@ mod tests {
             let target = files.base.join("saved");
             fs::write(&target, files.legacy_text("legacy-saved")).unwrap();
             symlink(&target, &files.legacy_backup).unwrap();
-            let case = refusal_cases().find(|case| case.name == "reset_b").unwrap();
+            let case = refusal_cases()
+                .find(|case| case.name == "reset_only_a_legacy_backup")
+                .unwrap();
             files.assert_refused(&files.message(case.message));
             files.assert_reset(false);
         }

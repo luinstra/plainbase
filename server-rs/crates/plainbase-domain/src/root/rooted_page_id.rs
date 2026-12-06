@@ -8,9 +8,9 @@ use crate::root::{RootName, ServerTopLevel};
 ///
 /// Used wherever the pair travels as a VALUE (snapshot keys, retirement sets, permalink targets), so there is ONE
 /// type to key on. It is deliberately NOT universal at the seams: several signatures still take `root` and `id`
-/// separately, and the bare-ID read entrypoints (`ReadFacade.pageById`/`pageHtml`/`validateLinks`/`pageMetadata`,
-/// whose `?root=` is optional) take a NULLABLE root this type cannot express. A page's own identity value is
-/// `IndexedPage.rooted`.
+/// separately, and the bare-ID read entrypoints (`ReadFacade::page_by_id`/`page_html`/`validate_links`/
+/// `page_metadata`, whose `?root=` is optional) take an optional root this type cannot express. A page's own
+/// identity value is `IndexedPage::rooted`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RootedPageId {
     pub root: RootName,

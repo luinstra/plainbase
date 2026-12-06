@@ -13,10 +13,11 @@ use crate::root::RootedPageId;
 /// down keeps its old URL. It lives in the app DB because it feeds the alias registry (app state), never in disposable
 /// search.db.
 ///
-/// **Advisory, never load-bearing:** a missing, stale or corrupt checkpoint degrades to exactly the behavior before
-/// checkpoints existed: a missed alias, a recorded conflict at worst. Index correctness, URLs and permalinks never
-/// depend on it, which is why [`load`](Self::load) is total: unreadable state IS the empty checkpoint. A url path is
-/// `None` for a slug-collision loser (no canonical path to alias from).
+/// **Advisory, never load-bearing:** a missing or corrupt checkpoint only loses down-time move aliasing (a missed
+/// alias, a recorded conflict at worst). A stale but decodable one can also register a move alias that redirects an
+/// old URL to the wrong page, replacing an existing alias when no live canonical claims that path. Index correctness
+/// and permalinks never depend on it, which is why [`load`](Self::load) is total: unreadable state IS the empty
+/// checkpoint. A url path is `None` for a slug-collision loser (no canonical path to alias from).
 ///
 /// The checkpoint is replaced after every full-rebuild publication, through `replace_from` (on
 /// `dyn PageCheckpointRepository`) as a publication listener; a targeted reindex never writes it. [`load`](Self::load) and [`replace`](Self::replace) are
@@ -75,10 +76,10 @@ impl dyn PageCheckpointRepository + '_ {
         snapshot: &PageIndex,
         retired: &IndexSet<RootedPageId>,
     ) -> Result<(), StoreError> {
-        // Per-root identity: retain every prior (root, id) row this pass did NOT just retire. An older bare-id
-        // `it.id !in liveIds` clause is gone: keyed by (root, id) it names the SAME key set as the snapshot's, so the
-        // guard reduced to a tautology and, worse, its bare-id form wrongly dropped a DOWN root A's row when a live root
-        // B held its own copy of that id. The merge is keyed and snapshot-wins, so keeping a prior row whose (root, id)
+        // Per-root identity: retain every prior (root, id) row this pass did NOT just retire. There is no separate
+        // live-id filter: keyed by (root, id) it would name the SAME key set as the snapshot's, so it would be a
+        // tautology, and a bare-id form would wrongly drop a DOWN root A's row when a live root B holds its own copy
+        // of that id. The merge is keyed and snapshot-wins, so keeping a prior row whose (root, id)
         // the snapshot also holds changes nothing.
         let mut merged = self.load();
         merged.retain(|rooted, _| !retired.contains(rooted));
@@ -205,8 +206,7 @@ mod tests {
     // ---- Per-root retention, over the in-memory port ----
 
     #[test]
-    fn r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id()
-    {
+    fn replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id() {
         let main = RootName::PRIMARY;
         let extra = RootName::require("extra").unwrap();
         let memory = MemoryCheckpoints::default();

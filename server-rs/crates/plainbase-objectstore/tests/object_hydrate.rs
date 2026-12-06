@@ -69,7 +69,7 @@ fn hydrates_delete_absent_step_does_remove_a_mirror_file_absent_from_list_and_no
 }
 
 #[test]
-fn finding_1_hydrate_re_fetches_a_mirror_file_deleted_while_its_mirror_state_entry_survived_data_dir_mirror_is_deletable_derived_state_it_must_self_heal_on_boot_not_vanish_from_the_index()
+fn hydrate_re_fetches_a_mirror_file_deleted_while_its_mirror_state_entry_survived_data_dir_mirror_is_deletable_derived_state_it_must_self_heal_on_boot_not_vanish_from_the_index()
  {
     let hybrid = HybridFixture::default();
     let deletable = path("deletable.md");
@@ -86,7 +86,7 @@ fn finding_1_hydrate_re_fetches_a_mirror_file_deleted_while_its_mirror_state_ent
 }
 
 #[test]
-fn finding_2_applying_a_new_raw_key_removes_the_stale_nfc_equivalent_mirror_sibling_so_exactly_one_raw_file_backs_each_tree_path_no_b3_collision_serving_a_stale_generation()
+fn applying_a_new_raw_key_removes_the_stale_nfc_equivalent_mirror_sibling_so_exactly_one_raw_file_backs_each_tree_path_no_collision_serving_a_stale_generation()
  {
     let hybrid = HybridFixture::default();
     fs::write(
@@ -112,7 +112,7 @@ fn finding_2_applying_a_new_raw_key_removes_the_stale_nfc_equivalent_mirror_sibl
 }
 
 #[test]
-fn blocking_1_a_hydrate_get_that_fails_for_a_mirror_file_missing_key_invalidates_its_state_entry_so_a_later_hydrate_re_detects_and_heals_never_wedged_absent_by_the_retained_old_etag()
+fn a_hydrate_get_that_fails_for_a_mirror_file_missing_key_invalidates_its_state_entry_so_a_later_hydrate_re_detects_and_heals_never_wedged_absent_by_the_retained_old_etag()
  {
     let hybrid = HybridFixture::default();
     let flaky = path("flaky.md");
@@ -136,7 +136,7 @@ fn blocking_1_a_hydrate_get_that_fails_for_a_mirror_file_missing_key_invalidates
 }
 
 #[test]
-fn blocking_2_hydrates_delete_absent_phase_sweeps_an_orphaned_folder_yaml_sidecar_even_with_empty_mirror_state_mirror_file_paths_enumerates_sidecars_which_scan_files_excludes()
+fn hydrates_delete_absent_phase_sweeps_an_orphaned_folder_yaml_sidecar_even_with_empty_mirror_state_mirror_file_paths_enumerates_sidecars_which_scan_files_excludes()
  {
     let hybrid = HybridFixture::default();
     let guides = hybrid.mirror_root.join("guides");
@@ -195,7 +195,7 @@ fn security_a_hostile_bucket_key_that_could_escape_data_dir_mirror_on_windows_ba
 }
 
 #[test]
-fn f2b_hydrate_does_not_re_queue_a_failed_get_into_the_worklist() {
+fn hydrate_does_not_re_queue_a_failed_get_into_the_worklist() {
     let hybrid = HybridFixture::default();
     for key in ["a.md", "b.md", "c.md"] {
         hybrid.fake.seed(key, &[b'x'; 100]);
@@ -241,7 +241,7 @@ fn assert_applied(hybrid: &HybridFixture, key: &str) {
 }
 
 #[test]
-fn f4_an_all_zero_misdeclaring_provider_still_heals_every_key_over_multiple_passes_with_applies_in_between()
+fn an_all_zero_misdeclaring_provider_still_heals_every_key_over_multiple_passes_with_applies_in_between()
  {
     let hybrid = three_misdeclared_bodies();
 
@@ -268,7 +268,7 @@ fn hydrate_with_timeout(hybrid: HybridFixture) -> HybridFixture {
 }
 
 #[test]
-fn f5_hydrate_terminates_when_every_entry_after_the_first_defers_pass_after_pass() {
+fn hydrate_terminates_when_every_entry_after_the_first_defers_pass_after_pass() {
     let hybrid = misdeclared_fixture(1, 1);
     for n in 1..=5 {
         hybrid.fake.seed(&format!("p{n}.md"), &[0; 100]);
@@ -281,7 +281,7 @@ fn f5_hydrate_terminates_when_every_entry_after_the_first_defers_pass_after_pass
 }
 
 #[test]
-fn f8_deferral_is_structural_at_production_parallelism_with_more_entries_than_permits() {
+fn deferral_is_structural_at_production_parallelism_with_more_entries_than_permits() {
     let hybrid = misdeclared_fixture(150, FETCH_PARALLELISM);
     let keys: Vec<_> = (1..=66).map(|n| format!("p{n:02}.md")).collect();
     for key in &keys {
@@ -391,7 +391,7 @@ fn a_strict_hydrate_a_get_failure_for_a_bucket_only_key_aborts_the_boot() {
 }
 
 #[test]
-fn b_strict_hydrate_a_mirror_write_failure_after_a_successful_get_aborts_the_boot() {
+fn strict_hydrate_a_mirror_write_failure_after_a_successful_get_aborts_the_boot() {
     let hybrid = HybridFixture::default();
     hybrid.fake.seed("write-fails.md", b"v1");
     let attempts = Arc::new(AtomicUsize::new(0));
@@ -410,7 +410,7 @@ fn b_strict_hydrate_a_mirror_write_failure_after_a_successful_get_aborts_the_boo
 }
 
 #[test]
-fn c_strict_hydrate_a_delete_phase_failure_bucket_absent_mirror_file_that_cannot_be_deleted_aborts_the_boot()
+fn strict_hydrate_a_delete_phase_failure_bucket_absent_mirror_file_that_cannot_be_deleted_aborts_the_boot()
  {
     let hybrid = HybridFixture::default();
     let stale = path("stale.md");
@@ -446,7 +446,7 @@ fn a_budget_deferral_is_not_one_of_the_three_sites_strict_hydrate_completes_and_
 }
 
 #[test]
-fn the_default_strict_false_warm_boot_still_tolerates_a_get_failure_c4_behavior_unchanged() {
+fn the_default_strict_false_warm_boot_still_tolerates_a_get_failure_behavior_unchanged() {
     let hybrid = HybridFixture::default();
     hybrid.fake.seed("bucket-only.md", b"v1");
     hybrid.fake.fail_next_get_for("bucket-only.md");
@@ -583,7 +583,7 @@ fn boot_refusal_omits_the_connect_os_error_suffix() {
 }
 
 #[test]
-fn r16_object_mode_boot_against_a_tls_signature_rejecting_bucket_refuses_operator_actionably_naming_the_tls_cause_specifically_never_disable_certificate_validation()
+fn object_mode_boot_against_a_tls_signature_rejecting_bucket_refuses_operator_actionably_naming_the_tls_cause_specifically_never_disable_certificate_validation()
  {
     let hybrid = HybridFixture::default();
     hybrid.fake.tls_rejection.store(true, Ordering::SeqCst);

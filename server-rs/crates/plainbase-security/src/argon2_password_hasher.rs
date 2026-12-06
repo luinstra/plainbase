@@ -356,7 +356,7 @@ mod tests {
     }
 
     const PASSWORD: &str = "correct horse battery staple";
-    // Recorded from Plainbase 0.7's hasher with a random source that emits 0..saltLength.
+    // Recorded from Plainbase 0.7's hasher with a random source that emits the bytes 0..salt_length.
     const ASCII_PHC: &str = "$argon2id$v=19$m=256,t=1,p=1$AAECAwQFBgcICQoLDA0ODw$izTkpYiKsEjpYsB0oxTVRU9PJb2Iq+jj0CE4hnLB0aQ";
 
     fn hasher() -> Argon2PasswordHasher {

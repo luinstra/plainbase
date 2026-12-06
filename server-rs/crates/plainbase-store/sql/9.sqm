@@ -1,4 +1,4 @@
--- v9 -> v10: object-storage backend (C5, MINOR-1) — index dirty_page(path) so the object-mode poll's
+-- v9 -> v10: object-storage backend: index dirty_page(path) so the object-mode poll's
 -- live dirty-ahead guard is an indexed single-row EXISTS (`isDirty`) instead of a full-table scan run once
 -- per poll candidate under apply_lock. DirtyPage.sq carries the same index on the current schema.
 -- The committed v10 baseline is schema/10.db.

@@ -602,8 +602,7 @@ fn the_retarget_pin_a_colon_bearing_main_glob_stays_a_main_glob_even_once_a_root
 }
 
 #[test]
-fn a_pre_c4_config_globs_list_only_no_block_loads_to_the_identical_commitglob_set_every_entry_rooted_at_main()
- {
+fn a_globs_list_without_a_per_root_block_roots_every_entry_at_the_primary() {
     let globs = commit_globs(
         &format!("{TWO_ROOTS}\nauth.agentDirectCommit.globs = [\"notes/**\", \"guides/*.md\"]\n"),
         &[],

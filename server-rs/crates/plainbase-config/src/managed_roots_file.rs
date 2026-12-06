@@ -195,13 +195,18 @@ impl ManagedRootsFile {
             let landed = compat::decode_to_string_strict(&landed).map_err(|length| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Input length = {length}"),
+                    format!(
+                        "{} is not valid UTF-8 (malformed sequence length {length})",
+                        path.display()
+                    ),
                 )
             })?;
             let expected = compat::decode_to_string_strict(expected).map_err(|length| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("Input length = {length}"),
+                    format!(
+                        "the roots file content being written is not valid UTF-8 (malformed sequence length {length})"
+                    ),
                 )
             })?;
             return Err(io::Error::other(format!(

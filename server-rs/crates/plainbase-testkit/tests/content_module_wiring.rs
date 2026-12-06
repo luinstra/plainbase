@@ -302,7 +302,7 @@ fn prepared_local_store_history_and_availability_retain_identity_after_compositi
 }
 
 #[test]
-fn storage_backend_object_resolves_content_store_to_the_hybrid_history_provider_resolves_without_constructing_the_dead_content_dir_local_content_store_the_r9_boot_trap_this_test_guards()
+fn storage_backend_object_serves_the_primary_from_the_object_store_with_history_disabled_and_never_opens_a_local_store()
  {
     with_temp_data_dir(|data_dir| {
         let config = object_config(data_dir, None, None);
@@ -327,7 +327,7 @@ fn storage_backend_object_resolves_content_store_to_the_hybrid_history_provider_
 }
 
 #[test]
-fn object_mode_explicit_git_enabled_true_resolves_a_real_git_cli_history_provider_over_the_mirror_whose_gate_check_passes_when_git_is_present_c5_bound_decision_1_replaces_the_c4_refusal()
+fn object_mode_explicit_git_enabled_true_resolves_a_real_git_cli_history_provider_whose_gate_check_passes_when_git_is_present()
  {
     with_temp_data_dir(|data_dir| {
         let config = object_config(data_dir, Some(true), None);

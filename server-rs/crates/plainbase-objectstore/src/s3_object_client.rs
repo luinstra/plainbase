@@ -1709,7 +1709,7 @@ mod tests {
     }
 
     #[test]
-    fn b1_a_throttled_get_503_503_200_succeeds_after_two_bounded_backoffs() {
+    fn a_throttled_get_503_503_200_succeeds_after_two_bounded_backoffs() {
         let calls = AtomicUsize::new(0);
         let peer = WireServer::start(move |_| {
             if calls.fetch_add(1, Ordering::Relaxed) < 2 {
@@ -1741,7 +1741,7 @@ mod tests {
     }
 
     #[test]
-    fn b2_a_persistently_throttled_get_exhausts_the_bound_and_throws_every_delay_and_the_total_bounded()
+    fn a_persistently_throttled_get_exhausts_the_bound_and_throws_every_delay_and_the_total_bounded()
      {
         // The injected sleeper returns at once, so an unbounded-retry regression spins rather than
         // waits: the request count and the 30-second watchdog in `bounded` both observe it.
@@ -1769,7 +1769,7 @@ mod tests {
     }
 
     #[test]
-    fn b3_a_non_throttle_5xx_does_not_retry_a_misconfiguration_must_surface_at_once_not_at_triple_the_latency()
+    fn a_non_throttle_5xx_does_not_retry_a_misconfiguration_must_surface_at_once_not_at_triple_the_latency()
      {
         let peer = WireServer::start(|_| response(500, &[], b"boom"));
         let io = transport();
@@ -1784,7 +1784,7 @@ mod tests {
     }
 
     #[test]
-    fn b4_a_429_retries_exactly_like_a_503() {
+    fn a_429_retries_exactly_like_a_503() {
         let calls = AtomicUsize::new(0);
         let peer = WireServer::start(move |_| {
             if calls.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -2323,7 +2323,7 @@ mod tests {
     }
 
     #[test]
-    fn c1_a_body_past_the_clamp_grows_to_the_declared_size_and_round_trips_byte_for_byte() {
+    fn a_body_past_the_clamp_grows_to_the_declared_size_and_round_trips_byte_for_byte() {
         let body: Vec<_> = (0..S3ObjectClient::EXACT_READ_INITIAL_CLAMP + 3)
             .map(|i| (i % 251) as u8)
             .collect();
@@ -2342,7 +2342,7 @@ mod tests {
     }
 
     #[test]
-    fn c2_a_body_of_exactly_the_clamp_round_trips_with_no_growth_at_all() {
+    fn a_body_of_exactly_the_clamp_round_trips_with_no_growth_at_all() {
         let body: Vec<_> = (0..S3ObjectClient::EXACT_READ_INITIAL_CLAMP)
             .map(|i| (i % 241) as u8)
             .collect();
@@ -2361,7 +2361,7 @@ mod tests {
     }
 
     #[test]
-    fn c3_a_short_body_past_the_clamp_still_refuses_the_clamp_must_not_reopen_the_silent_truncation_hole()
+    fn a_short_body_past_the_clamp_still_refuses_the_clamp_must_not_reopen_the_silent_truncation_hole()
      {
         let io = transport();
         let sent = vec![0; S3ObjectClient::EXACT_READ_INITIAL_CLAMP + 10];
@@ -2383,7 +2383,7 @@ mod tests {
     }
 
     #[test]
-    fn c4_the_initial_capacity_is_clamped_and_a_small_declared_length_is_left_alone() {
+    fn the_initial_capacity_is_clamped_and_a_small_declared_length_is_left_alone() {
         assert_eq!(
             S3ObjectClient::exact_read_initial_capacity(64 * 1024 * 1024),
             S3ObjectClient::EXACT_READ_INITIAL_CLAMP
@@ -2392,7 +2392,7 @@ mod tests {
     }
 
     #[test]
-    fn head_on_a_2xx_with_no_content_length_fails_closed_never_a_silent_zero_size_m5() {
+    fn head_on_a_2xx_with_no_content_length_fails_closed_never_a_silent_zero_size() {
         let peer = WireServer::start(|_| {
             response(
                 200,
@@ -2409,7 +2409,7 @@ mod tests {
     }
 
     #[test]
-    fn get_and_list_refuse_a_response_body_over_the_configured_cap_m2() {
+    fn get_and_list_refuse_a_response_body_over_the_configured_cap() {
         let peer = WireServer::start(|r| {
             response(
                 200,
@@ -2469,8 +2469,7 @@ mod tests {
     }
 
     #[test]
-    fn get_to_file_streams_the_body_to_a_file_uncapped_b_c3_a_body_over_the_response_cap_still_lands_a_404_returns_false()
-     {
+    fn get_to_file_writes_a_body_over_the_response_cap_to_the_file_and_a_404_returns_false() {
         let peer = WireServer::start(|r| {
             if r.target.ends_with("absent") {
                 response(404, &[], b"")
@@ -2495,7 +2494,7 @@ mod tests {
     }
 
     #[test]
-    fn put_from_file_streams_the_file_body_over_the_wire_and_stream_hashes_it_for_sig_v4_signed_wire_b_c3()
+    fn put_from_file_sends_the_file_bytes_and_content_type_with_a_matching_sha256_and_valid_signature()
      {
         let peer = WireServer::start(|_| response(200, &[("ETag", "\"e4\"")], b""));
         let io = transport();
@@ -2533,7 +2532,7 @@ mod tests {
     }
 
     #[test]
-    fn derive_max_response_bytes_default_floor_wins_for_small_assets_a_raised_asset_cap_lifts_it_overflow_saturates_r2_4_r3_1()
+    fn derive_max_response_bytes_default_floor_wins_for_small_assets_a_raised_asset_cap_lifts_it_overflow_saturates()
      {
         assert_eq!(
             S3ObjectClient::derive_max_response_bytes(10 * 1024 * 1024),

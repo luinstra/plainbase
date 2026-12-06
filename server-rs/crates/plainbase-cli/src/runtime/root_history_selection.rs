@@ -494,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_worktree_repo_git_is_a_file_auto_selects_git_cli_history_provider_p1_2() {
+    fn a_linked_worktree_repo_git_is_a_file_auto_selects_git_cli_history_provider() {
         let (content, data) = with_dirs();
         // A real repository elsewhere with a linked worktree registered at `content`, where `.git` is a FILE holding a
         // `gitdir:` pointer, not a directory.

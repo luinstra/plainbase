@@ -1,7 +1,7 @@
 {
   "search": {
     "properties": {
-      "q": {"type":"string","description":"The search query (the PB-SEARCH-1 §A1 grammar)."},
+      "q": {"type":"string","description":"The search query."},
       "limit": {"type":"string","description":"Maximum number of hits to return (optional; the server validates the range)."},
       "offset": {"type":"string","description":"Result offset for pagination (optional)."}
     },

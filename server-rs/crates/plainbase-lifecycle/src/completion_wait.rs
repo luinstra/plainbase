@@ -625,8 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn w0_the_immutable_t0_aggregate_phase_entry_snapshots_and_phase_count_plus_two_cap_are_shared()
-    {
+    fn the_immutable_t0_aggregate_phase_entry_snapshots_and_phase_count_plus_two_cap_are_shared() {
         let (now, state) = clocked();
         let events = capture_cleanup_logs(|| {
             state.configure(vec![

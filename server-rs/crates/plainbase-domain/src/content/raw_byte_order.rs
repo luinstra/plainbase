@@ -27,7 +27,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn raw_byte_order_compares_filename_bytes_as_unsigned_the_b3_a4_winner_rule() {
+    fn raw_byte_order_compares_filename_bytes_as_unsigned_so_nfd_reunion_md_sorts_before_nfc() {
         // NFC 'é' = 0xC3 0xA9; NFD 'e' + combining = 0x65 0xCC 0x81. At the first differing byte unsigned
         // 0x65 < 0xC3, so NFD sorts FIRST. A signed comparison would flip it.
         let nfc = "r\u{00e9}union.md";

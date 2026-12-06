@@ -205,7 +205,7 @@ fn the_script_src_hash_equals_a_fresh_sha256_of_the_served_shells_inline_block_n
 }
 
 #[test]
-fn b4_the_text_html_gate_covers_prefix_collision_shell_paths_and_skips_api_asset_responses()
+fn the_text_html_gate_covers_prefix_collision_shell_paths_and_skips_api_asset_responses()
 -> Result<(), BoxError> {
     shell_test(async |client| {
         // These look like mount prefixes to a string-prefix check but route to HTML documents.
@@ -241,7 +241,7 @@ fn b4_the_text_html_gate_covers_prefix_collision_shell_paths_and_skips_api_asset
 }
 
 #[test]
-fn b1_a_non_html_static_asset_carries_no_document_csp_including_on_a_conditional_re_request()
+fn a_non_html_static_asset_carries_no_document_csp_including_on_a_conditional_re_request()
 -> Result<(), BoxError> {
     shell_test(async |client| {
         let path = "/favicon.svg";

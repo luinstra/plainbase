@@ -35,7 +35,7 @@ impl SqliteRootTopologyRepository {
     }
 }
 
-// SQL and column decode failures from observeBinding abort application construction. BindingLatch's
+// SQL and column decode failures from `observe_binding` abort application construction. BindingLatch's
 // rebuild failures are logged by the scheduler as "scheduled rebuild failed"; the write pipeline
 // reports written but unindexed, and the HTTP layer answers request-path failures with internal_error.
 // Keep StoreError for those callers to handle.
@@ -70,7 +70,7 @@ impl RootTopologyRepository for SqliteRootTopologyRepository {
         let error_enabled = tracing::enabled!(tracing::Level::ERROR);
         let mut rebind = None;
         let mut decode_failure = None;
-        // The sole caller, BindingLatch.observe during application startup, opens no enclosing transaction;
+        // The sole caller, `BindingLatch::observe` during application startup, opens no enclosing transaction;
         // AppDb refuses same-thread reentry with Err instead of joining.
         let topology = self.db.write(|connection| {
             let existing = select_topology(connection, root)?;

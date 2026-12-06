@@ -598,8 +598,7 @@ fn a_baseline_is_recorded_on_first_sight_and_proves_nothing_pre_upgrade_offline_
 }
 
 #[test]
-fn a_baseline_is_not_recorded_from_an_incomplete_scan_g3_is_uniform_the_baseline_included()
--> TestResult {
+fn a_baseline_is_not_recorded_from_an_incomplete_scan() -> TestResult {
     let (main, extra_dir) = trees(&[ROLLBACK_PAGE])?;
     let world = AbsenceWorld::new(main.path(), extra_dir.path())?;
     let (extra, _) = names()?;
@@ -1012,8 +1011,8 @@ fn an_unmaterialized_page_the_epoch_reaped_comes_back_as_a_new_page_and_its_old_
     // The honest cost of reaping an unmaterialized page, stated rather than hidden: the file carried no id, so a file
     // reappearing at that path is observationally identical to a brand new page there, and we do not guess. It mints
     // fresh. What the design does promise is that the old permalink announces itself: the tombstone stands,
-    // /p/{root}/{oldId} is 410 Gone, and no agent is told its citation was never real. A hard delete would have made it
-    // a 404, which is the whole reason retirement is soft.
+    // /p/{root}/{old_id} is 410 Gone, and no agent is told its citation was never real. A hard delete would have made
+    // it a 404, which is the whole reason retirement is soft.
     write_page(extra_dir.path(), ROLLBACK, ROLLBACK_PAGE.1)?;
     let healed = builder.rebuild()?;
 
@@ -1164,7 +1163,7 @@ fn an_outside_symlink_resolves_beyond_the_canonical_content_root() -> TestResult
 // driven from a cell. The object-store tests pin that read on their own.
 
 #[test]
-fn c5_1_confirmation_advances_freshness_before_stale_proof_apply_with_a_positive_reap_control()
+fn confirmation_advances_freshness_before_stale_proof_apply_with_a_positive_reap_control()
 -> TestResult {
     let confirmed = confirmation_scenario(true)?;
     assert!(confirmed.confirmed);
@@ -1419,7 +1418,7 @@ fn an_unmaterialized_page_still_splits_on_a_move_and_soft_retires_the_honest_res
     assert_eq!(
         retired_path(&world, &extra, before)?,
         Some(rollback),
-        "but the old id is tombstoned, not destroyed: /p/{{root}}/{{oldId}} is a 410 that names the page, never a 404"
+        "but the old id is tombstoned, not destroyed: /p/{{root}}/{{old_id}} is a 410 that names the page, never a 404"
     );
     drop(builder);
     world.close()

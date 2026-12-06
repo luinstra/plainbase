@@ -2507,7 +2507,7 @@ auth.mcpAllowedOrigins = []";
         assert_roots_refusal(
             r#"roots.docs = { path = "nul\u0000path", editable = 'maybe' }"#,
             "",
-            "Nul character not allowed: nul\0path",
+            "path contains a NUL character: nul\0path",
         );
         assert_roots_refusal(
             r#"roots.docs = { path = 'd', displayName = " \u0085 " }"#,
@@ -3587,7 +3587,7 @@ empty = []
 
     #[test]
     fn input_selection_matches_recorded_shadowing_and_error_precedence() {
-        let mut checked = 0;
+        let (mut checked, mut nul_paths) = (0, 0);
         for case in decoder::cases()
             .into_iter()
             .filter(|case| case.operation == Operation::Decode)
@@ -3634,6 +3634,12 @@ empty = []
                     let expected = if case.id == "early-file-error-beats-later-env" {
                         "plainbase.toml: 1: auth.insecureHttp has type STRING rather than BOOLEAN"
                             .to_owned()
+                    } else if error.class.ends_with("InvalidPathException") {
+                        // The recording words a NUL path in JVM text; Plainbase uses its own words around the
+                        // same input.
+                        nul_paths += 1;
+                        let (_, input) = error.message.split_once(": ").unwrap();
+                        format!("path contains a NUL character: {input}")
                     } else {
                         error.message.replacen("plainbase.conf", ORACLE_ORIGIN, 1)
                     };
@@ -3646,7 +3652,7 @@ empty = []
                 }
             }
         }
-        assert_eq!(checked, 15);
+        assert_eq!((checked, nul_paths), (15, 1));
     }
 
     fn record(provenance: &ConfigInputProvenance, setting: Setting) -> &ConfigInputRecord {

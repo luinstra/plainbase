@@ -260,7 +260,7 @@ mod fts5_search_route_shape {
     }
 
     #[test]
-    fn a_hit_response_carries_every_frozen_a2_field_with_its_frozen_type_nullables_present_null()
+    fn a_hit_response_carries_every_frozen_field_with_its_frozen_type_nullables_present_null()
     -> Result<(), BoxError> {
         SearchRouteShapeContract::new(Fts5).assert_hit_response()
     }
@@ -272,7 +272,7 @@ mod fts5_search_route_shape {
     }
 
     #[test]
-    fn an_a1_violation_answers_the_frozen_error_envelope_shape_with_the_cross_engine_code()
+    fn a_query_validation_failure_answers_the_frozen_error_envelope_shape_with_the_cross_engine_code()
     -> Result<(), BoxError> {
         SearchRouteShapeContract::new(Fts5).assert_invalid_query_response()
     }

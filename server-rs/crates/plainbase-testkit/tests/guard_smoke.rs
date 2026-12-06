@@ -364,7 +364,7 @@ fn copy_fixture_tree(source: &Path, target: &Path) -> io::Result<()> {
 }
 
 #[test]
-fn tree_json_is_memoized_per_snapshot_and_invalidated_by_a_rescan_c4() -> TestResult {
+fn tree_json_is_memoized_per_snapshot_and_invalidated_by_a_rescan() -> TestResult {
     let copy_demo_docs = |root: &Path| -> TestResult {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/demo-docs");
         Ok(copy_fixture_tree(&fixture, root)?)

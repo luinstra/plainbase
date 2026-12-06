@@ -8,7 +8,7 @@ pub struct SourceLines;
 
 /// The offset was past the end of the source bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("Failed requirement.")]
+#[error("offset is past the end of the source")]
 pub struct SourceLineOffsetError;
 
 impl SourceLines {
@@ -226,7 +226,7 @@ mod tests {
     fn out_of_bounds_source_line_offset_returns_error() {
         let error = SourceLines::line_of(b"a", 2).unwrap_err();
         assert_eq!(error, SourceLineOffsetError);
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "offset is past the end of the source");
     }
 
     #[test]

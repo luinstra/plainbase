@@ -982,7 +982,7 @@ mod tests {
         // reads the snapshot, which is what this test pins. The last two assertions are a control: one valid request
         // reaches the provider once.
         #[test]
-        fn a1_validation_rejects_before_any_engine_call_the_provider_is_never_queried_for_an_invalid_request()
+        fn validation_rejects_before_any_engine_call_the_provider_is_never_queried_for_an_invalid_request()
          {
             let provider = Arc::new(Counting::default());
             let service = SearchService::new(provider.clone(), index_builder(), policy(true));

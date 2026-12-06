@@ -351,7 +351,7 @@ fn enforced_a_denied_propose_does_no_author_resolution_before_the_deny_is_audite
 }
 
 #[test]
-fn enforced_a_propose_agent_is_allowed_propose_the_stored_author_snapshot_is_the_tokens_agent_label_c4()
+fn enforced_a_propose_agent_is_allowed_propose_the_stored_author_snapshot_is_the_tokens_agent_label()
 -> Result<(), BoxError> {
     with_app(
         true,
@@ -433,7 +433,7 @@ fn enforced_reject_from_a_non_admin_editor_is_denied_from_an_admin_is_allowed()
 }
 
 #[test]
-fn off_mode_e1_a_no_credential_anonymous_propose_succeeds_and_stores_the_synthetic_anonymous_author_snapshot()
+fn off_mode_a_no_credential_anonymous_propose_succeeds_and_stores_the_synthetic_anonymous_author_snapshot()
 -> Result<(), BoxError> {
     with_app(
         false,

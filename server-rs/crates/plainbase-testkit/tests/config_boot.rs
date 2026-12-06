@@ -95,7 +95,7 @@ impl Drop for ModeRestore<'_> {
 }
 
 #[test]
-fn t_gate_1_a_missing_content_dir_is_primary_unusable_with_the_message_require_content_dir_throws()
+fn a_missing_content_dir_is_primary_unusable_with_the_message_require_content_dir_throws()
 -> TestResult {
     let (_data, mut env) = with_data_dir(None)?;
     env.insert("CONTENT_DIR".to_owned(), "/nope/not/here".to_owned());
@@ -111,7 +111,7 @@ fn t_gate_1_a_missing_content_dir_is_primary_unusable_with_the_message_require_c
 }
 
 #[test]
-fn t_gate_1_a_nested_pair_is_root_pair_keyed_by_both_names() -> TestResult {
+fn a_nested_pair_is_root_pair_keyed_by_both_names() -> TestResult {
     let outer = tempfile::tempdir()?;
     let inner = outer.path().join("inner");
     fs::create_dir_all(&inner)?;
@@ -133,8 +133,7 @@ fn t_gate_1_a_nested_pair_is_root_pair_keyed_by_both_names() -> TestResult {
 }
 
 #[test]
-fn t_gate_1_two_roots_at_one_path_are_root_pair_and_it_is_reported_once_not_three_times()
--> TestResult {
+fn two_roots_at_one_path_are_root_pair_and_it_is_reported_once_not_three_times() -> TestResult {
     let shared = tempfile::tempdir()?;
     let (_data, env) = with_data_dir(Some(&roots_document(&[
         ("docs", shared.path()),
@@ -154,7 +153,7 @@ fn t_gate_1_two_roots_at_one_path_are_root_pair_and_it_is_reported_once_not_thre
 }
 
 #[test]
-fn t_gate_1_the_adr_0008_bind_guard_is_bind_guard_and_it_is_root_independent() -> TestResult {
+fn the_adr_0008_bind_guard_is_bind_guard_and_it_is_root_independent() -> TestResult {
     let content = tempfile::tempdir()?;
     let (_data, mut env) = with_data_dir(None)?;
     env.insert("CONTENT_DIR".to_owned(), text(content.path()));
@@ -173,8 +172,7 @@ fn t_gate_1_the_adr_0008_bind_guard_is_bind_guard_and_it_is_root_independent() -
 }
 
 #[test]
-fn t_gate_3_b_a_config_with_two_topology_faults_reports_two_this_is_the_one_a_throw_first_validator_cannot_do()
--> TestResult {
+fn a_config_with_two_topology_faults_reports_both() -> TestResult {
     // Without the complete collector a pre-existing fault masks a new one, the baseline comparison sees no
     // change, and `root add` writes a fresh nesting violation while reporting success.
     let outer = tempfile::tempdir()?;
@@ -216,7 +214,7 @@ fn t_gate_3_b_a_config_with_two_topology_faults_reports_two_this_is_the_one_a_th
 }
 
 #[test]
-fn t_gate_3b_the_same_data_dir_fault_keeps_its_key_across_the_legacy_explicit_arm_switch_with_different_prose()
+fn the_same_data_dir_fault_keeps_its_key_across_the_legacy_explicit_arm_switch_with_different_prose()
 -> TestResult {
     // This is why refusal kinds exist. A legacy DATA_DIR == CONTENT_DIR names both variables; the same
     // install after one `root add` is explicit and names roots.docs. Same fault, same root, different prose,
@@ -263,7 +261,7 @@ fn t_gate_3b_the_same_data_dir_fault_keeps_its_key_across_the_legacy_explicit_ar
 }
 
 #[test]
-fn t_gate_3b_a_readable_but_not_searchable_main_keys_the_same_across_the_arm_switch_in_both_arms()
+fn a_readable_but_not_searchable_main_keys_the_same_across_the_arm_switch_in_both_arms()
 -> TestResult {
     // Equal kinds are only equal keys if both arms raise the fault on the same condition. A legacy arm that
     // checked only for a directory would accept a main without its search bit, and `root add` on that

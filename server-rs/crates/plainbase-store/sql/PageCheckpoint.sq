@@ -1,11 +1,12 @@
--- §B3 down-time move-aliasing checkpoint: the previously PUBLISHED snapshot's id -> canonical
--- URL path, persisted in the APP database — it feeds the alias registry (app state by Phase-1
--- ruling), never disposable search.db. url_path is NULL for slug-collision losers.
+-- Down-time move-aliasing checkpoint: the previously PUBLISHED snapshot's id -> canonical
+-- URL path, persisted in the APP database because it feeds the alias registry (app state),
+-- never disposable search.db. url_path is NULL for slug-collision losers.
 --
--- Advisory, never load-bearing: a missing/stale/corrupt checkpoint degrades to exactly the
--- pre-Phase-2 behavior (missed alias, recorded conflict at worst) — index correctness, URLs,
--- and permalinks never depend on it. Created here in S2 (which owns the single Phase-2 app-DB
--- migration, 2.sqm); written and consumed by S5's checkpoint listener + IndexBuilder.
+-- Advisory: a missing or corrupt checkpoint only loses down-time move aliasing (a missed alias,
+-- a recorded conflict at worst). A stale but decodable one can also register a move alias that
+-- redirects an old URL to the wrong page, replacing an existing alias when no live canonical
+-- claims that path. Index correctness and permalinks never depend on it. Landed by 2.sqm
+-- (v2 -> v3); the checkpoint publication listener writes it and IndexBuilder reads it.
 
 -- PK is (root, id): the row is keyed by the page's real (root, id) identity so a duplicate id under a
 -- future extra root cannot collide a checkpoint row (ADR-0011 D14). root also qualifies the
@@ -29,7 +30,7 @@ INSERT INTO page_checkpoint(id, root, url_path)
 VALUES (:id, :root, :urlPath);
 
 -- The proof-apply transaction's arm: a checkpoint row dies WITH the binding it belongs to, under the
--- same AbsenceProof, never on its own inference (C0). Root-scoped so the retirement of one root's
+-- same AbsenceProof, never on its own inference. Root-scoped so the retirement of one root's
 -- binding cannot reap a same-id row under another root.
 deleteRow:
 DELETE FROM page_checkpoint

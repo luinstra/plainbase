@@ -62,7 +62,7 @@ fn a_confirmed_poll_apply_sweeps_the_stale_nfc_equivalent_sibling_no_stale_sibli
 }
 
 #[test]
-fn a_replace_in_place_apply_still_sweeps_the_stale_sibling_o2_no_replacing_in_place_skip() {
+fn a_replace_in_place_apply_still_sweeps_the_stale_sibling_no_replacing_in_place_skip() {
     let hybrid = HybridFixture::default();
     if !preserves_normalization(hybrid.temp.path()) {
         return;

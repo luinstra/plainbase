@@ -73,7 +73,7 @@ impl SetupTokenRepository for Bound<'_> {
                 // Match the exact stored enum names; do not fold case or accept aliases.
                 // The HTTP layer answers corrupt stored purposes with internal_error.
                 let purpose = SetupTokenPurpose::value_of(&name).ok_or_else(|| {
-                    StoreError::new(format!("No enum constant SetupTokenPurpose.{name}"))
+                    StoreError::new(format!("unknown SetupTokenPurpose value '{name}'"))
                 })?;
                 Ok(SetupTokenRow {
                     token_hash: named_bytes(self.connection, r, "token_hash")?,
@@ -222,9 +222,6 @@ pub(crate) mod tests {
         })
         .unwrap();
         let error = repo.find_by_token_hash(&[1; 32]).err().unwrap();
-        assert_eq!(
-            error.to_string(),
-            "No enum constant SetupTokenPurpose.Reset"
-        );
+        assert_eq!(error.to_string(), "unknown SetupTokenPurpose value 'Reset'");
     }
 }

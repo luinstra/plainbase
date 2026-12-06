@@ -174,7 +174,7 @@ fn an_odd_length_secret_resolved_anonymous_fixed_length_digest_compare_no_length
 }
 
 #[test]
-fn a_duplicate_secret_header_not_authenticated_even_when_one_copy_is_correct_blocking_1() {
+fn a_duplicate_secret_header_not_authenticated_even_when_one_copy_is_correct() {
     assert_anonymous("duplicate_correct_secret");
     assert_anonymous("duplicate_mixed_secret");
 }

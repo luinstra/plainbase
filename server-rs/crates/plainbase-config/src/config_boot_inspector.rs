@@ -166,7 +166,7 @@ impl ConfigBootInspector {
                 DataDirFault::SameDirectory => format!(
                     "DATA_DIR and CONTENT_DIR must be different directories (both are {content}): \
                      app-owned state (plainbase.db, search.db) inside the user-owned content root would \
-                     re-trigger the watcher after every rebuild - a self-sustaining rebuild loop (§4 separation)"
+                     re-trigger the watcher after every rebuild - a self-sustaining rebuild loop"
                 ),
                 DataDirFault::ThemesDirectory => format!(
                     "CONTENT_DIR is DATA_DIR/{THEMES_DIRECTORY} ({}): theme files there are served before login, \
@@ -289,7 +289,7 @@ impl ConfigBootInspector {
                     DataDirFault::SameDirectory => format!(
                         "roots.{name} and DATA_DIR must be different directories (both are {}): \
                          app-owned state (plainbase.db, search.db) inside a docs root would re-trigger the \
-                         watcher after every rebuild (§4 separation)",
+                         watcher after every rebuild",
                         path_text(&comparable)
                     ),
                     DataDirFault::ThemesDirectory => format!(
@@ -828,7 +828,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_a_missing_extra_path_boots_and_roots_warnings_names_it_d13() {
+    fn explicit_a_missing_extra_path_boots_and_roots_warnings_names_it() {
         let temp = base();
         let main = mkdir(&temp.path().join("docs"));
         let missing = temp.path().join("gone");
@@ -927,8 +927,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_data_dir_strictly_inside_a_root_stays_legal_it_feeds_that_roots_watcher_exclusion_in_c4()
-     {
+    fn explicit_data_dir_strictly_inside_a_root_stays_legal() {
         let temp = base();
         let main = mkdir(&temp.path().join("docs"));
         let data = mkdir(&main.join("data"));
@@ -954,7 +953,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_two_extras_with_the_same_nonexistent_path_still_collide_via_the_declared_form_fallback_d13()
+    fn explicit_two_extras_with_the_same_nonexistent_path_still_collide_via_the_declared_form_fallback()
      {
         let temp = base();
         let main = mkdir(&temp.path().join("docs"));
@@ -990,7 +989,7 @@ mod tests {
     // An extra whose path does not exist still gets a comparable form, so it is judged against
     // DATA_DIR rather than skipped. Its verdict is the warning, not a refusal.
     #[test]
-    fn explicit_a_nonexistent_extra_nested_inside_data_dir_still_participates_via_the_declared_form_fallback_d13()
+    fn explicit_a_nonexistent_extra_nested_inside_data_dir_still_participates_via_the_declared_form_fallback()
      {
         let temp = base();
         let main = mkdir(&temp.path().join("docs"));
@@ -1631,7 +1630,8 @@ mod tests {
         }
 
         #[test]
-        fn explicit_a_read_only_unsearchable_extra_counts_as_unavailable_and_gets_the_d13_warn() {
+        fn explicit_a_read_only_unsearchable_extra_counts_as_unavailable_and_gets_the_unavailable_extra_warn()
+         {
             let temp = base();
             let main = mkdir(&temp.path().join("docs"));
             let readonly = mkdir(&temp.path().join("readonly"));

@@ -519,7 +519,7 @@ impl DeferredProofLog {
     }
 
     fn advance_sample(&mut self, advance: &GitCheckpointAdvance) {
-        // One extra element makes joinToString's truncation marker byte-identical for every batch size.
+        // Keeping one sample past the limit is what makes the summary append its `...` truncation marker.
         if self.info_enabled && self.advances.len() < ADVANCE_JOIN_LIMIT + 1 {
             self.advances.push(advance.clone());
         }

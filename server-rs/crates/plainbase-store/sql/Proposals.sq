@@ -1,20 +1,20 @@
--- The agent-proposal store (Phase 5, chunk P1a — PB-PROPOSE-1). App state (the review queue is security
+-- The agent-proposal store (PB-PROPOSE-1). App state (the review queue is security
 -- truth), so the APP database (`plainbase.db`), NEVER disposable search.db (ADR-0004). Landed by 7.sqm (v7 -> v8).
 --
 -- Attribution is DENORMALIZED + SNAPSHOTTED into author_*/approver_* columns (never a FK to api_tokens/users):
 -- tokens are revocable and a terminal proposal's authorship must survive revocation. proposed_content is the
--- FULL proposed bytes VERBATIM (a BLOB, never TEXT — W1 byte-fidelity). diff_artifact is the PRECOMPUTED stable
+-- FULL proposed bytes VERBATIM (a BLOB, never TEXT, for byte fidelity). diff_artifact is the PRECOMPUTED stable
 -- base->proposed unified diff (the review record survives the live page converging on the proposed content).
 --
 -- id/page_id/target_path/root go through the repository's column adapters; every other column is a primitive SQLite
 -- type the repository maps at its boundary (enum-name TEXT, epoch-millis INTEGER), the api_tokens idiom.
--- status/operation store the enum NAME (uppercase). 7.sqm created the table and P1b's 8.sqm added the
+-- status/operation store the enum NAME (uppercase). 7.sqm created the table and 8.sqm added the
 -- status_reason column; the committed v9 baseline is schema/9.db.
--- root is THREADED as of multi-root C4 (ADR-0011 D18): a proposal names the root it targets, AUTHORITATIVELY for both
+-- root is THREADED (ADR-0011 D18): a proposal names the root it targets, AUTHORITATIVELY for both
 -- operations - it is the root apply writes into, and the root the pre-claim availability guard checks. An edit does
 -- NOT follow its page across roots: since per-root identity (ADR-0012) the same id may be live under SEVERAL roots at
 -- once, so following the id would be picking a root rather than reading one, and an approved edit must land where it
--- was proposed and reviewed. The DEFAULT 'main' is what migrates every pre-C4 row, and the schema is
+-- was proposed and reviewed. The DEFAULT 'main' is what migrates every row from before root threading, and the schema is
 -- unchanged; what changed is that the insert binds a real value and the read side selects it.
 
 CREATE TABLE proposals (
@@ -64,7 +64,7 @@ WHERE id = :id;
 
 -- The list_changes source: a SUMMARY PROJECTION excluding the heavyweight columns proposed_content (BLOB) and
 -- diff_artifact (the full unified diff), so a list never overfetches every proposal's content + diff. INCLUDES
--- target_path (the DTO + the live base_drifted drift check need it) and, since C4, root - selectById/selectApplying
+-- target_path (the DTO + the live base_drifted drift check need it) and root - selectById/selectApplying
 -- are `SELECT *` and pick it up for free, but this is an EXPLICIT projection, so LIST would silently drop it and the
 -- review queue could not show which root a proposal targets. created_at DESC newest-first; the secondary id DESC is a
 -- STABLE tie-break for same-millis inserts (created_at DESC alone is non-deterministic).
@@ -83,21 +83,23 @@ SET status = 'REJECTED', approver_issuer = :issuer, approver_external_id = :exte
     decision_comment = :comment, decided_at = :at
 WHERE id = :id AND status = 'PENDING';
 
--- The FROZEN status-CAS shape P1b consumes (the touchIfActive pattern): claim a PENDING proposal for apply.
--- P1a SHIPS + tests its CAS semantics; P1a drives it in NO endpoint (apply-nothing).
+-- The status CAS that claims a PENDING proposal for apply (the touchIfActive pattern): `ProposalService::apply`
+-- proceeds only when exactly one row was updated.
 claimApplying:
 UPDATE proposals
 SET status = 'APPLYING'
 WHERE id = :id AND status = 'PENDING';
 
--- The startup-reconcile SEAM (the recoverable-invariant freeze): APPLYING is transient/non-terminal. P1a ships +
--- unit-tests the QUERY only; the crash-recovery SEMANTICS (inspect-then-decide) are DEFERRED to P1b.
+-- The BLIND startup reconcile: every APPLYING row back to PENDING (APPLYING is transient/non-terminal). Startup
+-- recovery does not use it: `ProposalService::reconcile_applying` inspects each APPLYING row instead
+-- (selectApplying, then one of the terminal or per-row CAS statements below), and leaves a row APPLYING with no
+-- update when its root is detached or unavailable or its content is outside policy.
 reconcileApplyingToPending:
 UPDATE proposals
 SET status = 'PENDING'
 WHERE status = 'APPLYING';
 
--- P1b apply terminal-CAS shapes (the reject/claimApplying conditional-UPDATE idiom). The approver pair is bound
+-- Apply terminal-CAS shapes (the reject/claimApplying conditional-UPDATE idiom). The approver pair is bound
 -- NULL on the crash-recovery path (the original approver is not recorded at claim time) and the real approver on
 -- the live apply path; both columns are already nullable, so binding NULL is well-typed.
 

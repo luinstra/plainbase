@@ -376,18 +376,18 @@ mod tests {
     }
 
     #[test]
-    fn numeric_character_references_are_strict_ascii_char_refs_malformed_forms_refuse_p1() {
+    fn numeric_character_references_are_strict_ascii_char_refs_malformed_forms_refuse() {
         assert_cases("strict_charrefs", 9);
     }
 
     #[test]
-    fn literal_cr_crlf_in_accepted_text_is_normalized_to_lf_matching_the_dom_parser_p3() {
+    fn literal_cr_crlf_in_accepted_text_is_normalized_to_lf_matching_the_dom_parser() {
         // A literal CR next to a reference is still a line end; only `&#xD;` decodes to CR.
         assert_cases("line_normalization", 4);
     }
 
     #[test]
-    fn an_untrusted_value_in_a_refusal_message_is_truncated_to_a_sane_cap_m4() {
+    fn an_untrusted_value_in_a_refusal_message_is_truncated_to_a_sane_cap() {
         assert_cases("capped_refusal", 1);
         let row = rows().find(|row| row[0] == "capped_refusal").unwrap();
         let failure = ListResponseParser::parse(&unhex(row[2])).unwrap_err();

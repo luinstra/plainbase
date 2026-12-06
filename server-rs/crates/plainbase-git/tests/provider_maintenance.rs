@@ -132,7 +132,7 @@ fn the_default_dispatcher_runs_git_maintenance_after_every_commit_without_distur
 }
 
 #[test]
-fn an_explicit_gc_through_the_off_monitor_dispatcher_bounds_loose_object_growth_f3_outcome() {
+fn an_explicit_gc_through_the_off_monitor_dispatcher_bounds_loose_object_growth_outcome() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     // The protection auto-maintenance gives, here forced through an explicit gc on the same dispatcher seam: packing
@@ -177,7 +177,7 @@ fn an_explicit_gc_through_the_off_monitor_dispatcher_bounds_loose_object_growth_
 // shared auto-maintenance helper falls back to `gc --auto`, so old hosts still get auto-GC. The executor runs a real
 // process, so a stand-in git refuses `maintenance` and hands every other call to the real git.
 #[test]
-fn auto_maintenance_falls_back_to_gc_auto_when_git_maintenance_is_unavailable_p2_c() {
+fn auto_maintenance_falls_back_to_gc_auto_when_git_maintenance_is_unavailable() {
     let repo = GitRepo::new();
     let home = repo.home();
     fs::write(home.join("real-git"), format!("{}\n", real_git())).unwrap();
