@@ -20,7 +20,7 @@ pub(crate) enum Null {
 impl Null {
     fn error(self, row: &Row<'_>, name: &str) -> StoreError {
         match self {
-            Self::Required => StoreError::new("Required value was null."),
+            Self::Required => StoreError::new(format!("required column {name} is NULL")),
             Self::Named => StoreError::new(format!("NULL {name}")),
             Self::Column => store_error(null_column(row, name)),
         }
@@ -113,7 +113,7 @@ pub(crate) fn required_text(
     coerced_text(c, row, name)?.ok_or_else(|| null.error(row, name))
 }
 
-/// [`coerced_text`], refusing NULL with `Required value was null.`.
+/// [`coerced_text`], refusing NULL with `required column <name> is NULL`.
 pub fn required_coerced_text(
     c: &Connection,
     row: &Row<'_>,

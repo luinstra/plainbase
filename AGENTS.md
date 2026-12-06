@@ -48,8 +48,6 @@ Read [workflow details](docs/agents/workflow.md) for scope, host capabilities an
 - Changes under `server-rs/` also require `mise run rust:dist-check`.
 - In a nested worktree under `.worktrees/` or `.claude/worktrees/`, set `MISE_CEILING_PATHS` to that
   parent directory, or mise also loads the main checkout's config and can build the main checkout.
-- `server/` holds the retired Kotlin server. No build compiles or tests it; it stays only until it is
-  deleted.
 
 ## Project map
 

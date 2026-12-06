@@ -6,7 +6,8 @@
 -- argon2 PHC string (Argon2PasswordHasher.hash output) — NEVER the plaintext; `username` is the login handle
 -- (UNIQUE). `disabled` is the soft-lock flag (a disabled user authenticates to the SAME 401 as a wrong password,
 -- never an oracle). Timestamps are epoch millis. All columns are primitive (TEXT/INTEGER) so the table needs NO
--- custom column adapter — the repository maps the clock's Instant <-> Long at its boundary (the ApiTokens idiom).
+-- custom column adapter; the repository maps the clock's `OffsetDateTime` <-> epoch milliseconds at its boundary
+-- (the ApiTokens idiom).
 
 CREATE TABLE users (
   id TEXT NOT NULL PRIMARY KEY,

@@ -1,17 +1,20 @@
-`RedirectOracle.java` generated the checked-in `redirects.tsv` values from the 16 references in
-`redirect-input.tsv`. Literal dot segments, query-only references, and empty references have distinct
-outcomes. `redirect-wire.tsv` pins the method/status policy separately from URL resolution.
+The `redirects.tsv`, `authority.tsv`, `userinfo.tsv` and `malformed-locations.tsv` values were recorded by
+standalone probes of the HTTP client library the pre-0.8 server used: its URL builder, and its per-hop redirect
+rules (authority comparison, HTTPS downgrade check, Host header and connect port). The probes were removed after
+commit 4e295244.
 
-`AuthorityOracle.java` generated the 22 per-hop authorization and downgrade decisions in
-`authority.tsv`. Its columns are the current URL, Location, resolved next URL, current authority,
-next authority, remove-Authorization flag, and downgrade-refused flag. The tests use the fixture's
-resolved URLs directly when comparing authorities.
+`redirects.tsv` holds 16 references, each with the URL it resolves to. Literal dot segments, query-only
+references, and empty references have distinct outcomes. `redirect-wire.tsv` pins the method/status policy
+separately from URL resolution.
 
-`LocationOracle.java` generated `userinfo.tsv` and `malformed-locations.tsv`. `userinfo.tsv` records
-eight absolute and scheme-relative references onto URLs with userinfo. Omitted fields inherit, so
-an explicit username alone preserves the current password. `malformed-locations.tsv` records 19
-redirects with invalid ports. The generator chose the inputs and which port failures are not numbers
-and which are out of range. The diagnostic column holds this server's own messages.
+`authority.tsv` holds the 22 per-hop authorization and downgrade decisions. Its columns are the current URL,
+Location, resolved next URL, current authority, next authority, remove-Authorization flag, and downgrade-refused
+flag. The tests use the fixture's resolved URLs directly when comparing authorities.
+
+`userinfo.tsv` records eight absolute and scheme-relative references onto URLs with userinfo. Omitted fields
+inherit, so an explicit username alone preserves the current password. `malformed-locations.tsv` records 19
+redirects with invalid ports. The probe chose the inputs and which port failures are not numbers and which
+are out of range. The diagnostic column holds this server's own messages.
 
 The localhost certificate and key are public test-only material. Regenerate both from the
 worktree root with OpenSSL:

@@ -941,7 +941,7 @@ mod tests {
     }
 
     #[test]
-    fn _600_rooted_exclusions_and_null_empty_distinction_work_in_the_native_image() {
+    fn _600_rooted_exclusions_and_null_empty_distinction_work() {
         with_provider(|provider, db| {
             rebuild(provider, pages("native-old"), None);
             set_variable_limit(db, 999);
@@ -986,8 +986,7 @@ mod tests {
     }
 
     #[test]
-    fn metadata_publication_failure_rolls_back_temp_rows_and_different_set_retries_succeed_natively()
-     {
+    fn metadata_publication_failure_rolls_back_temp_rows_and_different_set_retries_succeed() {
         with_provider(|provider, db| {
             rebuild(provider, pages("native-stable"), Some(IndexSet::new()));
             let before = provider.indexed_state().unwrap();

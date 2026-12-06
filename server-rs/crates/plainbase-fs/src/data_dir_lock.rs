@@ -1,4 +1,4 @@
-//! Port of `server/src/main/kotlin/com/plainbase/frameworks/filesystem/DataDirLock.kt`.
+//! The cross-process advisory locks on the application's state directory.
 
 use crate::file_atomics::close_file;
 use rustix::fs::{FlockOperation, fcntl_lock};
@@ -65,7 +65,7 @@ struct LockIoError {
 impl fmt::Display for LockIoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.path.display())?;
-        // The JDK's named-path exceptions carry only the path as their message.
+        // As in Plainbase 0.7, these named-path errors carry only the path as their message.
         if !matches!(
             self.source.kind(),
             io::ErrorKind::PermissionDenied
@@ -131,9 +131,8 @@ impl DataDirLock {
         let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(parked) = held.get_mut(&key) {
             parked.push(file);
-            // Preserve the historical diagnostic text for operators of mixed fleets.
             tracing::debug!(
-                "DATA_DIR lock {} is already held in this JVM",
+                "DATA_DIR lock {} is already held in this process",
                 path.display()
             );
             return Ok(None);
@@ -167,7 +166,7 @@ impl DataDirLock {
     }
 
     /// Releases authority and closes all retained descriptors, returning an unlock or close error.
-    /// Consuming ownership replaces the JVM's idempotent close guard: shutdown and final
+    /// Consuming ownership replaces an idempotent close guard: shutdown and final
     /// cleanup cannot release the same owner twice, and Drop after release does nothing.
     pub fn release(mut self) -> io::Result<()> {
         self.release_inner(unlock_file, close_file)
@@ -189,7 +188,7 @@ impl DataDirLock {
             for file in parked.into_iter().flatten() {
                 parked_result = parked_result.and(close(file));
             }
-            // As in the JVM's finally block, the owner's close error takes precedence over unlock.
+            // As in Plainbase 0.7, the owner's close error takes precedence over unlock.
             return closed
                 .and(unlocked)
                 .and(parked_result)
@@ -259,10 +258,7 @@ mod tests {
                     .lines
                     .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                     .expect("lock child did not report before the deadline");
-                if line.starts_with("HELD")
-                    || line.starts_with("REFUSED")
-                    || line.starts_with("ACQUIRED")
-                {
+                if line.starts_with("HELD") || line.starts_with("REFUSED") {
                     return line;
                 }
             }
@@ -595,50 +591,6 @@ mod tests {
         probe(data.path(), Marker::DataDir, "fcntl-probe", "REFUSED");
         database.release().unwrap();
         probe(data.path(), Marker::DataDir, "fcntl-probe", "HELD");
-    }
-
-    #[test]
-    #[ignore = "needs a JDK: set PLAINBASE_TEST_JAVA, run with: cargo test -p plainbase-fs data_dir_lock -- --ignored"]
-    fn data_dir_lock_jdk_file_channel_excludes_in_both_directions() {
-        let java = std::env::var_os("PLAINBASE_TEST_JAVA")
-            .expect("set PLAINBASE_TEST_JAVA to a JDK java executable");
-        let fixture = tempfile::tempdir().unwrap();
-        let source = fixture.path().join("LockProbe.java");
-        fs::write(
-            &source,
-            include_str!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/lock/LockProbe.java"
-            )),
-        )
-        .unwrap();
-        for marker in MARKERS {
-            let data = tempfile::tempdir().unwrap();
-            let path = data.path().join(marker.file_name());
-            let lock = DataDirLock::try_acquire(data.path(), marker)
-                .unwrap()
-                .unwrap();
-            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("try").arg(&path));
-            assert!(child.outcome().starts_with("REFUSED jvm"));
-            child.finish();
-            lock.release().unwrap();
-            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("hold").arg(&path));
-            assert!(child.outcome().starts_with("HELD jvm"));
-            assert!(
-                DataDirLock::try_acquire(data.path(), marker)
-                    .unwrap()
-                    .is_none()
-            );
-            child.finish();
-            DataDirLock::try_acquire(data.path(), marker)
-                .unwrap()
-                .unwrap()
-                .release()
-                .unwrap();
-            let child = LockChild::spawn(Command::new(&java).arg(&source).arg("try").arg(&path));
-            assert!(child.outcome().starts_with("ACQUIRED jvm"));
-            child.finish();
-        }
     }
 
     // Production code only: tests and comments may name the files, but no other module may build a lock path.

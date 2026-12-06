@@ -7,8 +7,7 @@
 -- misconfigured the bucket AND upgraded in one step gets an empty LIST that proves NOTHING, instead of
 -- one that reaps the corpus.
 --
--- Plain migration SQL: the `AS`/import banners live only in the .sq files. verifyMigrations cross-checks
--- this against schema/13.db.
+-- The committed v13 baseline is schema/13.db.
 
 CREATE TABLE root_topology (
   root TEXT NOT NULL PRIMARY KEY,

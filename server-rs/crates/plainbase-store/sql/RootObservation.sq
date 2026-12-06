@@ -3,7 +3,7 @@
 -- It has to survive a restart, because **a restart is itself a revocation**: an in-memory token could
 -- not prove that after a crash, and a proof minted before the crash would then be applied by a process
 -- that has observed nothing at all. A row carries TWO orthogonal freshness stamps (see binding_epoch
--- below), and applyProofs compares BOTH: a break or a restart mints a new observation_id (epoch
+-- below), and apply_proofs compares BOTH: a break or a restart mints a new observation_id (epoch
 -- CONTINUITY), while a binding change increments binding_epoch (binding FRESHNESS) WITHOUT touching
 -- observation_id. Either advance invalidates an outstanding AbsenceProof by the freshness rule.
 --
@@ -14,16 +14,14 @@
 -- state, so a crash between the two leaves a stale search row, which is a wrong hit, not a lost page,
 -- and the next sync reconciles it. Do not invent an outbox for a derived store.)
 
-import com.plainbase.domain.root.RootName;
-
 -- binding_epoch is the SECOND, orthogonal freshness stamp (C5, revoke-before-stamp). observation_id gates epoch
 -- CONTINUITY (a break, restart or unmount mints a new one and kills every live epoch); binding_epoch is a per-root,
 -- monotonic, never-reset counter that a successful bind or unchanged confirmation advances. A restore's re-bind
 -- revokes an in-flight inferred proof (minted under the old epoch value) WITHOUT touching observation_id and so
--- WITHOUT collapsing the epoch. applyProofs compares BOTH tokens, exact-equality, fail-closed. upsertObservation
+-- WITHOUT collapsing the epoch. apply_proofs compares BOTH tokens, exact-equality, fail-closed. upsertObservation
 -- deliberately leaves binding_epoch alone: observation churn must not reset it.
 CREATE TABLE root_observation (
-  root TEXT AS RootName NOT NULL PRIMARY KEY,
+  root TEXT NOT NULL PRIMARY KEY,
   observation_id INTEGER NOT NULL,
   binding_epoch INTEGER NOT NULL DEFAULT 0
 );

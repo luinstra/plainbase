@@ -1,5 +1,5 @@
 -- v6 -> v7: Phase 4, chunk A4a — built-in human login: users + sessions + setup_tokens (bootstrap + reset). Same
--- DDL as Users.sq / Sessions.sq / SetupTokens.sq minus the Kotlin `AS` type annotations (migrations are plain SQL);
+-- DDL as Users.sq / Sessions.sq / SetupTokens.sq at the time (migrations are plain SQL);
 -- all columns are already primitive here, so this is a verbatim CREATE TABLE x3 + the sessions_user_id index. App
 -- state (security truth), never disposable search.db (ADR-0004).
 CREATE TABLE users (

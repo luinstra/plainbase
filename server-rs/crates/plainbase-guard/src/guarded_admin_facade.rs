@@ -789,8 +789,7 @@ mod tests {
     }
 
     /// A real app database in `dir`. Its tables come from the DDL that opens each auth `.sq` source (the text before
-    /// its first labeled query); the other sources carry `import` lines and `AS <Type>` column annotations that
-    /// SQLite refuses, and these tests touch none of their tables.
+    /// its first labeled query); these tests touch no other table.
     fn app_db(dir: &DatabaseDir) -> Arc<AppDb> {
         let path = dir.0.join("plainbase.db");
         Arc::new(AppDb::new(

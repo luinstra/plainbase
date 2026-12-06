@@ -204,7 +204,7 @@ fn root_list_add_and_remove_share_home_managed_config() -> io::Result<()> {
 }
 
 #[test]
-fn admin_adopt_and_reindex_select_malformed_home_hocon_before_mutation() -> io::Result<()> {
+fn admin_adopt_and_reindex_select_malformed_home_config_before_mutation() -> io::Result<()> {
     with_home_fixture(|base| {
         let data = base.join("home/.plainbase");
         fs::create_dir_all(&data)?;

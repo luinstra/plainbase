@@ -266,7 +266,7 @@ impl JsonTree {
         Ok(String::from_utf16(&self.compact_utf16()?)?)
     }
 
-    /// `JsonElement.toString()`, which preserves literal text and differs from serialized output.
+    /// Compact JSON with each literal written as its source text, where `compact_utf16` re-encodes literals.
     pub fn source_text_utf16(&self) -> Vec<u16> {
         match self.write(|text, out| {
             out.extend(&text.0);

@@ -5,8 +5,7 @@
 -- writes the CURRENT head as a baseline that proves nothing (MIGRATION first-sight rule). A pre-upgrade
 -- offline delete therefore lands in limbo rather than being reaped from a range nobody recorded the start of.
 --
--- Plain migration SQL: the `AS`/import banners live only in the .sq files. verifyMigrations cross-checks
--- this against schema/14.db.
+-- The committed v14 baseline is schema/14.db.
 
 CREATE TABLE git_checkpoint (
   root TEXT NOT NULL PRIMARY KEY,

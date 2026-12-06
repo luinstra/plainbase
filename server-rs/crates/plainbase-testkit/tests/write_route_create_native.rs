@@ -55,7 +55,7 @@ async fn response_text(response: Response) -> Result<String, BoxError> {
 }
 
 #[test]
-fn post_creates_a_page_and_the_created_page_reads_back_natively() -> Result<(), BoxError> {
+fn post_creates_a_page_and_the_created_page_reads_back() -> Result<(), BoxError> {
     with_client(async |client| {
         let [legacy, ..] = requests();
         let post = post_create(&client, legacy).await?;
@@ -86,8 +86,7 @@ fn post_creates_a_page_and_the_created_page_reads_back_natively() -> Result<(), 
 }
 
 #[test]
-fn typed_post_decodes_its_optional_field_and_preserves_astral_metadata_natively()
--> Result<(), BoxError> {
+fn typed_post_decodes_its_optional_field_and_preserves_astral_metadata() -> Result<(), BoxError> {
     with_client(async |client| {
         let [_, typed, lone_surrogate] = requests();
         let created = post_create(&client, typed).await?;

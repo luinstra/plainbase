@@ -13,7 +13,7 @@ import { captureSelectionAnchor } from "../lib/selectionAnchor";
 /**
  * `.pb-prose` stable-selector + presentation-enhancement checks. The HTML is what the
  * server renderer emits: heading ids, rewritten hrefs, and the `data-pb-link-error`
- * broken-link marker (FlexmarkRenderer) — the SPA only decorates. `Prose` now reads the
+ * broken-link marker (pulldown_renderer.rs); the SPA only decorates. `Prose` now reads the
  * router hash (deep-link hook), so the tests mount it under a minimal memory router.
  */
 

@@ -567,7 +567,7 @@ mod tests {
         raws.iter().map(|raw| path(raw)).collect()
     }
 
-    /// PageIndexPerRootIdTest's `page`: the URL path is the file path without `.md`.
+    /// A page whose URL path is the file path without `.md`.
     fn page(id: PageId, root: &RootName, raw: &str) -> Arc<IndexedPage> {
         page_with_url(id, root, raw, Some(raw.strip_suffix(".md").unwrap_or(raw)))
     }
@@ -631,7 +631,7 @@ mod tests {
         }
     }
 
-    // ---- PageIndexPerRootIdTest ----
+    // ---- Per-root ids ----
 
     #[test]
     fn the_same_id_in_two_different_roots_constructs_and_page_at_returns_each_roots_own_page() {
@@ -687,8 +687,8 @@ mod tests {
 
     // ---- The PageIndex halves of IndexBuilder tests: the snapshot each test's tree publishes ----
 
-    /// IndexBuilderMultiRootTest "per-root URL space: identical slugs in two roots BOTH keep their urlPath and emit
-    /// DISTINCT root-qualified urls (C3)".
+    /// Per-root URL space: identical slugs in two roots BOTH keep their URL path and emit DISTINCT root-qualified
+    /// URLs.
     #[test]
     fn identical_url_paths_in_two_roots_emit_distinct_root_qualified_urls() {
         let docs = RootName::PRIMARY;
@@ -713,8 +713,7 @@ mod tests {
         assert_eq!(main_clash.url(), None);
     }
 
-    /// IndexBuilderMultiRootTest "lowercase rescue is scoped per root: a case-variant in one root never rescues in
-    /// the other".
+    /// Lowercase rescue is scoped per root: a case-variant in one root never rescues in the other.
     #[test]
     fn the_lowercase_rescue_is_scoped_per_root() {
         let extra = root("extra");
@@ -741,8 +740,8 @@ mod tests {
         );
     }
 
-    /// IndexBuilderRescanTest "slug collision: raw-byte-order winner owns the path; loser is id-only with a persisted
-    /// issue", and "a page and a sibling folder sharing a slug both resolve - no collision (ADR-0002)".
+    /// Slug collision: the raw-byte-order winner owns the path and the loser is id-only with a persisted issue.
+    /// A page and a sibling folder sharing a slug both resolve with no collision (ADR-0002).
     #[test]
     fn a_collision_loser_is_id_only_and_links_to_its_permalink() {
         let docs = RootName::PRIMARY;

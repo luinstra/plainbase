@@ -8,7 +8,8 @@
 -- load-bearing CSRF defense) — returned at login / in GET session, sent back as X-CSRF-Token, compared
 -- constant-time. `idle_expires_at` slides on each request (sliding window); `absolute_expires_at` is the hard cap
 -- (never extended). `revoked_at` is the logout / password-change / admin revoke marker. All columns are primitive
--- (BLOB/TEXT/INTEGER) so the table needs NO custom column adapter — the repository maps Instant <-> Long.
+-- (BLOB/TEXT/INTEGER) so the table needs NO custom column adapter; the repository maps `OffsetDateTime` <->
+-- epoch milliseconds.
 
 CREATE TABLE sessions (
   token_hash BLOB NOT NULL PRIMARY KEY,

@@ -51,11 +51,11 @@ pub trait IdMapRepository: Send + Sync {
     /// Every root holding a LIVE binding for `id`: the bare-id resolver's durable claimant list. `UNIQUE(id, root)`
     /// legalizes the same id in several roots, so this is 0..N names, one per root holding it live; the
     /// One/Ambiguous/None contract classifies the count.
-    // IdMap.sq:120 `selectRootsHoldingId` has no ORDER BY, so the order is SQLite's scan order, not a contract.
+    // IdMap.sq `selectRootsHoldingId` has no ORDER BY, so the order is SQLite's scan order, not a contract.
     fn roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
     /// Every root holding a TOMBSTONE for `id`: the retired-claimant list behind the permalink 410 arm.
-    // IdMap.sq:128 `selectRetiredRootsHoldingId` has no ORDER BY.
+    // IdMap.sq `selectRetiredRootsHoldingId` has no ORDER BY.
     fn retired_roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
     /// The tombstone at the full (`root`, `id`) key, or `None`: the resolved retirement's last-known path.
@@ -69,18 +69,18 @@ pub trait IdMapRepository: Send + Sync {
     /// Every rooted tombstone that has no corresponding live binding.
     // Keep the query's row order. SearchIndexer probes membership and combines these ids with its
     // hidden rows for the search provider's `rebuild`, whose port takes an `IndexSet`.
-    // That row order is IdMap.sq:142 `selectRetiredUnboundIds`, which has no ORDER BY.
+    // That row order is IdMap.sq `selectRetiredUnboundIds`, which has no ORDER BY.
     fn retired_unbound_ids(&self) -> Result<IndexSet<RootedPageId>, StoreError>;
 
     /// Whether `rooted` is tombstoned without a corresponding live binding.
     fn is_retired_unbound(&self, rooted: &RootedPageId) -> Result<bool, StoreError>;
 
     /// Every tombstone, for reporting and tests.
-    // IdMap.sq:176 `selectAllRetired` has no ORDER BY.
+    // IdMap.sq `selectAllRetired` has no ORDER BY.
     fn retired_bindings(&self) -> Result<Vec<RetiredBinding>, StoreError>;
 
     /// One durable snapshot of every claim on `id`: who holds it LIVE, and who holds a TOMBSTONE (with its path).
-    // ONE statement (IdMap.sq:259 `selectClaimantsById`) reads both lists off a single consistent SQLite snapshot with
+    // ONE statement (IdMap.sq `selectClaimantsById`) reads both lists off a single consistent SQLite snapshot with
     // NO transaction. `BEGIN IMMEDIATE` takes the write lock at BEGIN, so wrapping
     // this hot bare-id read in a transaction would put that global lock in front of every resolve.
     // The statement has no ORDER BY, so neither list's order is a contract.
@@ -132,13 +132,13 @@ pub trait IdMapRepository: Send + Sync {
     fn mark_materialized(&self, path: &RootedPath) -> Result<(), StoreError>;
 
     /// Every binding, for reporting and tests.
-    // IdMap.sq:162 `selectAllBindings` has no ORDER BY.
+    // IdMap.sq `selectAllBindings` has no ORDER BY.
     fn bindings(&self) -> Result<Vec<IdBinding>, StoreError>;
 
     /// Every root name holding at least one binding: the boot detached-root guard and health seam.
     // Keep the query's row order. The boot guard hands this set to `DetachedRoots::evaluate`,
     // which preserves it in the verdict; the guard's messages sort the names, so no output depends on that order.
-    // That row order is IdMap.sq:166 `selectDistinctRoots`, which has no ORDER BY.
+    // That row order is IdMap.sq `selectDistinctRoots`, which has no ORDER BY.
     fn roots(&self) -> Result<IndexSet<RootName>, StoreError>;
 
     /// Upserts by `(kind, root, path, other_root, other_path, page_id)`. A changed message is refreshed; only a
@@ -146,7 +146,7 @@ pub trait IdMapRepository: Send + Sync {
     fn record(&self, issue: &IdentityIssue) -> Result<(), StoreError>;
 
     /// Every recorded issue. Malformed kinds or required fields fail the whole read rather than skipping a row.
-    // IdMap.sq:205 `selectAllIssues` has no ORDER BY.
+    // IdMap.sq `selectAllIssues` has no ORDER BY.
     fn issues(&self) -> Result<Vec<IdentityIssue>, StoreError>;
 }
 

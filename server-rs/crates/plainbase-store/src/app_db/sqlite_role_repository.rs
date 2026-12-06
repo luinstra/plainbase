@@ -9,7 +9,7 @@ use rusqlite::named_params;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
-/// Enum names and epoch milliseconds are mapped here so the domain row keeps Role and Instant types.
+/// Enum names and epoch milliseconds are mapped here so the domain row keeps its `Role` and `OffsetDateTime` types.
 pub struct SqliteRoleRepository {
     db: Arc<AppDb>,
 }
@@ -87,14 +87,9 @@ impl RoleRepository for Bound<'_> {
 
 fn role_value(name: &str) -> Result<Role, StoreError> {
     // Match the exact stored enum names, with no aliases or case folding.
-    // The failure text keeps Plainbase 0.7's qualified enum name, written out rather than reflected.
     // HTTP, MCP and admin-command callers handle an invalid stored role as an internal failure,
     // not an absent identity.
-    Role::value_of(name).ok_or_else(|| {
-        StoreError::new(format!(
-            "No enum constant com.plainbase.domain.repository.Role.{name}"
-        ))
-    })
+    Role::value_of(name).ok_or_else(|| StoreError::new(format!("No enum constant Role.{name}")))
 }
 
 #[cfg(test)]
@@ -195,7 +190,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let message = "No enum constant com.plainbase.domain.repository.Role.editor";
+        let message = "No enum constant Role.editor";
         assert_eq!(
             repo.role_of("builtin", "alice").unwrap_err().to_string(),
             message

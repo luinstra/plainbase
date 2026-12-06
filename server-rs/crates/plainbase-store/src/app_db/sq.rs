@@ -5,8 +5,8 @@ use std::sync::LazyLock;
 
 use plainbase_domain::repository::StoreError;
 
-/// The `.sq` sources, named by file without the extension. Their labeled queries carry no `AS <Type>`
-/// annotations, so SQLite accepts them and their named parameters unchanged.
+/// The `.sq` sources, named by file without the extension. `labeled_queries` strips only each query's
+/// label line; SQLite receives the SQL body and its named parameters unchanged.
 pub const SQL_SOURCES: &[(&str, &str)] = &[
     (
         "ApiTokens",

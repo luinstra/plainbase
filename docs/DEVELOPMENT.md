@@ -8,7 +8,7 @@ lists the server crates.
 
 - Install [mise](https://mise.jdx.dev) 2026.12.3 or newer. From the repository root, run `mise trust`
   once, then `mise install`. It installs the Node and npm pinned in [`mise.toml`](../mise.toml) and
-  [`mise.lock`](../mise.lock). No JDK is needed.
+  [`mise.lock`](../mise.lock).
 - In a nested worktree under `.worktrees/` or `.claude/worktrees/`, set `MISE_CEILING_PATHS` (or
   `ceiling_paths` in your global mise config) to that parent directory. Otherwise mise also loads the main
   checkout's config, and a worktree whose branch has no `mise.toml` runs the main checkout's tasks
@@ -36,8 +36,6 @@ the production frontend and writes the host executable to `server-rs/target/rele
 Build and test tasks never skip; only the npm install is skipped while its inputs are unchanged. Set
 `CARGO_NET_OFFLINE=true` to keep Cargo offline. `mise tasks` lists the tasks; see
 [`mise.toml`](../mise.toml) and the [verification guide](agents/verification.md) for required gates.
-
-The retired Kotlin server source remains in `server/` until it is deleted. No build compiles or tests it.
 
 The server and offline commands default to real `$HOME/.plainbase`. Set up disposable state and content
 before launching a development build.

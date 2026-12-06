@@ -1,4 +1,4 @@
-//! Frozen results recorded from Plainbase 0.7's HOCON getters (Typesafe Config) and its configuration decoder.
+//! Frozen results recorded from Plainbase 0.7's HOCON getters and its configuration decoder.
 
 use super::{decode_hex, optional_hex};
 use crate::ThemeRejectionReason;

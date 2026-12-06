@@ -1,5 +1,5 @@
 -- v5 -> v6: Phase 4, chunk A3 — authZ choke point: subject_role (human/agent → role) + audit_log (pre-effect
--- decisions). Same DDL as SubjectRole.sq / AuditLog.sq minus the Kotlin `AS` type annotations (migrations are
+-- decisions). Same DDL as SubjectRole.sq / AuditLog.sq at the time (migrations are
 -- plain SQL); all columns are already primitive here, so this is a verbatim CREATE TABLE x2. App state (security
 -- truth), never disposable search.db (ADR-0004).
 CREATE TABLE subject_role (

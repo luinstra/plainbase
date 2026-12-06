@@ -37,33 +37,33 @@ are confined to loader, and the single parser owner is required.
 
 ## Source map
 
-- [PlainbaseConfig.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/PlainbaseConfig.kt) retains the
+- [PlainbaseConfig.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/PlainbaseConfig.kt) retains the
   constructor, derived paths, and constants; it no longer owns inspection, warning bodies, policy projections, or loading.
-- [ConfigBootInspector.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigBootInspector.kt) owns the
+- [ConfigBootInspector.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ConfigBootInspector.kt) owns the
   stateless first-only topology path, complete refusal projection, and ordered filesystem warning projection.
-- [ConfigSource.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigSource.kt),
-  [StorageConfig.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/StorageConfig.kt),
-  [RootsConfig.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/RootsConfig.kt),
-  [GitConfig.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/GitConfig.kt), and
-  [AuthConfig.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/AuthConfig.kt) own the normalized values.
-- [ConfigValuePolicy.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigValuePolicy.kt) owns pure
-  value derivations; [ConfigLoader.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigLoader.kt)
-  owns file/candidate selection; [ConfigDecoder.kt](../../server/src/main/kotlin/com/plainbase/frameworks/config/ConfigDecoder.kt)
+- [ConfigSource.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ConfigSource.kt),
+  [StorageConfig.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/StorageConfig.kt),
+  [RootsConfig.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/RootsConfig.kt),
+  [GitConfig.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/GitConfig.kt), and
+  [AuthConfig.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/AuthConfig.kt) own the normalized values.
+- [ConfigValuePolicy.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ConfigValuePolicy.kt) owns pure
+  value derivations; [ConfigLoader.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ConfigLoader.kt)
+  owns file/candidate selection; [ConfigDecoder.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ConfigDecoder.kt)
   owns typed decoding and the private roots parser.
-- [ConfigLoadingCompatibilityNativeTest.kt](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt)
+- [ConfigLoadingCompatibilityNativeTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt)
   contains the compatibility cases. The native source set is folded into the JVM `test` task and is also compiled into the
   native test image.
-- [HoconParseNativeTest.kt](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/HoconParseNativeTest.kt)
-  and [ManagedRootsFileNativeTest.kt](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ManagedRootsFileNativeTest.kt)
+- [HoconParseNativeTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/HoconParseNativeTest.kt)
+  and [ManagedRootsFileNativeTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ManagedRootsFileNativeTest.kt)
   are the nearby real-loader/native conventions used for comparison.
-- [PlainbaseConfigTest.kt](../../server/src/test/kotlin/com/plainbase/frameworks/config/PlainbaseConfigTest.kt),
-  [RootsConfigTest.kt](../../server/src/test/kotlin/com/plainbase/frameworks/config/RootsConfigTest.kt),
-  [ManagedRootsConfigTest.kt](../../server/src/test/kotlin/com/plainbase/frameworks/config/ManagedRootsConfigTest.kt),
-  [RootRankStabilityTest.kt](../../server/src/test/kotlin/com/plainbase/frameworks/config/RootRankStabilityTest.kt),
-  [RootsValidationTest.kt](../../server/src/test/kotlin/com/plainbase/frameworks/config/RootsValidationTest.kt), and
-  [BootGateTest.kt](../../server/src/test/kotlin/com/plainbase/BootGateTest.kt) are the JVM characterization suites
+- [PlainbaseConfigTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/frameworks/config/PlainbaseConfigTest.kt),
+  [RootsConfigTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/frameworks/config/RootsConfigTest.kt),
+  [ManagedRootsConfigTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/frameworks/config/ManagedRootsConfigTest.kt),
+  [RootRankStabilityTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/frameworks/config/RootRankStabilityTest.kt),
+  [RootsValidationTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/frameworks/config/RootsValidationTest.kt), and
+  [BootGateTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/BootGateTest.kt) are the JVM characterization suites
   referenced below.
-- [ConfigBootInspectorFreshnessTest.kt](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigBootInspectorFreshnessTest.kt)
+- [ConfigBootInspectorFreshnessTest.kt](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigBootInspectorFreshnessTest.kt)
   has four filesystem-freshness/candidate-isolation cases and two ordered-warning cases; JVM execution alone is not native-image evidence.
 
 ## Plan04 Stage 3 implementation ledger
@@ -108,10 +108,10 @@ never reads any individual file.
 
 | Case | Exact test | Characterized behavior | Stage 0 result |
 | --- | --- | --- | --- |
-| C04-S0-01 | [`env-only loading ignores malformed config files and backup evidence`](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L20) | `fromEnv` ignores malformed `plainbase.conf`, malformed `roots.conf`, and regular backup evidence; it returns defaults, synthesized roots, and `ENV` content provenance. The same env map through `fromEnvAndFile` raises `ConfigException.Parse` from the malformed operator file. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
-| C04-S0-02 | [`file-side data directory cannot redirect layered loading`](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L57) | The file-side `dataDir` key is currently ignored: the env-selected data directory A and host `127.0.0.2` remain selected for both layered and candidate loads. The test asserts only those `dataDir` and host values; it does not claim whole-config equality. This is a regression characterization against future file-derived redirection. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
-| C04-S0-03 | [`shadowed invalid fields preserve eager content and lazy host reads`](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L83) | `host=[]` is shadowed by a valid `PLAINBASE_HOST`, while `contentDir=[]` still raises `ConfigException.WrongType` despite a valid `CONTENT_DIR`, and the exception names `contentDir`. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
-| C04-S0-04 | [`nonpositive file sizes fall back while nonpositive environment sizes refuse`](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L108) | File `maxWriteBodyBytes=0` and `maxAssetBytes=-1` fall back to defaults; positive env values override them; env `0` and `-1` fail with their actual env-key names. Existing `PlainbaseConfigTest` max-asset refusal coverage is retained and explicitly not treated as absent. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
+| C04-S0-01 | [`env-only loading ignores malformed config files and backup evidence`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L26) | `fromEnv` ignores malformed `plainbase.conf`, malformed `roots.conf`, and regular backup evidence; it returns defaults, synthesized roots, and `ENV` content provenance. The same env map through `fromEnvAndFile` raises `ConfigException.Parse` from the malformed operator file. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
+| C04-S0-02 | [`file-side data directory cannot redirect layered loading`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L63) | The file-side `dataDir` key is currently ignored: the env-selected data directory A and host `127.0.0.2` remain selected for both layered and candidate loads. The test asserts only those `dataDir` and host values; it does not claim whole-config equality. This is a regression characterization against future file-derived redirection. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
+| C04-S0-03 | [`shadowed invalid fields preserve eager content and lazy host reads`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L89) | `host=[]` is shadowed by a valid `PLAINBASE_HOST`, while `contentDir=[]` still raises `ConfigException.WrongType` despite a valid `CONTENT_DIR`, and the exception names `contentDir`. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
+| C04-S0-04 | [`nonpositive file sizes fall back while nonpositive environment sizes refuse`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/ConfigLoadingCompatibilityNativeTest.kt#L114) | File `maxWriteBodyBytes=0` and `maxAssetBytes=-1` fall back to defaults; positive env values override them; env `0` and `-1` fail with their actual env-key names. Existing `PlainbaseConfigTest` max-asset refusal coverage is retained and explicitly not treated as absent. | `JVM-FULL` passed; `NATIVE-S0` passed in the final-source Linux image; macOS native image launch was blocked by the Xcode license. |
 
 ## Declaration ownership inventory
 
@@ -156,16 +156,16 @@ value snapshot, derived paths, and constants; `ConfigBootInspector` owns filesys
 `ConfigValuePolicy` owns pure warning derivations. `FileWatcher`, boot, CLI, and test KDoc/comments name the landed
 owners rather than the removed `validateExplicitRoots` implementation.
 
-- [`RootWiringArchitectureTest.kt`](../../server/src/test/kotlin/com/plainbase/RootWiringArchitectureTest.kt) now
+- [`RootWiringArchitectureTest.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/RootWiringArchitectureTest.kt) now
   allows exactly one `RootName.PRIMARY` comparison in `ConfigBootInspector`, three in `RootsConfig`, two in
   `ConfigDecoder`, and one in `RootCommand`; `PlainbaseConfig` has none. The Tier-3 `isPrimary` ledger remains exact.
-- [`CliBootGateArchitectureTest.kt`](../../server/src/test/kotlin/com/plainbase/CliBootGateArchitectureTest.kt) is
+- [`CliBootGateArchitectureTest.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/CliBootGateArchitectureTest.kt) is
   non-vacuous for the inspector and permits only `ConfigBootInspector.rootsWarnings(candidate)` in `RootCommand`.
   `BootRefusalLedgerTest` retains the shared topology/bind/per-root and loader ceilings.
-- [`ConfigSeparationArchitectureTest.kt`](../../server/src/test/kotlin/com/plainbase/ConfigSeparationArchitectureTest.kt)
+- [`ConfigSeparationArchitectureTest.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/test/kotlin/com/plainbase/ConfigSeparationArchitectureTest.kt)
   guards pure owners against filesystem effects, requires actual inspector read probes, and rejects loader, wiring,
   logger, history, availability, lock, database, process, and mutation operations in the inspector.
-- The native relocation set remains [`HoconParseNativeTest.kt`](../../server/src/nativeTest/kotlin/com/plainbase/frameworks/config/HoconParseNativeTest.kt),
+- The native relocation set remains [`HoconParseNativeTest.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/nativeTest/kotlin/com/plainbase/frameworks/config/HoconParseNativeTest.kt),
   `RootCommandNativeTest`, `RootCommandNativeHistoryTest`, `RootsLockNativeTest`, and the existing config and boot
   native seams. Stage 0 does not move or duplicate these tests.
 - Stage 0b adds the JVM-only `RemoteAddressNoDnsTest` provider/launcher and the execution-time
@@ -339,9 +339,9 @@ JVM runs; native classification is checked separately by the native gate.
 
 Stage0c was implemented on the accepted predecessor `7d0a76b84b1f18db88139ed57c8dc545215fad3e` on
 `codex/backend-04-configuration-separation`. The working tree remained unstaged and uncommitted. The production
-change is limited to [`ManagedRootsFile.kt`](../../server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt),
-[`PlainbaseConfig.kt`](../../server/src/main/kotlin/com/plainbase/frameworks/config/PlainbaseConfig.kt), and
-[`RootCommand.kt`](../../server/src/main/kotlin/com/plainbase/frameworks/cli/RootCommand.kt): one shared backup-path
+change is limited to [`ManagedRootsFile.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt),
+[`PlainbaseConfig.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/PlainbaseConfig.kt), and
+[`RootCommand.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/cli/RootCommand.kt): one shared backup-path
 spelling, a no-follow entry guard that catches only inspection `NoSuchFileException`, and a typed last-root CLI error.
 
 The real last-root command RED was captured before the production change. Compilation completed, then the two new
@@ -381,7 +381,7 @@ not warn. Each still refuses deletion. An absent live file with a backup refuses
 backup remains idempotent. A nonempty live directory still raises `DirectoryNotEmptyException`.
 
 Non-`NoSuchFileException` inspection-error propagation is source-reviewed at
-[`ManagedRootsFile.kt`](../../server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt#L202), not
+[`ManagedRootsFile.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/config/ManagedRootsFile.kt#L224), not
 runtime-proven with a permission fixture: denied parent traversal would also prevent an unguarded unlink, and no
 filesystem mock/provider framework was introduced. `RootCommand.run` retains its unrelated-failure logger/exit path,
 and the remove branch catches only `ManagedRootsBackupPresentException`. The parent-owned native image,

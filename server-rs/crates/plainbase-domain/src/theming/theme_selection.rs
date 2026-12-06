@@ -145,11 +145,11 @@ impl ThemeBuiltins {
 mod tests {
     use super::*;
 
-    #[test]
-    fn accepts_label() {
-        let accepted = [
+    fn accepted_leaves() -> Vec<(&'static str, String)> {
+        vec![
             ("plain stem", "paper.css".to_owned()),
             ("single character stem", "a.css".to_owned()),
+            ("leading digit", "1paper.css".to_owned()),
             ("64 character stem", "a".repeat(64) + ".css"),
             ("mixed case and separators", "Dracula_2-dark.css".to_owned()),
             ("uppercase stem", "PAPER.css".to_owned()),
@@ -162,16 +162,11 @@ mod tests {
                 "themes/".to_owned() + &"a".repeat(64) + ".yaml",
             ),
             ("custom scheme", "custom.yaml".to_owned()),
-        ];
-        for (label, raw) in accepted {
-            let leaf = ThemeLeaf::of(&raw).unwrap_or_else(|| panic!("accepts {label}"));
-            assert_eq!(leaf.value(), raw, "accepts {label}");
-        }
+        ]
     }
 
-    #[test]
-    fn rejects_label() {
-        let rejected = [
+    fn rejected_leaves() -> Vec<(&'static str, String)> {
+        vec![
             ("65 character stem", "a".repeat(65) + ".css"),
             ("missing stem", ".css".to_owned()),
             ("leading hyphen", "-a.css".to_owned()),
@@ -204,14 +199,51 @@ mod tests {
             ("theme directory without filename", "themes/".to_owned()),
             ("uppercase scheme extension", "paper.YAML".to_owned()),
             ("scheme extra extension", "paper.yaml.bak".to_owned()),
+            ("other extension", "paper.json".to_owned()),
+            ("any character before the extension", "paperXcss".to_owned()),
             (
                 "theme directory 65 character stem",
                 "themes/".to_owned() + &"a".repeat(65) + ".css",
             ),
-        ];
-        for (label, raw) in rejected {
+        ]
+    }
+
+    #[test]
+    fn accepts_label() {
+        for (label, raw) in accepted_leaves() {
+            let leaf = ThemeLeaf::of(&raw).unwrap_or_else(|| panic!("accepts {label}"));
+            assert_eq!(leaf.value(), raw, "accepts {label}");
+        }
+    }
+
+    #[test]
+    fn rejects_label() {
+        for (label, raw) in rejected_leaves() {
             assert_eq!(ThemeLeaf::of(&raw), None, "rejects {label}");
         }
+    }
+
+    // The configuration guide states the grammar `is_leaf` implements by hand. The reserved override
+    // names are a separate rule, so this compares `is_leaf` rather than `ThemeLeaf::of`. Samples cannot
+    // cover every widening of the documented text, so the text itself is pinned too.
+    #[test]
+    fn the_documented_leaf_pattern_agrees_with_is_leaf() {
+        let configuration = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/configuration.md"),
+        )
+        .unwrap();
+        let (_, rest) = configuration
+            .split_once("A name must match `")
+            .expect("docs/configuration.md states the theme name pattern");
+        let pattern = rest.split_once('`').unwrap().0;
+        let documented = regex::Regex::new(&format!("^(?:{pattern})$")).unwrap();
+        for (label, raw) in accepted_leaves().into_iter().chain(rejected_leaves()) {
+            assert_eq!(documented.is_match(&raw), is_leaf(&raw), "{label}: {raw:?}");
+        }
+        assert_eq!(
+            pattern,
+            r"(themes/)?[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.(css|yaml|yml)"
+        );
     }
 
     const OVERRIDE_ALIASES: [&str; 8] = [

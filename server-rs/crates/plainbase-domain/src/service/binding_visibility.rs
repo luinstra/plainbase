@@ -138,7 +138,7 @@ impl BindingVisibility {
         // nobody told us what is configured, and "I do not know" is not a licence to call every root detached.
         // Without the guard the two sides disagree on that input - this one calls the binding detached (not an
         // owner) while the gate refuses to displace an unmaterialized one - and a disagreement between them is
-        // the `check(outcome is Bound)` crash. Unreachable while every caller passes `registry.roots`, which is
+        // a `BindRefused` error that aborts the pass. Unreachable while every caller passes `registry.roots`, which is
         // never empty; pinned anyway, because "unreachable today" is how the last two traps here were described.
         if !registered.is_empty() && !registered.contains(&owner.path.root) {
             return false;
@@ -283,7 +283,7 @@ mod tests {
     // ...but only against a KNOWN registry. With an empty one nothing is detached, because nothing is known -
     // the same guard `Supersession`'s detached arm carries. Without it the two sides answer differently on this
     // input (resolver: detached, so not an owner; gate: refuses to displace an unmaterialized incumbent), and a
-    // resolver/bind disagreement is a `check(outcome is Bound)` crash rather than a wrong answer.
+    // resolver/bind disagreement is a `BindRefused` error rather than a wrong answer.
     #[test]
     fn an_empty_registry_detaches_nothing_i_do_not_know_is_never_a_licence_on_either_side() {
         let unknown = Supersession::new(

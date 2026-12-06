@@ -9,7 +9,7 @@ use plainbase_domain::page::{
 
 /// Extracts the documented scalar/list subset only from the authoritative detector's block region.
 /// The body never enters the value parser, so the reader and renderer share one boundary grammar.
-/// The flexmark metadata visitor's acceptance is reproduced here, then filtered against column-zero
+/// The acceptance of Plainbase 0.7's metadata extension is reproduced here, then filtered against column-zero
 /// keys: its permissive nested keys must be dropped with a per-page warning, while the page renders.
 /// Identity detection remains the patcher's independent line grammar.
 #[derive(Debug)]
@@ -73,14 +73,14 @@ fn supported_key(line: &str) -> Option<&str> {
 /// ordinary continuation lines and comments do not fold into scalars. The generated oracle dump pins
 /// this acceptance through the whole reader's output, after subset filtering and value conversion.
 fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
-    // flexmark replaces NUL in the parser's sequence, but subset scanning sees the original text.
+    // The extension replaces NUL in its parsed sequence, but subset scanning sees the original text.
     let normalized = inner.replace('\0', "\u{FFFD}");
     // A repeated key keeps its first insertion position but takes the last duplicate's complete
     // value list.
     let mut entries: IndexMap<String, Vec<String>> = IndexMap::new();
     let mut current = None;
     let mut literal = false;
-    // flexmark splits CRLF, LF and bare CR, unlike the supported-key LF-only scan.
+    // The extension splits CRLF, LF and bare CR, unlike the supported-key LF-only scan.
     let mut lines = compat::lines(&normalized).peekable();
     while let Some(line) = lines.next() {
         // The rewrapped closer occupies the next line, not a trailing empty continuation.
@@ -88,7 +88,7 @@ fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
             break;
         }
         if extension_closer(line) {
-            // An inner `--- x` closes flexmark early even though the detector admits it as content.
+            // An inner `--- x` closes the extension early even though the detector admits it as content.
             break;
         }
         if let Some((key, value)) = extension_metadata(line) {
@@ -103,7 +103,7 @@ fn extension_entries(inner: &str) -> IndexMap<String, Vec<String>> {
         } else if let Some(raw) = current.and_then(|key| entries.get_mut(key)) {
             if literal {
                 if let Some(value) = extension_capture(line) {
-                    // flexmark's BasedSequence.trim uses SP, TAB, CR and LF, not `compat::trim`'s set.
+                    // The extension's trim uses SP, TAB, CR and LF, not `compat::trim`'s set.
                     let value = value.trim_matches([' ', '\t', '\r', '\n']);
                     if let Some(previous) = raw.first_mut() {
                         previous.push('\n');
@@ -222,7 +222,7 @@ fn strip_quotes(value: &str) -> String {
     // Only paired ASCII quotes are sliced; an unquoted astral character stays whole.
     if value.len() >= 2 {
         if let Some(inner) = value.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            // flexmark leaves quotes and escapes literal. Decode the writer's double-quote escapes
+            // The extension leaves quotes and escapes literal. Decode the writer's double-quote escapes
             // here so create-composed title/slug values round-trip byte-faithfully.
             return unescape_double_quoted(inner);
         }
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn inner_x_line_closes_the_re_wrapped_value_parse_early_documented_degradation() {
-        // The authoritative detector includes `after`, but flexmark's lenient closer drops it.
+        // The authoritative detector includes `after`, but the extension's lenient closer drops it.
         let fm = parse("---\nbefore: 1\n--- x\nafter: 2\n---\n# B\n");
         assert_eq!(fm.scalar("before"), Some("1"));
         assert_eq!(fm.get("after"), None);
@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn generated_flexmark_oracle_matches_values_shapes_and_order() {
+    fn recorded_frontmatter_oracle_matches_values_shapes_and_order() {
         let corpus = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/frontmatter-oracle.tsv"),

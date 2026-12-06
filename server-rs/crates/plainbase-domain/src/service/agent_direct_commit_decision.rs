@@ -389,7 +389,7 @@ mod tests {
         assert!(!glob.matches(&TreePath::require("2024/plan.md").unwrap()));
     }
 
-    // ---- UTF-16 units, segment shapes, exact messages, Unicode 16 NFC, per-root globs, the oracle replay ----
+    // ---- UTF-16 units, segment shapes, exact messages, Unicode 16 NFC, per-root globs ----
 
     /// Expected values recorded from Plainbase 0.7.
     #[test]
@@ -538,98 +538,5 @@ mod tests {
             ),
             AgentWriteDecision::DegradeToProposal { .. }
         ));
-    }
-
-    /// Replays a file a differential harness recorded from Plainbase 0.7's glob parse, glob match and write decision
-    /// on fixed, exhaustive and seeded random inputs. Set
-    /// `PLAINBASE_TEST_COMMIT_GLOB_ORACLE` to the file; without it this test checks nothing. Lines, tab-separated,
-    /// strings as hex UTF-8:
-    ///
-    /// `M glob path (ok | err:<message>) (ok | invalid) (1 | 0 | -)` and
-    /// `D MODE targetRoot path k (root glob){k} (direct | degrade)`.
-    #[test]
-    #[ignore = "needs an oracle file named by PLAINBASE_TEST_COMMIT_GLOB_ORACLE"]
-    fn matcher_and_decision_replay_the_recorded_oracle_file() {
-        let file = std::env::var_os("PLAINBASE_TEST_COMMIT_GLOB_ORACLE")
-            .expect("PLAINBASE_TEST_COMMIT_GLOB_ORACLE must name the oracle file");
-        let text = std::fs::read_to_string(file).expect("oracle file");
-        let unhex = |field: &str| -> String {
-            let bytes: Vec<u8> = (0..field.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&field[at..at + 2], 16).expect("hex"))
-                .collect();
-            String::from_utf8(bytes).expect("UTF-8")
-        };
-        let (mut checked, mut matched, mut unmatched) = (0usize, 0usize, 0usize);
-        let mut mismatches = Vec::new();
-        for line in text.split('\n').filter(|line| !line.is_empty()) {
-            let fields: Vec<&str> = line.split('\t').collect();
-            checked += 1;
-            if fields[0] == "M" {
-                let (glob_raw, path_raw) = (unhex(fields[1]), unhex(fields[2]));
-                let parsed = CommitGlob::parse(&glob_raw, RootName::PRIMARY);
-                let parse_field = match &parsed {
-                    Ok(_) => "ok".to_owned(),
-                    Err(error) => format!("err:{error}"),
-                };
-                let expected_parse = match fields[3].strip_prefix("err:") {
-                    Some(message) => format!("err:{}", unhex(message)),
-                    None => fields[3].to_owned(),
-                };
-                let tree = TreePath::of(&path_raw);
-                let match_field = match (&parsed, &tree) {
-                    (Ok(glob), Some(tree)) if glob.matches(tree) => "1",
-                    (Ok(_), Some(_)) => "0",
-                    _ => "-",
-                };
-                match match_field {
-                    "1" => matched += 1,
-                    "0" => unmatched += 1,
-                    _ => {}
-                }
-                let actual = (
-                    parse_field,
-                    if tree.is_some() { "ok" } else { "invalid" },
-                    match_field,
-                );
-                if actual != (expected_parse, fields[4], fields[5]) {
-                    mismatches.push(format!(
-                        "{glob_raw:?} vs {path_raw:?}: {actual:?} from {line}"
-                    ));
-                }
-            } else {
-                let mode = AgentMode::ENTRIES
-                    .into_iter()
-                    .find(|mode| mode.name() == fields[1])
-                    .expect("mode");
-                let target_root = RootName::require(fields[2]).expect("root");
-                let target = TreePath::require(&unhex(fields[3])).expect("oracle paths are valid");
-                let count: usize = fields[4].parse().expect("glob count");
-                let globs: Vec<CommitGlob> = (0..count)
-                    .map(|index| {
-                        let root = RootName::require(fields[5 + 2 * index]).expect("root");
-                        CommitGlob::parse(&unhex(fields[6 + 2 * index]), root)
-                            .expect("oracle globs are valid")
-                    })
-                    .collect();
-                let actual = match agent_write_decision(mode, &globs, &target_root, &target) {
-                    AgentWriteDecision::DirectCommit { .. } => "direct",
-                    AgentWriteDecision::DegradeToProposal { .. } => "degrade",
-                };
-                if actual != fields[5 + 2 * count] {
-                    mismatches.push(format!("decision {actual} from {line}"));
-                }
-            }
-        }
-        assert!(
-            mismatches.is_empty(),
-            "{} of {checked} differ, first: {:#?}",
-            mismatches.len(),
-            &mismatches[..mismatches.len().min(20)]
-        );
-        assert!(
-            checked > 0 && matched > 0 && unmatched > 0,
-            "the oracle file holds both outcomes"
-        );
     }
 }

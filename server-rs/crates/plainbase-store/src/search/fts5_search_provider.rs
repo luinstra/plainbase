@@ -3383,7 +3383,7 @@ mod tests {
     }
 
     #[test]
-    fn file_db_index_search_bm25_ordering_and_snippet_offsets_work_natively() {
+    fn file_db_index_search_bm25_ordering_and_snippet_offsets_work() {
         with_provider(|provider, _| {
             let id = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
             provider

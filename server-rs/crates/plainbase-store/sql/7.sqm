@@ -1,8 +1,6 @@
 -- v7 -> v8: Phase 5, chunk P1a — the proposals store (PB-PROPOSE-1).
 --
--- Plain migration SQL: the typed Kotlin `AS ProposalId`/`AS PageId`/`AS TreePath` annotations and the import
--- banner live ONLY in Proposals.sq (the form SQLDelight generates adapters from); a .sqm is plain SQL, same as
--- 2.sqm strips page_checkpoint's `AS` annotations. verifyMigrations cross-checks this body against schema/8.db.
+-- Same DDL as Proposals.sq at the time (migrations are plain SQL). The committed v8 baseline is schema/8.db.
 CREATE TABLE proposals (
   id BLOB NOT NULL PRIMARY KEY,
   operation TEXT NOT NULL,

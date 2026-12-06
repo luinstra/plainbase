@@ -303,7 +303,7 @@ fn hydration_failure_after_update_ref_is_committed() {
     let CommitOutcome::Committed { commit, .. } = outcome else {
         panic!("hydration failure must keep the committed outcome, got {outcome:?}");
     };
-    // Beyond the native suite: the failed read-back leaves the outcome without a hydrated commit.
+    // The failed read-back also leaves the outcome without a hydrated commit.
     assert_eq!(commit, None);
     let oracle = GitOracle::open(repo.root());
     assert_eq!(

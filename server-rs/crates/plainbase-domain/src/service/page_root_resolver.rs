@@ -554,7 +554,7 @@ mod tests {
             .collect()
     }
 
-    /// PageRootResolverResolveTest's `withResolver`: `docs`, `notes` and `extra` registered in that order, over the
+    /// `docs`, `notes` and `extra` registered in that order, over the
     /// decorator posing `live_roots` for the test id.
     fn with_resolver(live_roots: Vec<RootName>) -> PageRootResolver {
         let registry = registry(&["docs", "notes", "extra"]);

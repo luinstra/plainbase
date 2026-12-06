@@ -10,7 +10,7 @@ import { isRootUnavailable, QueryErrorView, RootUnavailableView } from "./ErrorV
 import { NotFoundView } from "./NotFound";
 
 /**
- * Mirrors the server's `DEFAULT_HISTORY_LIMIT` (HistoryRoutes.kt): `/history` returns at most this many
+ * Mirrors the server's `DEFAULT_HISTORY_LIMIT` (history_routes.rs): `/history` returns at most this many
  * newest-first commits. A list at exactly this length is (almost certainly) truncated, so we surface a
  * non-blocking hint — pagination is deliberately out of W7 scope.
  */

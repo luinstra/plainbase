@@ -3,7 +3,7 @@
 use indexmap::IndexMap;
 use plainbase_domain::root::RootName;
 
-/// Closed vocabulary: unknown environment and HOCON keys are not dependencies.
+/// Closed vocabulary: unknown environment and configuration file keys are not dependencies.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConfigInput {
     Setting(Setting),
@@ -312,7 +312,7 @@ pub(crate) mod oracle {
     }
 
     pub fn rows(kind: &str) -> Vec<(Option<String>, String)> {
-        // Recorded from Plainbase 0.7 by `tests/fixtures/CfgTypesOracle.java`.
+        // Recorded from Plainbase 0.7.
         include_str!("../tests/fixtures/cfg-types-jvm.tsv")
             .split_terminator('\n')
             .filter_map(|line| {
