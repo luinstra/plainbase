@@ -1,4 +1,4 @@
--- v4 -> v5: Phase 4, chunk A2 — agent `pb_` API tokens.
+-- v4 -> v5: agent `pb_` API tokens.
 -- Same DDL as ApiTokens.sq at the time (migrations are plain SQL); all columns are
 -- already primitive here, so this is a verbatim CREATE TABLE. App state (security truth), never disposable
 -- search.db (ADR-0004).

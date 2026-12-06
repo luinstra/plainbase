@@ -1411,7 +1411,7 @@ mod read_tests {
     }
 
     #[test]
-    fn raw_byte_order_compares_filename_bytes_as_unsigned_the_b3_a4_winner_rule() {
+    fn raw_byte_order_compares_filename_bytes_as_unsigned_so_nfd_reunion_md_sorts_before_nfc() {
         let rows = collision_rows();
         assert!(RawByteOrder::compare(rows[0].0, rows[1].0).is_lt());
         assert!(RawByteOrder::compare(rows[1].0, rows[0].0).is_gt());
@@ -1905,8 +1905,8 @@ mod read_tests {
     }
 
     #[test]
-    fn a_page_deleted_under_a_live_root_is_no_bytes_and_that_is_the_whole_of_what_a_store_may_say_c1()
-     {
+    fn a_page_deleted_under_a_live_root_is_no_bytes_and_that_is_the_whole_of_what_a_store_may_say()
+    {
         let root = tempfile::tempdir().unwrap();
         let (store, marks) = marked_store(root.path());
         fs::remove_file(root.path().join("page.md")).unwrap();

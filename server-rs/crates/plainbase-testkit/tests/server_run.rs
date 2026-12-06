@@ -1989,7 +1989,7 @@ mod rust_only {
     use super::*;
 
     #[test]
-    fn h1_fixture_starts_and_observes_database_closes_on_stop() -> FixtureResult<()> {
+    fn rest_put_fixture_starts_and_observes_database_closes_on_stop() -> FixtureResult<()> {
         with_local_fixture(|content, data, workers| {
             let mut fixture = HeldRestPutFixture::start(content, data, workers)?;
             fixture.run.request_stop();
@@ -2021,7 +2021,7 @@ mod rust_only {
     }
 
     #[test]
-    fn h2_fixture_starts_and_observes_database_closes_on_stop() -> FixtureResult<()> {
+    fn mcp_proposal_fixture_starts_and_observes_database_closes_on_stop() -> FixtureResult<()> {
         with_local_fixture(|content, data, workers| {
             let fixture = HeldMcpProposalFixture::start(content, data, workers)?;
             let outcome = fixture.run.finish(fixture.deadline)?;
@@ -2039,7 +2039,7 @@ mod rust_only {
 }
 
 #[test]
-fn h1_real_rest_put_remains_admitted_through_engine_stop_and_final_call_completion_chunked()
+fn real_rest_put_remains_admitted_through_engine_stop_and_final_call_completion_chunked()
 -> FixtureResult<()> {
     for chunked in H1_CHUNKED_CASES {
         held_rest_put(chunked)?;
@@ -2430,7 +2430,7 @@ impl HeldMcpProposalFixture {
 }
 
 #[test]
-fn h2_real_mcp_proposal_keeps_the_sse_get_and_post_ordered_through_engine_cancellation()
+fn real_mcp_proposal_keeps_the_sse_get_and_post_ordered_through_engine_cancellation()
 -> FixtureResult<()> {
     with_local_fixture(|content, data, workers| {
         let HeldMcpProposalFixture {

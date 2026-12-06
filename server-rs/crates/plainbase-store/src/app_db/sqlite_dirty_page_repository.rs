@@ -38,7 +38,7 @@ impl SqliteDirtyPageRepository {
 
 // SQL and decode failures leave every method. Boot reconciliation reads `all()` outside its per-page error
 // handling, so a failure aborts startup. The write path's `get` failures become REST internal_error or MCP internal.
-// The object-mode `dirtyPaths` closures over `all()` and their error handling are described on plainbase-domain's
+// The object-mode `dirty_paths` closures over `all()` and their error handling are described on plainbase-domain's
 // `Stage::value_of`. Keep the capability error for those callers.
 // Each statement runs in its own autocommit, outside any transaction.
 impl DirtyPageRepository for SqliteDirtyPageRepository {
@@ -145,7 +145,7 @@ impl DirtyPageRow {
     fn into_dirty_page(self) -> Result<DirtyPage, StoreError> {
         // The match is exact, with no case folding.
         let stage = Stage::value_of(&self.stage)
-            .ok_or_else(|| StoreError::new(format!("No enum constant Stage.{}", self.stage)))?;
+            .ok_or_else(|| StoreError::new(format!("unknown Stage value '{}'", self.stage)))?;
         Ok(DirtyPage {
             page_id: self.page_id,
             path: RootedPath {
@@ -301,7 +301,7 @@ mod tests {
             repo.mark(page_id(), &path(), "sha256:abc", Stage::Writing)
                 .unwrap();
             sql(repo, "UPDATE dirty_page SET stage = 'writing'");
-            let expected = "No enum constant Stage.writing";
+            let expected = "unknown Stage value 'writing'";
             assert_eq!(repo.all().unwrap_err().to_string(), expected);
             assert_eq!(repo.get(&rooted()).unwrap_err().to_string(), expected);
             // `is_dirty` parses no stage.

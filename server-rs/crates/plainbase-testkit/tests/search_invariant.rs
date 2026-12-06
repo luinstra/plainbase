@@ -68,7 +68,7 @@ fn invariant_test(
 }
 
 #[test]
-fn scores_are_finite_and_non_increasing_in_hit_order_a4() -> Result<(), BoxError> {
+fn scores_are_finite_and_non_increasing_in_hit_order() -> Result<(), BoxError> {
     invariant_test(Path::new(DEMO_DOCS), async |client| {
         let hits = search_hits(&client, "deploy").await?;
         assert!(!hits.is_empty());
@@ -91,7 +91,7 @@ fn is_code_point_boundary(units: &[u16], offset: usize) -> bool {
 }
 
 #[test]
-fn highlight_offsets_are_well_formed_per_a3_incl_the_surrogate_boundary_rule_non_bmp_fixture()
+fn highlight_offsets_are_well_formed_incl_the_surrogate_boundary_rule_non_bmp_fixture()
 -> Result<(), BoxError> {
     let pages = [("rockets.md", ROCKETS)];
     assert_eq!(pages.len(), 1);
@@ -150,7 +150,7 @@ fn highlight_offsets_are_well_formed_per_a3_incl_the_surrogate_boundary_rule_non
 }
 
 #[test]
-fn citation_coherence_a_search_citation_verifies_against_the_concurrent_get_pages_id_b7()
+fn citation_coherence_a_search_citation_verifies_against_the_concurrent_get_pages_id()
 -> Result<(), BoxError> {
     invariant_test(Path::new(DEMO_DOCS), async |client| {
         let hits = search_hits(&client, "deploy").await?;
@@ -168,7 +168,7 @@ fn citation_coherence_a_search_citation_verifies_against_the_concurrent_get_page
 }
 
 #[test]
-fn url_and_title_agree_with_the_tree_endpoint_b7_snapshot_fields_never_engine_copies()
+fn url_and_title_agree_with_the_tree_endpoint_snapshot_fields_never_engine_copies()
 -> Result<(), BoxError> {
     fn walk<'a>(
         node: &'a Value,

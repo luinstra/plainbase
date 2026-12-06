@@ -70,7 +70,8 @@ fn demo_docs() -> &'static Path {
 }
 
 #[test]
-fn golden_url_set_the_complete_fixture_page_url_map_matches_a4_construction() -> TestResult {
+fn golden_url_set_the_complete_fixture_page_url_map_matches_the_canonical_url_golden() -> TestResult
+{
     let h = IndexHarness::new(demo_docs())?;
     let snapshot = h.builder.rebuild()?;
     let golden = include_str!(concat!(
@@ -724,7 +725,7 @@ fn companion_5_2_trade_off_pinned_an_unmaterialized_page_moved_while_down_gets_a
 }
 
 #[test]
-fn advisory_a_checkpoint_deleted_before_startup_degrades_to_exactly_the_pre_phase_2_behavior()
+fn advisory_a_checkpoint_deleted_before_startup_still_indexes_the_page_and_records_no_move_alias()
 -> TestResult {
     let root = tempfile::tempdir()?;
     write_page(root.path(), "docs/start.md", START_MD)?;

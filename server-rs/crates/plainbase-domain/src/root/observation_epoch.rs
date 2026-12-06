@@ -57,9 +57,10 @@ use crate::service::PassStamps;
 /// so a racing store CAN lose a write - including a blinding break's [`Epoch::Unobserved`]. The token argument does not save
 /// that case, because a subsequent open mints a fresh token and the map would then look consistent. What actually closes
 /// it lives two files away: every blinding cause also marks the root UNAVAILABLE and stays that way for the process
-/// (`WATCHER_FAILED` from the watcher's `onFailure`, `ROOT_LOST` via the loss classifier), and an unavailable root is
-/// never scanned again - so a wrongly-reopened epoch opens over an empty witness, never gets its confirmation scan, and
-/// proves nothing. Naming that belt here on purpose: the lock-free holder is only safe WITH it.
+/// (`WATCHER_FAILED` from the watcher's `on_failure`; `ROOT_LOST` from the watcher's root-lost check, whose
+/// `on_root_lost` marks the root VANISHED), and an unavailable root is never scanned again - so a wrongly-reopened
+/// epoch opens over an empty witness, never gets its confirmation scan, and proves nothing. Naming that belt here on
+/// purpose: the lock-free holder is only safe WITH it.
 pub struct ObservationEpoch {
     retirements: Arc<dyn RetirementRepository>,
     /// Watch coverage, read (never written) here: an epoch may not OPEN on a tree whose watcher cannot see all of it.
@@ -247,9 +248,9 @@ impl ObservationEpoch {
     /// a lost root do not leave a tree we are merely out of date about, they leave a tree nobody is watching, and the
     /// next complete scan of it must not be allowed to open an epoch on the strength of a watcher that is gone.
     // A `revoke` failure leaves both the map and durable token unchanged, so a live epoch stays live. The watcher's
-    // `onBreak` handler logs OVERFLOW failures per event as `watch event handling failed`.
+    // `on_break` handler logs OVERFLOW failures per event as `watch event handling failed`.
     // A poll-loop break failure kills the worker, whose failure handler then raises WATCHER_DIED. If that revoke
-    // also fails, it escapes before `onFailure`, so the root never gets the WATCHER_FAILED availability mark.
+    // also fails, it escapes before `on_failure`, so the root never gets the WATCHER_FAILED availability mark.
     // Construction failures propagate to server startup. BootRootSignals records and propagates failures from
     // queued boot breaks. A rebuild's SCAN_FAILED break propagates to the handlers described on `establish`.
     pub fn broke(&self, root: &RootName, cause: BreakCause) -> Result<(), StoreError> {
@@ -428,8 +429,8 @@ impl ObservationEpoch {
     }
 }
 
-/// A hole in an observation - the ONE thing a watcher reports besides the change itself (`ContentStore.watch`'s
-/// `onBreak`), and the reason its `onChange` stays deliberately uninterpreted: an event kind is not evidence, and a
+/// A hole in an observation - the ONE thing a watcher reports besides the change itself (`ContentStore::watch`'s
+/// `on_break`), and the reason its `on_change` stays deliberately uninterpreted: an event kind is not evidence, and a
 /// seam built to carry paths must not be talked into carrying authority.
 ///
 /// Every one of these revokes WHOLESALE. There is no partial break, because a gap in an observation is not scoped

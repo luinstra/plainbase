@@ -20,7 +20,7 @@ use crate::root::{RootName, RootedPath, Witness};
 ///    the same guard [`Supersession`](crate::repository::Supersession)'s detached arm carries;
 ///  - a binding under a root the pass could NOT LOOK AT is ALWAYS a live owner. The pass knows precisely
 ///    nothing about it, so treating its rows as detached would be an absence claim it has no evidence for.
-///    The cross-root steal this arm was originally written against is unreachable now (`ownerOf` and `bind`
+///    The cross-root steal this arm was originally written against is unreachable now (`owner_of` and `bind`
 ///    are both root-scoped, ADR-0012), and the arm is behaviourally REDUNDANT with [`Supersession`](crate::repository::Supersession), which
 ///    refuses an unscanned root's incumbent on an arm of its own - deleting this line changes no answer for
 ///    any input either pass can construct today (with a non-empty `proven` it would, since the gate's proven
@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn unregistered_root_detached_not_an_owner_at_all_d2_the_boot_warn_is_its_visibility() {
+    fn unregistered_root_detached_not_an_owner_at_all_the_boot_warn_is_its_visibility() {
         assert!(!is_live(&binding(gone(), page(), true), &supersession()));
     }
 
@@ -331,7 +331,7 @@ mod tests {
     // pass level (a pasted copy, a moved page); the whole table belongs here, because the gate's entire job is
     // telling two different meanings of "the witnessed file carries no id" apart.
     //
-    // NOT observable here, deliberately: a SHAPE-INVALID `id:` is collapsed to null by `PageId.of` when the
+    // NOT observable here, deliberately: a SHAPE-INVALID `id:` is collapsed to `None` by `PageId::of` when the
     // callers build the `Witness`, so by the time it reaches this predicate it is indistinguishable from a file
     // with no `id:` line at all - which is the correct bucket (an unparseable value does not keep the promise
     // materialization made) but cannot be asserted from here. Pin that at the pass level if it ever needs pinning.
@@ -375,7 +375,8 @@ mod tests {
     // Absence is not evidence: an unwitnessed owner never reaches the gate, so the visibility/Supersession answer stands
     // exactly as it did before `is_owner` existed.
     #[test]
-    fn is_owner_an_unwitnessed_owner_short_circuits_to_the_d16_rule_unchanged_by_the_gate() {
+    fn is_owner_for_an_unwitnessed_eligible_binding_on_a_scanned_root_is_true_only_when_the_id_is_not_materialized()
+     {
         let seen = IndexMap::new();
         // the accepted move residue
         assert!(!is_owner(&binding(main(), page(), true), &seen));

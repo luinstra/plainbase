@@ -1194,7 +1194,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one_fix_e()
+    fn the_argon2_hash_is_not_run_for_a_bogus_cross_purpose_token_but_is_for_a_valid_one()
     -> Result<(), StoreError> {
         let store = FakeStore::new();
         let counter = Arc::new(FakeArgon2::over(&store));
@@ -1307,7 +1307,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old_sessions_survive_b2b()
+    fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old_sessions_survive()
     -> Result<(), StoreError> {
         let store = FakeStore::new();
         let real_sessions = Arc::new(session_service_over(&store));
@@ -1351,7 +1351,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mutated_b2b()
+    fn a_user_deleted_between_the_verify_and_the_txn_body_user_not_found_no_rows_mutated()
     -> Result<(), StoreError> {
         let store = FakeStore::new();
         let real_sessions = Arc::new(session_service_over(&store));
@@ -1402,7 +1402,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_concurrent_password_change_committed_before_the_txn_body_wrong_current_password_the_newer_hash_survives_b2b_drift()
+    fn a_concurrent_password_change_committed_before_the_txn_body_wrong_current_password_the_newer_hash_survives_drift()
     -> Result<(), StoreError> {
         let store = FakeStore::new();
         let real_sessions = Arc::new(session_service_over(&store));

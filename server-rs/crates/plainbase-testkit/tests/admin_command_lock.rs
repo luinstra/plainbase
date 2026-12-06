@@ -103,7 +103,7 @@ fn an_unknown_subcommand_returns_exit_2_usage_even_when_a_server_holds_the_lock_
 }
 
 #[test]
-fn surplus_positional_args_are_a_usage_error_exit_2_the_valid_arities_succeed_a2_amber() {
+fn surplus_positional_args_are_a_usage_error_exit_2_the_valid_arities_succeed() {
     with_data(|data| {
         let config = config(data);
         assert_eq!(run(&config, &["mint-token", "ci", "read-only", "extra"]), 2);

@@ -1,9 +1,9 @@
--- Built-in human login users (Phase 4, chunk A4a): the at-rest store for password-authenticated humans. App
+-- Built-in human login users: the at-rest store for password-authenticated humans. App
 -- state (security truth) — NEVER disposable search.db (ADR-0004). Landed by 6.sqm (v6 -> v7).
 --
--- `id` is the `external_id` the `subject_role` grant + `Principal.Human(issuer="builtin", externalId=id)` key on
--- (so a builtin login resolves its role exactly like an agent token resolves its mode). `password_hash` is the
--- argon2 PHC string (Argon2PasswordHasher.hash output) — NEVER the plaintext; `username` is the login handle
+-- `id` is the `external_id` the `subject_role` grant and
+-- `Principal::Human(Human { issuer: "builtin", external_id: id })` key on. `password_hash` is the
+-- argon2 PHC string (`Argon2PasswordHasher::hash` output), NEVER the plaintext; `username` is the login handle
 -- (UNIQUE). `disabled` is the soft-lock flag (a disabled user authenticates to the SAME 401 as a wrong password,
 -- never an oracle). Timestamps are epoch millis. All columns are primitive (TEXT/INTEGER) so the table needs NO
 -- custom column adapter; the repository maps the clock's `OffsetDateTime` <-> epoch milliseconds at its boundary
@@ -33,7 +33,7 @@ SELECT *
 FROM users
 WHERE id = :id;
 
--- C4 author labeling reads ONLY the user's `display_name` — never the password_hash. A narrow projection so the
+-- Author labeling reads ONLY the user's `display_name`, never the password_hash. A narrow projection so the
 -- (non-auth) propose-attribution path never loads the at-rest hash (defense-in-depth; the selectById path keeps
 -- password_hash for the verify, this one deliberately omits it).
 displayNameById:
@@ -42,7 +42,7 @@ FROM users
 WHERE id = :id;
 
 -- Self-service change / admin reset both stamp the new argon2 hash + updated_at; the caller then revokes all the
--- user's sessions (the §7 force-re-login).
+-- user's sessions (forcing a re-login).
 setPasswordHash:
 UPDATE users
 SET password_hash = :passwordHash, updated_at = :updatedAt
@@ -61,8 +61,8 @@ SELECT id, username, display_name, disabled, created_at, updated_at
 FROM users
 ORDER BY created_at;
 
--- The bootstrap/recovery gate (WI-13): how many ENABLED admins exist — a builtin user with an ADMIN role row that
--- is not disabled. `admin setup-token` mints WITHOUT --force only when this is zero (an empty / locked-out DB).
+-- The bootstrap/recovery gate: how many ENABLED admins exist (builtin users with an ADMIN role row that
+-- are not disabled). `admin setup-token` mints WITHOUT --force only when this is zero (an empty / locked-out DB).
 countEnabledAdmins:
 SELECT COUNT(*)
 FROM users u

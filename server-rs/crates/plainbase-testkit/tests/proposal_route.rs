@@ -462,7 +462,7 @@ fn base_drifted_create_hole_1_false_when_the_target_is_free_true_once_a_file_occ
 }
 
 #[test]
-fn f4_matrix_every_invalid_combination_maps_to_its_pinned_code_status_and_persists_nothing()
+fn matrix_every_invalid_combination_maps_to_its_pinned_code_status_and_persists_nothing()
 -> Result<(), BoxError> {
     let cases = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

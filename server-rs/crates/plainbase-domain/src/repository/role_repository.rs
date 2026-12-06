@@ -4,9 +4,10 @@ use time::OffsetDateTime;
 
 use crate::repository::StoreError;
 
-/// The at-rest subject-to-role store (the authZ choke point). Lives in the APP database (`plainbase.db`): security
-/// truth is app state, like the `api_tokens` table, NEVER disposable `search.db` (ADR-0004). The lookup key is the SAME
-/// `(issuer, external_id)` pair a human principal carries and an agent token defaults to.
+/// The at-rest subject-to-role store (the authorization choke point) for human principals; an agent's role comes
+/// from its token's `api_tokens.mode` instead. Lives in the APP database (`plainbase.db`): security truth is app
+/// state, like the `api_tokens` table, NEVER disposable `search.db` (ADR-0004). The lookup key is the
+/// `(issuer, external_id)` pair a human principal carries.
 ///
 /// The table stores only WHICH role a subject has. The role-by-action MATRIX is hardcoded in `PolicyService` and never
 /// read from here (the non-escalation guarantee).

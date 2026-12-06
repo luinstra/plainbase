@@ -368,7 +368,7 @@ pub(super) mod tests {
         ))
     }
 
-    /// The row `SyncedDiscussionIndex.publish` derives for a quote marker: state `ok` and the marker version as its
+    /// The row `SyncedDiscussionIndex::publish` derives for a quote marker: state `ok` and the marker version as its
     /// anchor hash.
     fn quote_row(id: &DiscussionId) -> DiscussionRow {
         DiscussionRow {

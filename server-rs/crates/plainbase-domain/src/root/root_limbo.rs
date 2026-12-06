@@ -8,7 +8,8 @@ use indexmap::{IndexMap, IndexSet};
 use crate::page::PageId;
 use crate::root::{BindingRef, RootName};
 
-/// The durable rows this pass could NOT account for: `limbo(root) = durableRows(root) - witnessed - retired`.
+/// The durable rows this pass could NOT account for: the root's id-map bindings that its policy allows, minus the
+/// witnessed and the retired.
 ///
 /// A row whose page the pass did not witness, and which no [`AbsenceProof`](crate::root::AbsenceProof) covers, is
 /// neither present nor deleted - it is UNKNOWN, and the honest answer to a read for it is "come back later", never

@@ -325,7 +325,7 @@ mod tests {
             .iter()
             .find(|entry| entry.kind == "label-file-order")
             .unwrap();
-        assert_eq!(entry.ruling, "W3-4: check folder labels in file order");
+        assert_eq!(entry.ruling, "check folder labels in file order");
         let witness = case(&cases, entry.witness_case);
         assert_eq!(
             witness.expected.as_ref().unwrap_err().message,

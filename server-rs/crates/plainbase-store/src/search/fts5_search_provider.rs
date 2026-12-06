@@ -1685,8 +1685,8 @@ mod tests {
     }
 
     #[test]
-    fn a3_snippet_contract_plain_text_no_sentinels_well_formed_offsets_that_extract_the_matched_term()
-     {
+    fn snippet_contract_plain_text_no_sentinels_well_formed_offsets_that_extract_the_matched_term()
+    {
         with_provider(|provider, _| {
             let body = "install kubectl before attempting a rolling deploy of the new release to the cluster";
             rebuild(
@@ -1714,7 +1714,7 @@ mod tests {
     }
 
     #[test]
-    fn a3_surrogate_pair_invariant_offsets_over_a_non_bmp_snippet_always_land_on_code_point_boundaries()
+    fn surrogate_pair_invariant_offsets_over_a_non_bmp_snippet_always_land_on_code_point_boundaries()
      {
         with_provider(|provider, _| {
             // Astral characters crowd the match so the snippet window and offsets must cross them.
@@ -1980,7 +1980,7 @@ mod tests {
     }
 
     #[test]
-    fn r7_defensive_stray_markers_are_stripped_unpaired_ranges_dropped_text_intact() {
+    fn defensive_stray_markers_are_stripped_unpaired_ranges_dropped_text_intact() {
         assert_eq!(
             SnippetMarkers::to_highlights("a\u{2}b\u{1}c"),
             ("abc".to_owned(), Vec::new())
@@ -2408,7 +2408,7 @@ mod tests {
         }
 
         #[test]
-        fn indexing_a_multi_token_query_demands_every_token_a1_plain_text_and_semantics() {
+        fn indexing_a_multi_token_query_demands_every_token_plain_text_and_semantics() {
             with_contract(|h| {
                 rebuild(
                     &h.provider,
@@ -2470,8 +2470,8 @@ mod tests {
         }
 
         #[test]
-        fn citation_payloads_finite_descending_scores_plain_text_snippet_well_formed_offsets_a6_tier_3()
-         {
+        fn search_hits_have_finite_descending_scores_no_sentinels_and_well_formed_utf16_highlights()
+        {
             with_contract(|h| {
                 rebuild(
                     &h.provider,
@@ -3022,8 +3022,8 @@ mod tests {
         }
 
         #[test]
-        fn criterion_6_concurrent_searches_during_rebuilds_never_error_and_never_see_a_torn_hit_set_total_pair()
-         {
+        fn concurrent_searches_during_rebuilds_never_error_and_never_see_a_torn_hit_set_total_pair()
+        {
             with_contract(|h| swaps_are_consistent(&h.provider, true));
         }
 
@@ -3048,8 +3048,8 @@ mod tests {
         }
 
         #[test]
-        fn criterion_4_the_fixed_query_set_answers_equivalently_after_a_reindex_and_on_a_freshly_built_engine()
-         {
+        fn the_fixed_query_set_answers_equivalently_after_a_reindex_and_on_a_freshly_built_engine()
+        {
             for reopen_on_open in [false, true] {
                 let before = {
                     let h = ContractHarness::new(reopen_on_open);

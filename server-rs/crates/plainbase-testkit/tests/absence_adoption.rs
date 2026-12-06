@@ -1187,7 +1187,7 @@ fn preview_over_a_same_id_page_in_a_sourceless_root_persists_nothing_no_bind_no_
 }
 
 #[test]
-fn a_binding_under_an_unregistered_root_coexists_with_the_live_main_claim_no_supersede_no_issue_detached_d2()
+fn a_binding_under_an_unregistered_root_coexists_with_the_live_main_claim_no_supersede_no_issue_detached()
 -> TestResult {
     with_harness(|h| {
         let contested = PageId::require(CONTESTED)?;

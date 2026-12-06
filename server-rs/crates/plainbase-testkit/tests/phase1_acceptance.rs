@@ -9,14 +9,14 @@ mod move_file_case;
 pub mod read_assertions;
 pub mod support;
 
-use move_file_case::master_criterion_a_materialized_id_survives_a_file_move_across_a_rescan;
+use move_file_case::a_materialized_id_survives_a_file_move_across_a_rescan;
 use support::selected_suite::{SelectedSuite, SelectedTest};
 
 #[test]
-fn chunk_6_move_file_permalink_alias_master_criterion_is_part_of_the_gate() {
+fn the_acceptance_suite_passes_the_materialized_id_survives_a_file_move_case() {
     SelectedSuite::run(&[SelectedTest {
-        name: "master criterion: a materialized id survives a file move across a rescan",
-        run: master_criterion_a_materialized_id_survives_a_file_move_across_a_rescan,
+        name: "a materialized id survives a file move across a rescan",
+        run: a_materialized_id_survives_a_file_move_across_a_rescan,
     }])
     .should_have_passed("MoveFileIntegrationTest", 1);
 }

@@ -10,9 +10,9 @@ pub struct KmpMatcher {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KmpMatcherError {
-    #[error("Failed requirement.")]
+    #[error("Matcher pattern is empty")]
     EmptyPattern,
-    #[error("Failed requirement.")]
+    #[error("Matcher range is invalid for the text")]
     Range,
     #[error("Failed to build matcher: {0}")]
     Build(String),

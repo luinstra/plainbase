@@ -266,8 +266,8 @@ fn page_ids(payload: &SearchPayload) -> Vec<PageId> {
 // is dropped (never served stale), and the total stays the engine's count, so a page of results can run short.
 
 #[test]
-fn a_hit_whose_page_left_the_published_snapshot_is_dropped_total_stays_engine_truth_b7_a2()
--> TestResult {
+fn a_hit_whose_page_left_the_published_snapshot_is_dropped_total_stays_engine_truth() -> TestResult
+{
     with_alpha_harness(ALPHA_MARKDOWN, |harness, alpha| {
         let vanished = PageId::require("0197dead-aaaa-7bbb-8ccc-000000000001")?;
         let service = service_over(
@@ -381,7 +381,7 @@ fn a_hit_the_engine_indexed_under_another_root_is_dropped_one_roots_snippet_is_n
 }
 
 #[test]
-fn a_hit_whose_heading_left_the_snapshot_degrades_to_a_page_level_hit_b7_stale_anchors_never_emitted()
+fn a_hit_whose_heading_left_the_snapshot_degrades_to_a_page_level_hit_stale_anchors_never_emitted()
 -> TestResult {
     with_alpha_harness(
         "# Alpha\n\n## Setup\n\nshared body text.\n",
@@ -408,7 +408,7 @@ fn a_hit_whose_heading_left_the_snapshot_degrades_to_a_page_level_hit_b7_stale_a
 }
 
 #[test]
-fn display_fields_come_from_the_snapshot_title_url_and_the_recomputed_breadcrumb_incl_skipped_levels_b7()
+fn display_fields_come_from_the_snapshot_title_url_and_the_recomputed_breadcrumb_incl_skipped_levels()
 -> TestResult {
     let markdown = "---\ntitle: Alpha Guide\n---\n\n# Alpha\n\n### Deep Dive\n\n## Setup\n\n### Wiring\n\nshared body text.\n";
     with_alpha_harness(markdown, |harness, alpha| {
@@ -510,7 +510,7 @@ fn index_md_every_document_repeats_the_page_identity_and_metadata() -> TestResul
 }
 
 #[test]
-fn deploy_guide_metadata_c2_flow_list_tags_owner_no_status_key_active_default() -> TestResult {
+fn deploy_guide_metadata_flow_list_tags_owner_no_status_key_active_default() -> TestResult {
     with_demo_snapshot(|snapshot| {
         let page = page_at_path(snapshot, "guides/deploy-guide.md")?;
         let documents = SectionSplitter.split(page, &snapshot.render_sections(page))?;
@@ -1407,8 +1407,7 @@ fn delete_index_files(dir: &Path) -> io::Result<()> {
 /// delete search.db, reopen a fresh one and rebuild it from the published snapshot (the reindex path). The fixed
 /// query set must answer with exactly the same ordered sequences.
 #[test]
-fn criterion_4_variant_a_delete_search_db_reindex_yields_the_same_fixed_query_set_sequences()
--> TestResult {
+fn delete_search_db_then_reindex_yields_the_same_fixed_query_set_sequences() -> TestResult {
     with_equivalence_tree(|content, dir| {
         let db_path = dir.join("search.db");
         let (snapshot, before) = index_and_capture(content, &db_path)?;
@@ -1426,8 +1425,7 @@ fn criterion_4_variant_a_delete_search_db_reindex_yields_the_same_fixed_query_se
 /// The same delete and reopen, but no reindex: only the engine-truth diff sync against the empty engine, where empty
 /// state makes the sync a full upsert that reaches the same answers.
 #[test]
-fn criterion_4_variant_b_delete_search_db_self_healing_sync_alone_yields_the_same_sequences()
--> TestResult {
+fn delete_search_db_then_self_healing_sync_alone_yields_the_same_sequences() -> TestResult {
     with_equivalence_tree(|content, dir| {
         let db_path = dir.join("search.db");
         let (snapshot, before) = index_and_capture(content, &db_path)?;
@@ -1683,8 +1681,7 @@ fn trigram_share(db_path: &Path) -> TestResult<(i64, i64, i64)> {
 /// The numbers are printed for review; the latency budgets are measured outside the test, so it asserts that the
 /// timed work was complete and that every query answered.
 #[test]
-fn _1000_page_corpus_build_time_trigram_delta_recorded_warm_query_p95_200_ms_r14_policy()
--> TestResult {
+fn a_1000_page_corpus_prints_build_time_trigram_share_and_warm_query_p95() -> TestResult {
     let _measuring = measurement_lock();
     with_temp_tree(
         |root| Ok(seed_corpus(root, 0..1000)?),

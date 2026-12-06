@@ -530,31 +530,15 @@ pub fn uuid_parse_or_null(text: &str) -> Option<uuid::Uuid> {
     uuid::Uuid::try_parse(text).ok()
 }
 
-/// Exactly 16 bytes, most significant first. Any other length is an `Err` carrying Plainbase 0.7's message,
-/// which lists the bytes as signed decimals, at most 32 of them, then `...` when there are more;
-/// `uuid::Uuid::from_slice` refuses the same lengths with a different message.
+/// Exactly 16 bytes, most significant first. Any other length is an `Err` naming the length found.
 pub fn uuid_from_byte_array(bytes: &[u8]) -> Result<uuid::Uuid, String> {
-    const LISTED: usize = 32;
-    let exact = <[u8; 16]>::try_from(bytes).map_err(|_| {
-        let mut listed: Vec<String> = bytes
-            .iter()
-            .take(LISTED)
-            .map(|&b| i8::from_ne_bytes([b]).to_string())
-            .collect();
-        if bytes.len() > LISTED {
-            listed.push("...".to_owned());
-        }
-        format!(
-            "Expected exactly 16 bytes, but was [{}] of size {}",
-            listed.join(", "),
-            bytes.len()
-        )
-    })?;
+    let exact = <[u8; 16]>::try_from(bytes)
+        .map_err(|_| format!("expected 16 UUID bytes, found {}", bytes.len()))?;
     Ok(uuid::Uuid::from_bytes(exact))
 }
 
 /// Strict UTF-8 decoding: accepts exactly what `std::str::from_utf8` accepts, but `Err` carries the malformed
-/// length Plainbase 0.7 reported (the `N` of "Input length = N") instead of a `Utf8Error`: std's `error_len`, or
+/// sequence length Plainbase 0.7 reported in its decoding errors instead of a `Utf8Error`: std's `error_len`, or
 /// the rest of the input when it ends inside a sequence, except that `ED A0..BF` (a UTF-16 surrogate written as
 /// UTF-8) counts as one malformed sequence of up to three bytes. Checked against Plainbase 0.7 on 200,000 random
 /// byte strings with no difference.
@@ -1048,40 +1032,17 @@ mod tests {
     }
 
     #[test]
-    fn uuid_from_byte_array_takes_16_bytes_and_lists_any_other_input() {
-        // Expected messages recorded from Plainbase 0.7.
+    fn uuid_from_byte_array_takes_16_bytes_and_names_the_length_of_any_other_input() {
         let pattern = |n: u8| {
             (0..n)
                 .map(|i| i.wrapping_mul(13).wrapping_add(5))
                 .collect::<Vec<u8>>()
         };
-        let listed32 = "5, 18, 31, 44, 57, 70, 83, 96, 109, 122, -121, -108, -95, -82, -69, -56, -43, -30, -17, \
-                        -4, 9, 22, 35, 48, 61, 74, 87, 100, 113, 126, -117, -104";
-        let zeros32 = "0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0";
-        let cases: [(Vec<u8>, String); 5] = [
-            (
-                vec![],
-                "Expected exactly 16 bytes, but was [] of size 0".to_owned(),
-            ),
-            (
-                vec![0xff, 0x7f, 0x80, 1],
-                "Expected exactly 16 bytes, but was [-1, 127, -128, 1] of size 4".to_owned(),
-            ),
-            (
-                pattern(32),
-                format!("Expected exactly 16 bytes, but was [{listed32}] of size 32"),
-            ),
-            (
-                vec![0; 33],
-                format!("Expected exactly 16 bytes, but was [{zeros32}, ...] of size 33"),
-            ),
-            (
-                pattern(40),
-                format!("Expected exactly 16 bytes, but was [{listed32}, ...] of size 40"),
-            ),
-        ];
-        for (bytes, expected) in cases {
-            assert_eq!(uuid_from_byte_array(&bytes), Err(expected));
+        for length in [0, 4, 15, 17, 33] {
+            assert_eq!(
+                uuid_from_byte_array(&pattern(length)),
+                Err(format!("expected 16 UUID bytes, found {length}"))
+            );
         }
         let sixteen = pattern(16);
         assert_eq!(

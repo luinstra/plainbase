@@ -137,7 +137,7 @@ fn prepare_inits_a_nested_repo_for_a_content_dir_inside_an_ancestor_checkout_rea
 }
 
 #[test]
-fn log_of_a_single_commit_history_parses_cleanly_no_trailing_empty_record_crash_must_fix_1() {
+fn log_of_a_single_commit_history_parses_cleanly_no_trailing_empty_record_crash() {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     let commit = provider.commit(&page(), b"only\n", None, None).unwrap();
@@ -147,7 +147,7 @@ fn log_of_a_single_commit_history_parses_cleanly_no_trailing_empty_record_crash_
 }
 
 #[test]
-fn log_parses_a_commit_message_containing_newlines_and_an_embedded_separator_byte_must_fix_2() {
+fn log_parses_a_commit_message_containing_newlines_and_an_embedded_separator_byte() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());

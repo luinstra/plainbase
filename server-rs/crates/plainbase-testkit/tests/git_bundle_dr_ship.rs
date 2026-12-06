@@ -228,7 +228,7 @@ fn ship_vs_commit_exclusion_concurrent_commits_and_ships_sharing_one_git_repo_lo
 }
 
 #[test]
-fn r2_on_alarm_reserves_and_dispatches_atomically_a_second_on_alarm_while_one_is_reserved_dispatches_no_second_worker()
+fn on_alarm_reserves_and_dispatches_atomically_a_second_on_alarm_while_one_is_reserved_dispatches_no_second_worker()
  {
     with_lifecycle_harness(|bundle_dr, dispatcher| {
         // Nothing is reserved yet, so the first alarm reserves and dispatches exactly one worker, which stays captured.
@@ -243,7 +243,7 @@ fn r2_on_alarm_reserves_and_dispatches_atomically_a_second_on_alarm_while_one_is
 }
 
 #[test]
-fn r2_a_rejected_dispatch_releases_the_reservation_so_the_cadence_cannot_wedge_with_ship_in_flight_stuck_true()
+fn a_rejected_dispatch_releases_the_reservation_so_the_cadence_cannot_wedge_with_ship_in_flight_stuck_true()
  {
     with_lifecycle_harness(|bundle_dr, dispatcher| {
         // Every submit is refused from here on.
@@ -259,7 +259,7 @@ fn r2_a_rejected_dispatch_releases_the_reservation_so_the_cadence_cannot_wedge_w
 }
 
 #[test]
-fn r1_close_drains_and_joins_the_owned_ship_executor_before_returning_no_worker_outlives_close() {
+fn close_drains_and_joins_the_owned_ship_executor_before_returning_no_worker_outlives_close() {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
     let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);

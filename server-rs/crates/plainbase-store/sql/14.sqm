@@ -1,6 +1,6 @@
--- v14 -> v15: per-root identity C2. The three independent-table PKs re-key to (root, id) so a duplicate id
+-- v14 -> v15: per-root identity (ADR-0012). The three independent-table PKs re-key to (root, id) so a duplicate id
 -- under a future extra root cannot collide a row; url_alias gains a TARGET root so a resolved alias names a
--- (root, id) rather than a bare id. id_map is UNTOUCHED (UNIQUE(id) still holds through C4). SQLite cannot
+-- (root, id) rather than a bare id. id_map is UNTOUCHED (UNIQUE(id) holds until 16.sqm). SQLite cannot
 -- ALTER a PRIMARY KEY, so the three PK tables rebuild; url_alias takes the ADD COLUMN idiom (proposals in 10.sqm), and
 -- its target_root is BACKFILLED from the id's real root (id_map, then retired_binding), NOT defaulted to
 -- 'main' - a durable alias may target an extra-root page, and 'main' would silently retarget it. A target

@@ -1,5 +1,5 @@
--- v16 -> v17: per-root identity C5, THE FLIP. Drop id_map's UNIQUE(id) for UNIQUE(id, root) so one page id may live
--- in multiple roots (per-root identity, DECISION-per-root-identity.md). SQLite cannot ALTER a constraint, so id_map
+-- v16 -> v17: per-root identity, THE FLIP. Drop id_map's UNIQUE(id) for UNIQUE(id, root) so one page id may live
+-- in multiple roots (per-root identity, ADR-0012). SQLite cannot ALTER a constraint, so id_map
 -- rebuilds (the 14.sqm pattern). UNIQUE(id, root) is id-LEADING so the one index still serves the bare resolver's
 -- WHERE id = ? (selectRootsHoldingId) AND the root-scoped incumbent's WHERE id = ? AND root = ?
 -- (selectBindingByRootId) - proved by EXPLAIN QUERY PLAN in sqlite_id_map_repository.rs. PK (root, path) is

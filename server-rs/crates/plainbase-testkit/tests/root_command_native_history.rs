@@ -180,7 +180,7 @@ pub fn capture_stderr(block: impl FnOnce(&NativeCommandOutputCapture)) -> String
 }
 
 #[test]
-fn a_a_plain_readable_directory_that_is_not_a_repo_at_all_is_refused() -> TestResult {
+fn a_plain_readable_directory_that_is_not_a_repo_at_all_is_refused() -> TestResult {
     world(|w| {
         let plain = w.base.join("plain");
         fs::create_dir(&plain)?;
@@ -195,7 +195,7 @@ fn a_a_plain_readable_directory_that_is_not_a_repo_at_all_is_refused() -> TestRe
 }
 
 #[test]
-fn b_a_linked_worktree_is_refused_plainbase_must_never_commit_into_somebody_elses_checkout()
+fn a_linked_worktree_is_refused_plainbase_must_never_commit_into_somebody_elses_checkout()
 -> TestResult {
     world(|w| {
         let origin = repo(&w.base.join("origin"))?;
@@ -212,7 +212,7 @@ fn b_a_linked_worktree_is_refused_plainbase_must_never_commit_into_somebody_else
 }
 
 #[test]
-fn c_a_submodule_is_refused() -> TestResult {
+fn a_submodule_is_refused() -> TestResult {
     world(|w| {
         let inner = repo(&w.base.join("inner"))?;
         let outer = repo(&w.base.join("outer"))?;
@@ -240,7 +240,7 @@ fn c_a_submodule_is_refused() -> TestResult {
 }
 
 #[test]
-fn d_a_directory_nested_inside_a_surrounding_checkout_is_refused_the_case_that_would_commit_into_the_operators_real_repo()
+fn a_directory_nested_inside_a_surrounding_checkout_is_refused_the_case_that_would_commit_into_the_operators_real_repo()
 -> TestResult {
     world(|w| {
         let surrounding = repo(&w.base.join("surrounding"))?;
@@ -312,7 +312,7 @@ fn the_probe_first_direction_a_native_root_on_a_path_that_is_not_there_is_accept
 }
 
 #[test]
-fn instance_seven_an_unrelated_off_add_over_an_existing_native_root_that_went_bad_warns_names_it_and_proceeds()
+fn an_unrelated_off_add_over_an_existing_native_root_that_went_bad_warns_names_it_and_proceeds()
 -> TestResult {
     world(|w| {
         seed_broken_root(w)?;

@@ -101,7 +101,7 @@ fn pb_search_1_the_search_snapshot_corpus_5_frozen_shape_tests_score_normalized(
 }
 
 #[test]
-fn pb_write_1_the_write_snapshot_corpus_13_tests_raw_round_trip_409_422_split_present_null_commit_201_create_id_url_url_divergence_unindexed_create_url_null_loser_permalink_fallback_p5_put_degrade_202_dto_c1_create_degrade_202_dto()
+fn pb_write_1_the_write_snapshot_corpus_13_tests_raw_round_trip_409_422_split_present_null_commit_201_create_id_url_url_divergence_unindexed_create_url_null_loser_permalink_fallback_put_degrade_202_dto_create_degrade_202_dto()
 -> Result<(), BoxError> {
     let selection = "write_golden";
     let mut protocol = cargo_suite("plainbase-protocol", &["--lib"]);

@@ -37,7 +37,7 @@ fn tag(outcome: &ChunkFetchOutcome<char>) -> &'static str {
 }
 
 #[test]
-fn f1_the_counter_closes_a_chunk_at_exactly_the_budget_over_fetched_bytes_and_not_declared_ones() {
+fn the_counter_closes_a_chunk_at_exactly_the_budget_over_fetched_bytes_and_not_declared_ones() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
         key_prefix: "root/".into(),
         ..HybridFixtureOptions::default()
@@ -61,7 +61,7 @@ fn f1_the_counter_closes_a_chunk_at_exactly_the_budget_over_fetched_bytes_and_no
 }
 
 #[test]
-fn f2_a_404_and_a_failure_count_nothing_toward_the_budget_and_neither_is_deferred() {
+fn a_404_and_a_failure_count_nothing_toward_the_budget_and_neither_is_deferred() {
     let hybrid = HybridFixture::default();
     hybrid.fake.fail_next_get_for("b");
     hybrid.fake.seed("c", &[0; 100]);
@@ -90,7 +90,7 @@ fn f2_a_404_and_a_failure_count_nothing_toward_the_budget_and_neither_is_deferre
 }
 
 #[test]
-fn f3_no_entry_is_lost_or_duplicated_across_the_fetch_defer_split() {
+fn no_entry_is_lost_or_duplicated_across_the_fetch_defer_split() {
     let hybrid = HybridFixture::default();
     for key in ('a'..='h').filter(|&key| key != 'b') {
         hybrid.fake.seed(&key.to_string(), &[0; 100]);
@@ -114,7 +114,7 @@ fn f3_no_entry_is_lost_or_duplicated_across_the_fetch_defer_split() {
 }
 
 #[test]
-fn f6_poll_once_under_the_same_misdeclaring_provider_converges_within_one_cycle() {
+fn poll_once_under_the_same_misdeclaring_provider_converges_within_one_cycle() {
     let hybrid = HybridFixture::with_options(HybridFixtureOptions {
         fetch_byte_budget: 150,
         ..HybridFixtureOptions::default()
@@ -159,7 +159,7 @@ fn f6_poll_once_under_the_same_misdeclaring_provider_converges_within_one_cycle(
 }
 
 #[test]
-fn f6b_the_polls_404_silent_drop_survives_the_shared_helper_and_the_next_cycle_reconciles_it() {
+fn the_polls_404_silent_drop_survives_the_shared_helper_and_the_next_cycle_reconciles_it() {
     let hybrid = HybridFixture::default();
     let path = TreePath::require("moves.md").unwrap();
     let key = hybrid.mirror.resolve_repo_relative_path(&path);

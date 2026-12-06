@@ -179,7 +179,7 @@ fn enforced_anonymous_create_returns_401() -> Result<(), BoxError> {
 }
 
 #[test]
-fn a_post_creates_a_page_at_the_a4_path_with_composed_frontmatter_body_201_content_hash_etag()
+fn a_post_creates_a_page_at_the_folder_and_title_slug_path_with_composed_frontmatter_body_201_content_hash_etag()
 -> Result<(), BoxError> {
     demo_create(async |client, harness| {
         let post = post_create(
@@ -663,7 +663,7 @@ async fn assert_invalid_create_request(post: Response) -> Result<(), BoxError> {
 }
 
 #[test]
-fn a_create_refuses_a_symlinked_out_of_root_folder_and_an_ignored_folder_p1_containment()
+fn a_create_refuses_a_symlinked_out_of_root_folder_and_an_ignored_folder_containment()
 -> Result<(), BoxError> {
     {
         let outside = tempfile::Builder::new()

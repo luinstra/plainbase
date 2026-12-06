@@ -270,11 +270,11 @@ fn non_escalation_a_role_admin_claim_has_zero_effect_privilege_is_only_the_subje
 }
 
 #[test]
-fn off_mode_enforced_false_authorizes_every_principal_incl_anonymous_the_e1_short_circuit()
+fn off_mode_enforced_false_lets_anonymous_and_an_ungranted_human_approve()
 -> Result<(), Box<dyn Error>> {
     run_case(
         4,
-        "OFF mode (enforced=false) authorizes EVERY principal incl. Anonymous (the E1 short-circuit)",
+        "OFF mode (enforced=false) authorizes anonymous and an ungranted human (the off-mode short-circuit)",
         2,
     )
 }

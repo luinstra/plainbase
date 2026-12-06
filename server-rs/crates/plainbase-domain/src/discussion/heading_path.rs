@@ -18,11 +18,11 @@ pub struct Entry {
     text: String,
 }
 
-/// Why an [`Entry`] was refused, with the Plainbase 0.7 message.
+/// Why an [`Entry`] was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EntryError {
     /// The level is outside 1 to 6.
-    #[error("Failed requirement.")]
+    #[error("heading level must be 1 to 6")]
     Level,
 }
 

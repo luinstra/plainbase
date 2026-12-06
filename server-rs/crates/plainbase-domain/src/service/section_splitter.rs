@@ -116,11 +116,10 @@ impl SectionSplitter {
 }
 
 /// A page whose sections name a heading the page does not have.
-// A missing heading keeps the Plainbase 0.7 map-lookup error text. Full search sync
-// logs it as a publication-listener failure. Streamed rebuilds release the reindex flag before HTTP
-// answers 500 or offline reindex exits 1. Single-page sync yields `WrittenButUnindexed`; startup
-// reconciliation leaves the page dirty. The section walk derives matching heading ids with its own
-// allocator under the same heading rules as the renderer.
+// Full search sync logs a missing heading as a publication-listener failure. Streamed rebuilds release the
+// reindex flag before HTTP answers 500 or offline reindex exits 1. Single-page sync yields
+// `WrittenButUnindexed`; startup reconciliation leaves the page dirty. The section walk derives matching heading
+// ids with its own allocator under the same heading rules as the renderer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SplitError {
     #[error("a section names heading '{key}', which the page does not have")]
@@ -465,7 +464,7 @@ mod tests {
     }
 
     #[test]
-    fn c2_scalar_or_list_collapse_a_scalar_tags_aliases_value_reads_as_a_one_item_list() {
+    fn scalar_or_list_collapse_a_scalar_tags_aliases_value_reads_as_a_one_item_list() {
         let fm = frontmatter_of(vec![
             ("tags", scalar("solo")),
             ("aliases", string_list(vec!["a".to_owned(), "b".to_owned()])),

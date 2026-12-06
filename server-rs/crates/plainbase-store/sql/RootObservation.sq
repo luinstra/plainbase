@@ -1,4 +1,4 @@
--- The DURABLE freshness token (C0), one per root.
+-- The DURABLE freshness token, one per root.
 --
 -- It has to survive a restart, because **a restart is itself a revocation**: an in-memory token could
 -- not prove that after a crash, and a proof minted before the crash would then be applied by a process
@@ -14,7 +14,7 @@
 -- state, so a crash between the two leaves a stale search row, which is a wrong hit, not a lost page,
 -- and the next sync reconciles it. Do not invent an outbox for a derived store.)
 
--- binding_epoch is the SECOND, orthogonal freshness stamp (C5, revoke-before-stamp). observation_id gates epoch
+-- binding_epoch is the SECOND, orthogonal freshness stamp (revoke-before-stamp). observation_id gates epoch
 -- CONTINUITY (a break, restart or unmount mints a new one and kills every live epoch); binding_epoch is a per-root,
 -- monotonic, never-reset counter that a successful bind or unchanged confirmation advances. A restore's re-bind
 -- revokes an in-flight inferred proof (minted under the old epoch value) WITHOUT touching observation_id and so

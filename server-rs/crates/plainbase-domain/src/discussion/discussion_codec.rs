@@ -70,13 +70,13 @@ pub enum DiscussionCodecError {
     #[error("the UTC instant is outside the `time` year range")]
     TimestampOutOfRange,
     /// Leading or trailing extras hold a carriage return that is not part of a CRLF.
-    #[error("Failed requirement.")]
+    #[error("extras hold a carriage return outside a CRLF")]
     CarriageReturn,
-    /// A leading extras line is neither empty nor indented.
-    #[error("Failed requirement.")]
+    /// A nonempty leading extras line does not start with a space.
+    #[error("a nonempty leading extras line must start with a space")]
     LeadingLine,
     /// A trailing extras line opens with a key the record type knows.
-    #[error("Failed requirement.")]
+    #[error("a trailing extras line starts with a key the record type knows")]
     TrailingKnownKey,
 }
 
@@ -3433,7 +3433,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         .unwrap()
     }
 
-    /// The writer fixture's `hasher(pageBytes)`: `CitationFactory.contentHash`, which is `PageBytes`' hash.
+    /// The writer fixture's page hash: `CitationFactory::content_hash`, which is `PageBytes`' hash.
     fn writer_page_hash() -> String {
         PageBytes::of(b"# Setup\n\nRun make.\n".to_vec(), Vec::new())
             .hash()
@@ -3835,6 +3835,13 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
             DiscussionCodec::encode_discussion(&leading),
             Err(DiscussionCodecError::LeadingLine)
         );
+        let tab_indented = with(&page_record(), |it| {
+            it.extras = FrontmatterExtras::from_parts(Some("\tlead: 1\n"), &[]);
+        });
+        assert_eq!(
+            DiscussionCodec::encode_discussion(&tab_indented),
+            Err(DiscussionCodecError::LeadingLine)
+        );
         let known = with(&page_record(), |it| {
             it.extras = FrontmatterExtras::from_parts(None, &["status: \"open\""]);
         });
@@ -3852,7 +3859,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         );
         assert_eq!(
             DiscussionCodecError::CarriageReturn.to_string(),
-            "Failed requirement."
+            "extras hold a carriage return outside a CRLF"
         );
         // A key of the other record type is unknown here and is written, and CRLF folds to LF.
         let other_type = CommentRecord {

@@ -38,7 +38,7 @@ impl FrontmatterReader {
                 values.insert(key, to_value(&raw));
             } else {
                 tracing::warn!(
-                    "frontmatter key '{key}' is outside the supported subset (§C2) \u{2014} dropped"
+                    "frontmatter key '{key}' is outside the supported subset and was dropped"
                 );
             }
         }

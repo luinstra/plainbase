@@ -20,7 +20,7 @@ TESTS = {
         "every_top_level_bundle_entry_that_could_name_a_root_is_a_reserved_segment",
         "the_bundles_assets_is_flat_every_entry_is_a_dotted_regular_file_so_none_can_name_a_root",
         "the_app_stylesheets_carry_no_palette_declarations",
-        "h2_the_frontend_bundle_ledger_and_the_served_tree_name_exactly_the_same_top_level_entries",
+        "the_frontend_bundle_ledger_and_the_served_tree_name_exactly_the_same_top_level_entries",
         "_plainbase_holds_exactly_the_two_non_empty_regular_fallback_resources",
         "every_frontend_bundle_directories_entry_is_flat_its_route_matches_exactly_one_path_segment",
     ],

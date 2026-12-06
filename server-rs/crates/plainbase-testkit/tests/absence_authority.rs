@@ -679,7 +679,7 @@ fn path_reuse_preserves_the_old_permalink_a_different_page_at_the_same_path_take
         builder.rebuild()?;
 
         // A page is deleted and a different one is later created at the same path. A `retired_at` flag on id_map
-        // would collide with its own tombstone and destroy it, so /p/{root}/{oldId} would answer 404, which is
+        // would collide with its own tombstone and destroy it, so /p/{root}/{old_id} would answer 404, which is
         // exactly the harm soft retirement exists to prevent. Tombstones live outside the live key space, keyed by
         // id, so path reuse is a non-event.
         assert_eq!(
@@ -702,7 +702,7 @@ fn path_reuse_preserves_the_old_permalink_a_different_page_at_the_same_path_take
                 .retired_at(&RootName::PRIMARY, old)?
                 .map(|tombstone| tombstone.path),
             Some(deploy),
-            "/p/{{root}}/{{oldId}} must still answer 410 GONE, naming where the page used to live"
+            "/p/{{root}}/{{old_id}} must still answer 410 GONE, naming where the page used to live"
         );
         drop(builder);
         world.close()
@@ -887,8 +887,8 @@ fn a_proof_minted_for_root_a_cannot_retire_anything_in_root_b_no_cross_root_repl
 // X live wedge (A, X) in limbo for good, with its git range consumed. The witness is keyed by (root, id), so only
 // (A, X) refutes the retirement of (A, X), and (B, X) never does.
 #[test]
-fn a_live_x_in_root_b_does_not_refute_root_as_retirement_of_x_the_per_root_witness_r11_wedge_fix()
--> TestResult {
+fn a_live_x_in_root_b_does_not_refute_root_as_retirement_of_x_the_witness_is_per_root() -> TestResult
+{
     with_absence_trees(|main_dir, extra_dir| {
         let x = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?;
         let page = format!("---\nid: {}\ntitle: X\n---\n\n# X\n", x.value());
@@ -998,7 +998,7 @@ fn a_proof_whose_binding_no_longer_carries_that_id_retires_nothing_the_page_at_t
 // The bind gate, at the repository boundary.
 
 #[test]
-fn bind_refuses_a_retired_id_for_another_page_of_the_same_root_the_tombstone_reservation_is_per_root_c5()
+fn bind_refuses_a_retired_id_for_another_page_of_the_same_root_the_tombstone_reservation_is_per_root()
 -> TestResult {
     with_absence_trees(|main_dir, extra_dir| {
         let world = AbsenceWorld::new(main_dir, extra_dir)?;

@@ -221,7 +221,7 @@ impl<S: Send + Sync + 'static> Blocking<S> {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "D1: the admission hop is the only blocking-pool entry"
+        reason = "the admission hop is the only blocking-pool entry"
     )]
     pub async fn run<T: Send + 'static>(
         &self,

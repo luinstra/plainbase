@@ -1081,7 +1081,7 @@ fn raw_git(root: &Path, args: &[&str], target: &Path) -> String {
 // still owned. Once the worker may end, the final flush uploads before the transport closes. The cancelled upload never
 // reaches the endpoint, so only one receipt arrives.
 #[test]
-fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
+fn a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
     let mut graph = Graph::new(GraphOptions {
         hold_first_put: true,
         short_ship_graces: 2,
@@ -1181,7 +1181,7 @@ fn w3_a_real_ship_is_joined_before_the_final_put_and_before_transport_close() {
 // DATA_DIR lock stay owned. Once released, the action finds the DR closed and dispatches nothing, and the final flush
 // uploads the newest head before the transport closes.
 #[test]
-fn w3_the_real_cadence_callback_drains_before_final_flush_and_transport_close() {
+fn the_real_cadence_callback_drains_before_final_flush_and_transport_close() {
     let real = Arc::new(ExecutorAlarm::with_thread_name("plainbase-stage0c-w3-cadence").unwrap());
     let grace_exhausted = Arc::new(Gate::default());
     let grace_exhausted_invocations = Arc::new(AtomicUsize::new(0));
@@ -1324,7 +1324,7 @@ fn w3_the_real_cadence_callback_drains_before_final_flush_and_transport_close() 
 // with the transport and the DATA_DIR lock owned, the held upload is stored once released inside the grace, and the
 // final flush still uploads after the worker ends.
 #[test]
-fn w3_repeated_interrupts_during_real_executor_drain_preserve_the_final_attempt() {
+fn repeated_interrupts_during_real_executor_drain_preserve_the_final_attempt() {
     let real = Arc::new(
         ExecutorAlarm::with_thread_name("plainbase-stage0c-w3-repeated-interrupt").unwrap(),
     );

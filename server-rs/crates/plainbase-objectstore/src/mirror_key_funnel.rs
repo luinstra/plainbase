@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn an_nfd_named_key_decodes_raw_then_tree_path_nfc_normalizes_it_p4_raw_name_preservation_upstream()
+    fn an_nfd_named_key_decodes_raw_then_tree_path_nfc_normalizes_it_raw_name_preservation_upstream()
      {
         check_group("nfd", 1);
     }

@@ -186,14 +186,16 @@ impl ConfigInputRecord {
     }
 }
 
-/// A raw value refused for a secret or endpoint input. Both variants print the same message.
+/// A raw value refused for a secret or endpoint input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum ConfigInputRecordError {
     /// A secret input records only its presence.
-    #[error("Failed requirement.")]
+    #[error("a secret input records only its presence")]
     SecretValue,
     /// An endpoint input records its presence, a plain service origin or a withheld marker.
-    #[error("Failed requirement.")]
+    #[error(
+        "an endpoint input records only its presence, a plain service origin or a withheld marker"
+    )]
     EndpointValue,
 }
 
@@ -334,10 +336,25 @@ mod tests {
     fn secret_and_endpoint_inputs_refuse_raw_values_like_the_oracle_dump() {
         let rows = rows("record");
         assert_eq!(rows.len(), 70);
+        let mut refused = (0, 0);
         for (label, expected) in rows {
             let (id, kind) = label.split_once('|').unwrap();
+            let config_input = input(id);
+            // The recorded run printed one generic message for every refusal; each now names its rule.
+            let expected = expected.map(|recorded| {
+                if !recorded.starts_with("ERR:") {
+                    recorded
+                } else if config_input.sensitivity() == InputSensitivity::Secret {
+                    refused.0 += 1;
+                    "ERR:a secret input records only its presence".to_owned()
+                } else {
+                    refused.1 += 1;
+                    "ERR:an endpoint input records only its presence, a plain service origin or a withheld marker"
+                        .to_owned()
+                }
+            });
             let actual = match ConfigInputRecord::new(
-                input(id),
+                config_input,
                 InputSource::Environment,
                 value(kind),
                 InputPathBase::None,
@@ -348,6 +365,7 @@ mod tests {
             };
             assert_eq!(Some(actual), expected, "{label}");
         }
+        assert_eq!(refused, (18, 7));
     }
 
     /// Each spec is the oracle's `records`: "<input id>/<SOURCE>/<IGNORED_REASON or ->" entries joined by ','.

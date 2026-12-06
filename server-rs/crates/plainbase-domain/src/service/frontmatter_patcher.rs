@@ -679,7 +679,7 @@ mod tests {
     }
 
     #[test]
-    fn case_9_the_refusal_message_names_the_violated_rule_a3_actionable_output() {
+    fn case_9_the_refusal_message_names_the_violated_rule_actionable_output() {
         let input = b"---\n'quoted': value\n---\nbody\n";
         let (reason, message) = refused(patcher().patch(input, id()));
         assert_eq!(reason, RefusalReason::NotAMapping);
@@ -895,7 +895,7 @@ mod tests {
             "BLOCK_TOO_LARGE" => RefusalReason::BlockTooLarge,
             "NOT_A_MAPPING" => RefusalReason::NotAMapping,
             "POST_CHECK_FAILED" => RefusalReason::PostCheckFailed,
-            _ => panic!("No enum constant RefusalReason.{name}"),
+            _ => panic!("unknown RefusalReason '{name}' in a golden"),
         }
     }
 
@@ -1001,8 +1001,8 @@ mod tests {
             assert_golden_refused("case09i-no-space", "NOT_A_MAPPING");
         case09j_tag_refused_not_a_mapping =>
             assert_golden_refused("case09j-tag", "NOT_A_MAPPING");
-        case09k_id_no_space_p2_refused_not_a_mapping =>
-            assert_golden_refused("case09k-id-no-space-p2", "NOT_A_MAPPING");
+        case09k_id_no_space_refused_not_a_mapping =>
+            assert_golden_refused("case09k-id-no-space", "NOT_A_MAPPING");
         case09l_unicode_space_scalar_refused_not_a_mapping =>
             assert_golden_refused("case09l-unicode-space-scalar", "NOT_A_MAPPING");
         case09m_inline_comment_scalar_refused_not_a_mapping =>

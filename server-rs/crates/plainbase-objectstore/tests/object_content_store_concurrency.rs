@@ -122,7 +122,7 @@ fn a_poll_falls_back_to_copy_and_delete_when_the_mirror_filesystem_cannot_atomic
 }
 
 #[test]
-fn r11_a_racing_poll_apply_never_clobbers_a_just_in_flight_writes_etag_and_no_spurious_precondition_failure_follows_the_write()
+fn a_racing_poll_apply_never_clobbers_a_just_in_flight_writes_etag_and_no_spurious_precondition_failure_follows_the_write()
  {
     let hybrid = HybridFixture::default();
     let path = path("race.md");
@@ -267,7 +267,7 @@ fn watch_close_interrupts_and_joins_an_in_flight_poll_before_returning_no_use_af
 }
 
 #[test]
-fn blocking_a_poll_cycle_fault_a_throwing_on_change_scheduler_fault_does_not_permanently_kill_the_poll_thread_the_watch_loop_warns_and_the_next_cycle_still_runs_q13_retry_next_cycle_promise()
+fn a_poll_cycle_fault_a_throwing_on_change_scheduler_fault_does_not_permanently_kill_the_poll_thread_the_watch_loop_warns_and_the_next_cycle_still_runs_retry_next_cycle_promise()
  {
     let hybrid = watching();
     let path = path("evt.md");
@@ -295,7 +295,7 @@ fn blocking_a_poll_cycle_fault_a_throwing_on_change_scheduler_fault_does_not_per
 }
 
 #[test]
-fn blocking_a_mirror_state_persist_fault_during_a_poll_cycle_is_best_effort_swallowed_the_cycle_still_applies_the_change_to_the_authoritative_in_memory_map_and_never_throws()
+fn a_mirror_state_persist_fault_during_a_poll_cycle_is_best_effort_swallowed_the_cycle_still_applies_the_change_to_the_authoritative_in_memory_map_and_never_throws()
  {
     let hybrid = HybridFixture::default();
     let path = path("persistfault.md");

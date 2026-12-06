@@ -313,7 +313,7 @@ fn a_stale_if_match_after_another_save_is_409_content_changed_with_current_and_n
 }
 
 #[test]
-fn a_cas_write_against_a_page_whose_absence_is_unverified_is_503_absence_unverified_never_page_deleted_a4()
+fn a_cas_write_against_a_page_whose_absence_is_unverified_is_503_absence_unverified_never_page_deleted()
 -> Result<(), BoxError> {
     demo_write(async |client, harness| {
         let original = harness.disk_bytes(DEPLOY_GUIDE_PATH)?;

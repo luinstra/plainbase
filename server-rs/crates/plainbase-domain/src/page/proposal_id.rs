@@ -17,7 +17,7 @@ pub struct ProposalId {
 
 uuid_id!(ProposalId, ProposalIdError);
 
-/// Why text or bytes are not a [`ProposalId`]. The messages keep Plainbase 0.7's wording.
+/// Why text or bytes are not a [`ProposalId`]. The `require` message keeps Plainbase 0.7's wording.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProposalIdError {
     /// `require` was given text that [`ProposalId::of`] rejects.
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn errors_carry_the_recorded_messages() {
-        // Expected messages recorded from Plainbase 0.7.
+        // The `require` message is recorded from Plainbase 0.7.
         assert_eq!(
             ProposalId::require("nope").unwrap_err().to_string(),
             "not a valid UUID: 'nope'"
@@ -106,14 +106,13 @@ mod tests {
             ProposalId::from_byte_array(&[0xff, 0x7f, 0x80, 1])
                 .unwrap_err()
                 .to_string(),
-            "Expected exactly 16 bytes, but was [-1, 127, -128, 1] of size 4"
+            "expected 16 UUID bytes, found 4"
         );
         assert_eq!(
             ProposalId::from_byte_array(&[0; 33])
                 .unwrap_err()
                 .to_string(),
-            "Expected exactly 16 bytes, but was [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, \
-             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...] of size 33"
+            "expected 16 UUID bytes, found 33"
         );
     }
 }

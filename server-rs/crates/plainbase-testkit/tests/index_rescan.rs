@@ -505,7 +505,7 @@ fn redirect_from_claiming_a_live_canonical_path_is_refused_with_a_redirect_confl
 }
 
 #[test]
-fn redirect_from_registers_and_survives_a_rescan_scalar_form_is_accepted_the_c2_list_collapse()
+fn redirect_from_registers_and_survives_a_rescan_scalar_form_is_accepted_the_list_collapse()
 -> TestResult {
     with_temp_tree(
         |root| {

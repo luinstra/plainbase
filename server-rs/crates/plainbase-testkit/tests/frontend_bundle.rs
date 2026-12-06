@@ -223,7 +223,7 @@ fn the_app_stylesheets_carry_no_palette_declarations() -> Result<(), BoxError> {
 
 #[test]
 #[ignore = "requires the real frontend dist at the round-end step"]
-fn h2_the_frontend_bundle_ledger_and_the_served_tree_name_exactly_the_same_top_level_entries()
+fn the_frontend_bundle_ledger_and_the_served_tree_name_exactly_the_same_top_level_entries()
 -> Result<(), BoxError> {
     // Reservation alone cannot catch a lost dotted entry like favicon.svg, which cannot name a root.
     let ledgered: BTreeSet<_> = declared_bundle_entries().map(str::to_owned).collect();

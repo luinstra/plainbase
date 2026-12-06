@@ -27,8 +27,31 @@
     `a section names heading '<id>', which the page does not have`.
   - A search rebuild without a search indexer reports
     `a search index rebuild needs a search indexer, and none was wired into this index builder`.
-  - Corrupt-row messages from the app database now name only the enum type, for example
-    `No enum constant AgentMode.X` instead of
+  - Corrupt-row messages from the app database name the stored value without JVM class names, for
+    example `unknown AgentMode value 'X'` instead of
     `No enum constant com.plainbase.domain.repository.AgentMode.X`. Rows missing a required value
     name it instead of reading `Required value was null.`, for example
     `required column kind is NULL` or `DUPLICATE_ID issue has no page_id`.
+  - Discussion, anchor, config input, local protocol and roots-file errors that read
+    `Failed requirement.`, `List is empty.`, `List has more than one element.` or `Input length = N`
+    now say what was wrong, for example `discussion limit is out of range` or
+    `a secret input records only its presence`.
+  - A stored id that is not 16 bytes reads `expected 16 UUID bytes, found N` instead of
+    `Expected exactly 16 bytes, but was [...] of size N`.
+  - A configured path, `DATA_DIR` or object-storage key containing NUL fails with
+    `path contains a NUL character: <path>` instead of `Nul character not allowed: <path>`.
+  - The cause given for a root `includes` or `excludes` entry that `is not a valid glob` reads
+    `invalid glob '<glob>': <fault>`, plus ` at position <n>` when the fault's position is known,
+    for example `invalid glob '[a-': unclosed '['`, instead of a Java regex message such as
+    `Missing '] near index 3` followed by the pattern on its own line (and a caret line when the
+    index falls inside the pattern).
+  - The rename and hard-link warnings read `atomic rename unsupported for <path>; ...`,
+    `hard link failed for <path>: <OS error>; ...` and
+    `hard link failed for asset <path>: <OS error>; ...` instead of starting with
+    `ATOMIC_MOVE unsupported` or `createLink`. Update log matchers.
+- **Messages no longer carry internal planning labels.** The boot refusals for a data directory
+  shared with a content root no longer end in `(§4 separation)`. `root remove` output, the
+  dropped-frontmatter-key, unreadable-checkpoint, nested-directory watch and dirty-page journal
+  warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
+  `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
+  alerts that match the old text.

@@ -82,7 +82,7 @@ pub trait HistoryProvider: Send + Sync {
     /// checkout); idempotent.
     ///
     /// Why a distinct step from the lazy first-commit init: the startup `rebuild()` reads (`last_commits`)
-    /// BEFORE any save commits, and `git -C workTree log` walks UP to an ancestor `.git` when CONTENT_DIR has
+    /// BEFORE any save commits, and `git -C <work tree> log` walks UP to an ancestor `.git` when CONTENT_DIR has
     /// none, so a forced-on content root with no own repo would either abort serve (plain dir, operational
     /// failure) or silently read the wrong ancestor repo. Creating the content-root repo here (after the lock
     /// validates DATA_DIR; never touch it before the lock) closes both holes.
@@ -192,11 +192,11 @@ pub enum HistoryError {
 /// A history BACKEND operation failed (ADR-0006's fail-loud rule): the PORT's operational failure type.
 ///
 /// It lives here, in the domain, rather than in the git adapter for one concrete reason: a DOMAIN consumer has
-/// to be able to CATCH it, and the index builder's root-loss classifier is exactly such a consumer. Every history
-/// call is rooted at a work tree, so a work tree that has VANISHED makes the backend exit non-zero and raise
-/// this: it is the carrier a lost root produces out of the history collaborator, the way an IO error is the
-/// carrier it produces out of the content store. A classifier that could not see it would let a vanished root
-/// escape unmarked and keep serving its carried content.
+/// to be able to CATCH it, and the index builder's root-loss classifier is exactly such a consumer. A history
+/// command that runs in a work tree exits non-zero once that work tree has VANISHED, and a call that reports the
+/// failure raises this: it is the carrier a lost root produces out of the history collaborator, the way an IO
+/// error is the carrier it produces out of the content store. A classifier that could not see it would let a
+/// vanished root escape unmarked and keep serving its carried content.
 ///
 /// The git adapter passes its own error as the `source` (its command failure, or the narrower unknown-revision
 /// failure the diff route maps to 404), and a consumer that needs the narrower type downcasts the source.

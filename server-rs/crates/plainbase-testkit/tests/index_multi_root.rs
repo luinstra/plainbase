@@ -263,7 +263,7 @@ fn different_path_cross_root_duplicate_both_roots_keep_the_id_and_registry_order
 }
 
 #[test]
-fn r29_stop_4_arm_2_a_full_pass_over_two_roots_sharing_an_id_binds_both_and_never_refuses_a_foreign_root_path()
+fn a_full_pass_over_two_roots_sharing_an_id_binds_both_and_never_refuses_a_foreign_root_path()
 -> TestResult {
     let id = PageId::require(CONTESTED)?;
     let trees = Trees::new()?;
@@ -465,7 +465,7 @@ fn both_roots_on_disk_with_the_same_id_a_full_pass_keeps_each_roots_page_under_i
 }
 
 #[test]
-fn d_c4_10_an_unavailable_roots_page_is_carried_with_its_id_even_when_a_scanned_root_now_holds_the_same_id()
+fn an_unavailable_roots_page_is_carried_with_its_id_even_when_a_scanned_root_now_holds_the_same_id()
 -> TestResult {
     // The carried and live pages have distinct rooted IDs, so the uniqueness check lets
     // the rebuild finish even though the pages share a bare ID.
@@ -505,7 +505,7 @@ fn d_c4_10_an_unavailable_roots_page_is_carried_with_its_id_even_when_a_scanned_
 }
 
 #[test]
-fn r17_a_carried_down_root_page_whose_bare_id_a_scanned_root_now_holds_survives_the_snapshot_nothing_filters_a_carry()
+fn a_carried_down_root_page_whose_bare_id_a_scanned_root_now_holds_survives_the_snapshot_nothing_filters_a_carry()
 -> TestResult {
     // A shared bare ID must never filter a carried section. This regression guard checks
     // that both rooted pages survive in the published snapshot.
@@ -537,7 +537,7 @@ fn r17_a_carried_down_root_page_whose_bare_id_a_scanned_root_now_holds_survives_
 }
 
 #[test]
-fn a_live_main_claim_coexists_with_an_unregistered_roots_identical_id_binding_no_supersede_no_issue_d2()
+fn a_live_main_claim_coexists_with_an_unregistered_roots_identical_id_binding_no_supersede_no_issue()
 -> TestResult {
     let id = PageId::require(CONTESTED)?;
     let trees = Trees::new()?;
@@ -581,7 +581,7 @@ fn detached_re_add_is_per_root_a_re_added_roots_page_keeps_its_own_id_whatever_a
 }
 
 #[test]
-fn per_root_url_space_identical_slugs_in_two_roots_both_keep_their_url_path_and_emit_distinct_root_qualified_urls_c3()
+fn per_root_url_space_identical_slugs_in_two_roots_both_keep_their_url_path_and_emit_distinct_root_qualified_urls()
 -> TestResult {
     let trees = Trees::new()?;
     write_page(
@@ -653,7 +653,7 @@ fn lowercase_rescue_is_scoped_per_root_a_case_variant_in_one_root_never_rescues_
 }
 
 #[test]
-fn r19_a_cross_root_move_records_no_alias_a_bare_id_cross_root_move_is_undecidable_per_root_identity_c5()
+fn a_cross_root_move_records_no_alias_a_bare_id_cross_root_move_is_undecidable_per_root_identity()
 -> TestResult {
     let id = PageId::require(CONTESTED)?;
     let content = identified_with_title(id, "Origin");
@@ -683,7 +683,7 @@ fn r19_a_cross_root_move_records_no_alias_a_bare_id_cross_root_move_is_undecidab
 }
 
 #[test]
-fn r19_a_same_root_move_still_records_its_alias_in_that_roots_namespace() -> TestResult {
+fn a_same_root_move_still_records_its_alias_in_that_roots_namespace() -> TestResult {
     let id = PageId::require(CONTESTED)?;
     let content = identified_with_title(id, "Origin");
     let trees = Trees::new()?;

@@ -267,14 +267,14 @@ impl MirrorState {
             let published = written.and(closed).and_then(|()| match self.atomics.atomic_move(&tmp, &self.file) {
                 Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
                     tracing::warn!(
-                        "ATOMIC_MOVE unsupported for {}; falling back to copy+delete (non-atomic)",
+                        "atomic rename unsupported for {}; falling back to copy+delete (non-atomic)",
                         self.file.display()
                     );
                     self.atomics.copy_replace(&tmp, &self.file)
                 }
                 result => result,
             });
-            // Like Files.deleteIfExists, a consumed temp is harmless; other cleanup errors win.
+            // A temp file that is already gone is harmless; other cleanup errors win.
             match tmp.close() {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -714,7 +714,7 @@ pub(crate) mod tests {
             let mut expected = Vec::new();
             if fallback {
                 expected.push(format!(
-                    "ATOMIC_MOVE unsupported for {}; falling back to copy+delete (non-atomic)",
+                    "atomic rename unsupported for {}; falling back to copy+delete (non-atomic)",
                     file.display()
                 ));
             }
@@ -1258,7 +1258,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn r9_no_frameworks_objectstore_main_source_constructs_its_own_entropy_source_secure_random() {
+    fn no_frameworks_objectstore_main_source_constructs_its_own_entropy_source_secure_random() {
         for path in source_files(&source_root()) {
             let source = fs::read_to_string(&path).unwrap();
             let source = production(&source);

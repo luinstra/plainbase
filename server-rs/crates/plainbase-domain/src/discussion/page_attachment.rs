@@ -16,7 +16,7 @@ pub struct PagedDiscussionRows {
 pub struct PageAttachment;
 
 #[derive(Debug, thiserror::Error)]
-#[error("Failed requirement.")]
+#[error("discussion limit is out of range")]
 pub struct InvalidDiscussionLimit;
 
 pub(crate) fn discussion_limit(limit: i32, max: i32) -> Result<usize, InvalidDiscussionLimit> {
@@ -463,7 +463,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, PageAttachmentError::InvalidLimit(_)));
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "discussion limit is out of range");
     }
 
     #[test]
@@ -480,6 +480,6 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, PageAttachmentError::InvalidLimit(_)));
-        assert_eq!(error.to_string(), "Failed requirement.");
+        assert_eq!(error.to_string(), "discussion limit is out of range");
     }
 }

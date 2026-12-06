@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn duplicate_frontmatter_id_copied_file_previously_bound_path_keeps_it_copy_gets_a_fresh_id_issue()
      {
-        // pathA already owns validId; pathB carries the same frontmatter id.
+        // path_a already owns valid_id; path_b carries the same frontmatter id.
         let r = service()
             .resolve(&path_b(), Some(CANONICAL), None, owned_by_a)
             .unwrap();
@@ -438,8 +438,8 @@ mod tests {
     #[test]
     fn duplicate_rescan_is_stable_a_copy_with_an_existing_id_map_binding_keeps_it_source_id_map_no_fresh_mint()
      {
-        // Run 2 of the copied-file scenario: pathB already carries an id_map binding from run 1's
-        // reassignment, and still sees the conflicting frontmatter id owned by pathA. It must reuse
+        // Run 2 of the copied-file scenario: path_b already carries an id_map binding from run 1's
+        // reassignment, and still sees the conflicting frontmatter id owned by path_a. It must reuse
         // that binding (stable /p/{root}/{id}), not mint a new id - while still raising the duplicate issue.
         let reassigned = PageId::require("0197b111-2222-7333-8444-555566667777").unwrap();
         let r = service()
@@ -464,9 +464,9 @@ mod tests {
     }
 
     #[test]
-    fn a_cross_root_duplicate_is_not_a_contest_per_root_identity_c5_both_roots_keep_the_same_id_no_issue()
+    fn a_cross_root_duplicate_is_not_a_contest_per_root_identity_both_roots_keep_the_same_id_no_issue()
      {
-        // validId lives in main (pathA) AND extra (pathX). `owner_of` is ROOT-SCOPED in production, so resolving one
+        // valid_id lives in main (path_a) AND extra (path_x). `owner_of` is ROOT-SCOPED in production, so resolving one
         // root's page never sees the other root's owner: main re-adopts its own id, extra keeps the SAME id, neither
         // reassigns and NO IdentityIssue is raised. This ONE case stands in for the cross-root rank-contest cases that
         // per-root identity removed (a single-root pin would go vacuously green - both roots are asserted here).
@@ -480,7 +480,7 @@ mod tests {
         let in_extra = service()
             .resolve(&path_x(), Some(CANONICAL), None, no_owner)
             .unwrap();
-        assert_eq!(in_extra.id, valid_id()); // extra keeps validId too - both roots hold their own page under it
+        assert_eq!(in_extra.id, valid_id()); // extra keeps valid_id too - both roots hold their own page under it
         assert_eq!(in_extra.source, Source::Frontmatter);
         assert_eq!(in_extra.issue, None);
     }
@@ -488,8 +488,8 @@ mod tests {
     #[test]
     fn within_root_loser_a_mapped_id_another_claimant_has_already_won_is_never_reused_it_mints_fresh()
      {
-        // The reassign gate reads owner_of(mapped_id), not `mapped_id != contested`. Here pathA (same root) owns BOTH
-        // the contested frontmatter id AND the stale id pathB's own id_map row still names, so pathB's stale mapped
+        // The reassign gate reads owner_of(mapped_id), not `mapped_id != contested`. Here path_a (same root) owns BOTH
+        // the contested frontmatter id AND the stale id path_b's own id_map row still names, so path_b's stale mapped
         // id has been won by another live page: reusing it would hand one id to two live pages in one root. Mint fresh.
         let owners = |id: PageId| -> Owner {
             Ok(if id == valid_id() || id == stale_id() {
@@ -510,8 +510,8 @@ mod tests {
     // Plainbase 0.7 gives the same ID_MAP result and duplicate issue for this input.
     #[test]
     fn reassign_keeps_a_mapped_id_this_path_already_owns_and_still_records_the_duplicate() {
-        // The frontmatter id is owned by pathA, so pathB is a duplicate loser. pathB's own stale binding is owned by
-        // pathB itself, so the gate keeps it.
+        // The frontmatter id is owned by path_a, so path_b is a duplicate loser. path_b's own stale binding is owned by
+        // path_b itself, so the gate keeps it.
         let owners = |id: PageId| -> Owner {
             Ok(if id == valid_id() {
                 Some(path_a())
@@ -536,7 +536,7 @@ mod tests {
     // fails. Index-builder and adoption integration coverage is separate.
 
     #[test]
-    fn r14_the_same_id_in_two_different_roots_passes_a_cross_root_duplicate_is_legal_per_root() {
+    fn the_same_id_in_two_different_roots_passes_a_cross_root_duplicate_is_legal_per_root() {
         let dup = PageId::require("01890a5d-ac96-774b-bcce-b302099a8057").unwrap();
         assert_eq!(
             require_distinct_ids(&IndexMap::from([
@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn r14_the_same_id_twice_in_one_root_still_throws_naming_one_id_for_several_pages() {
+    fn the_same_id_twice_in_one_root_still_throws_naming_one_id_for_several_pages() {
         let dup = PageId::require("01890a5d-ac96-774b-bcce-b302099a8057").unwrap();
         let refusal = require_distinct_ids(&IndexMap::from([
             (rooted(RootName::PRIMARY, "a.md"), dup),

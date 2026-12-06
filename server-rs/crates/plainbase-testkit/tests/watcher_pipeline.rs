@@ -47,8 +47,7 @@ fn a_1000_file_burst_converges_with_at_most_3_rebuilds_and_a_complete_final_snap
 }
 
 #[test]
-fn an_external_edit_reaches_the_published_page_index_within_5s_on_linux_criterion_7_page_index_half()
--> TestResult {
+fn an_external_edit_reaches_the_published_page_index_within_5s_on_linux() -> TestResult {
     let root = tempfile::tempdir()?;
     let note = "docs/note.md";
     write_page(root.path(), note, "---\ntitle: Old Title\n---\n\nbody\n")?;

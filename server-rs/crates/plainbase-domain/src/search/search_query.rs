@@ -83,7 +83,7 @@ impl PartialEq for SearchHit {
 
 impl Eq for SearchHit {}
 
-/// `Double.compare(a, b) == 0`: any NaN equals any NaN, and otherwise the bit patterns must match.
+/// Bitwise equality, except that any NaN equals any NaN.
 fn same_double(a: f64, b: f64) -> bool {
     if a.is_nan() {
         b.is_nan()

@@ -1,7 +1,7 @@
 //! The frozen agent-read wire shapes for `validate_links` (`GET /api/v1/pages/{id}/validate-links`) and
 //! `get_page_metadata` (`GET /api/v1/pages/{id}/metadata`). `read_file` adds no shape here: it is an operation name for
-//! the existing `read_page` operation (`GET /api/v1/pages/{id}`, whose `PageResponse.markdown` is the verbatim on-disk
-//! file, frontmatter included).
+//! the existing `read_page` operation (`GET /api/v1/pages/{id}`, whose `PageResponse` carries the verbatim on-disk
+//! file, frontmatter included, in its `markdown` field).
 
 use plainbase_domain::page::IndexedPage;
 use plainbase_domain::service::{BrokenLink, LinkReport};

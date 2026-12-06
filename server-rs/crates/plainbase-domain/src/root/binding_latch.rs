@@ -23,7 +23,7 @@ use crate::root::{
 /// UNRESOLVED --[every at-risk binding WITNESSED BY IDENTITY]--> TRUSTED   (or an operator accepts)
 ///     mints NOTHING while it waits, across polls AND restarts.
 ///
-/// TRUSTED --[a complete, generation-bound LIST]--> an OBJECT_LIST absence proof over rowsAtStart - listed
+/// TRUSTED --[a complete, generation-bound LIST]--> an OBJECT_LIST absence proof over (rows at start - listed)
 ///     a DRAINED bucket under a TRUSTED binding reaps normally: that is an ordinary delete, and it converges.
 ///
 /// any binding CHANGE --> UNRESOLVED, at_risk re-snapshotted, observation token revoked.
@@ -178,10 +178,10 @@ impl BindingLatch {
     /// bug wearing the fix's clothes. Trust is the one place we can afford to be strict, because it costs LIVENESS
     /// (a 503 and a ceremony) and never the corpus.
     ///
-    /// That is the opposite trade from `IndexBuilder.refuted`, which asks "did we read that id ANYWHERE?" - and the two
-    /// are consistent, because they answer opposite questions: REFUTING an absence is a claim that a page is PRESENT
-    /// (weaker evidence is safe - it only ever declines to delete), while EARNING TRUST is a claim that we are looking at
-    /// the right universe (weaker evidence is a corpus).
+    /// That is the opposite trade from the absence pass's refutation, which asks "did we read that id ANYWHERE in
+    /// its root?" - and the two are consistent, because they answer opposite questions: REFUTING an absence is a
+    /// claim that a page is PRESENT (weaker evidence is safe - it only ever declines to delete), while EARNING TRUST
+    /// is a claim that we are looking at the right universe (weaker evidence is a corpus).
     fn trusted(
         &self,
         root: &RootName,
