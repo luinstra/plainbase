@@ -1,5 +1,5 @@
--- One-time setup + password-reset tokens (Phase 4, chunk A4a): ONE table serving BOTH the first-admin bootstrap
--- AND admin-issued password resets (the synthesis §7 "reset reuses the setup-token mechanism" — same machinery, a
+-- One-time setup + password-reset tokens: ONE table serving BOTH the first-admin bootstrap
+-- AND admin-issued password resets (a reset reuses the setup-token mechanism: same machinery, a
 -- `purpose` column discriminates). App state (security truth) — NEVER disposable search.db (ADR-0004). Landed by
 -- 6.sqm (v6 -> v7).
 --
@@ -28,7 +28,7 @@ WHERE token_hash = :tokenHash;
 
 -- The atomic single-use consume (the touchIfActive shape): marks used_at in ONE conditional UPDATE that fires ONLY
 -- while the token is unused AND unexpired at `now`. The caller proceeds iff exactly one row was updated, so a
--- concurrent double-consume admits exactly one (kills the count-then-insert TOCTOU, §5). expires_at is exclusive.
+-- concurrent double-consume admits exactly one (kills the count-then-insert TOCTOU). expires_at is exclusive.
 markUsed:
 UPDATE setup_tokens
 SET used_at = :now

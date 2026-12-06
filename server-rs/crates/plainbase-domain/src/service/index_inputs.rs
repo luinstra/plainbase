@@ -32,7 +32,7 @@ pub struct SourceScan {
     // by path, so it does not observe iteration order; retain the provider's `last_commits` representation.
     pub commits: IndexMap<TreePath, Commit>,
     pub issues: Vec<IdentityIssue>,
-    /// Whether the backend saw the whole tree (`ScanResult.complete`).
+    /// Whether the backend saw the whole tree (`ScanResult::complete`).
     pub complete: bool,
     /// True only when every selected Markdown candidate yielded bytes; used for a matching-root OBJECT_LIST proof.
     pub page_reads_complete: bool,

@@ -493,9 +493,7 @@ impl ObjectStoreClient for FakeObjectStore {
             keys.sort_by(|a, b| compat::cmp_utf16(a, b));
             let nonnegative = |count| {
                 usize::try_from(count).map_err(|_| {
-                    ClientError::Protocol(format!(
-                        "Requested element count {count} is less than zero."
-                    ))
+                    ClientError::Protocol(format!("page offset or size {count} is negative"))
                 })
             };
             let start = nonnegative(token.and_then(compat::to_int_or_null).unwrap_or(0))?;

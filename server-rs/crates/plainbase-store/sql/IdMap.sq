@@ -1,16 +1,16 @@
--- Identity persistence (chunk 4b; composite (root, path) keys since multi-root C2, ADR-0011):
+-- Identity persistence (composite (root, path) keys since multiple roots, ADR-0011):
 -- id_map ((root, path) -> id binding + materialization state), identity_issue (the admin issues
 -- list), url_alias (old canonical URL path -> page id, per root).
 --
--- ID storage policy (master plan decision log #6): binary at rest, text at the boundary.
+-- ID storage policy: binary at rest, text at the boundary.
 -- Every id column is BLOB NOT NULL holding the UUID's 16 raw bytes, msb||lsb big-endian;
 -- the conversion lives in exactly one place — PageIdColumnAdapter. Operator note: ad-hoc
 -- inspection uses hex(id) / x'…' literals in the sqlite3 CLI (known, accepted cost).
 -- root columns hold the validated RootName slug (ADR-0011 D14: TEXT names, human-inspectable
 -- alongside hex(id); 'main' is reserved so migration stamps are safe forever).
 
--- One binding per (root, path) AND per (id, root) (per-root identity, C5): the same page id may live in SEVERAL
--- roots at once, and within a root the §5.2 duplicate policy plus bind()'s root-scoped stale sweep keep an id bound
+-- One binding per (root, path) AND per (id, root) (per-root identity, ADR-0012): the same page id may live in SEVERAL
+-- roots at once, and within a root the duplicate-id policy plus bind()'s root-scoped stale sweep keep an id bound
 -- to at most one (root, path). So UNIQUE(id, root) - NOT UNIQUE(id) - is the invariant the schema enforces. The
 -- constraint is id-LEADING so its one autoindex serves both the bare resolver's WHERE id = ? and the root-scoped
 -- incumbent's WHERE id = ? AND root = ? as index SEARCHes (proved by EXPLAIN QUERY PLAN in sqlite_id_map_repository.rs).
@@ -23,13 +23,13 @@ CREATE TABLE id_map (
   UNIQUE (id, root)
 );
 
--- A flattened IdentityIssue: kind discriminates the sealed variant; the remaining columns carry
+-- A flattened IdentityIssue: kind names the enum variant; the remaining columns carry
 -- whichever context that variant defines (the per-kind mapping is documented in ONE place —
 -- IssueRow in sqlite_id_map_repository.rs). The natural key is (kind, root, path, other_root,
 -- other_path, page_id) and the UNIQUE constraint makes record() idempotence schema-enforced, not
 -- application-level. Variants without a second root/path or an id store sentinels ('' /
 -- zero-length BLOB) instead of NULL: SQLite treats NULLs as DISTINCT inside a UNIQUE index, which
--- would silently defeat the dedup. Since C7 removed the one cross-root kind (ADR-0012), other_root
+-- would silently defeat the dedup. Since per-root identity removed the one cross-root kind (ADR-0012), other_root
 -- is ALWAYS the sentinel: every surviving kind is a within-root fact and keeps its second path under
 -- the row's own root. The column stays because it is part of the UNIQUE key above.
 CREATE TABLE identity_issue (
@@ -43,8 +43,8 @@ CREATE TABLE identity_issue (
   UNIQUE(kind, root, path, other_root, other_path, page_id)
 );
 
--- TOMBSTONES (C0). A binding that leaves id_map lands here, and its id is RESERVED within its root (the PK is
--- (root, id), per-root identity C5): /p/{root}/{id} answers 410 Gone naming the last-known path instead of the
+-- TOMBSTONES. A binding that leaves id_map lands here, and its id is RESERVED within its root (the PK is
+-- (root, id), per-root identity): /p/{root}/{id} answers 410 Gone naming the last-known path instead of the
 -- 404 that tells an agent to drop its citation. The IdMapRepository header says why this table has to exist at all - "durability is only
 -- promised for materialized ids" - so for an UNMATERIALIZED page the id_map row is the SOLE record a
 -- path ever had that id: hard-delete it and the page returns with a fresh id, permalink gone forever.
@@ -77,12 +77,12 @@ CREATE TABLE retired_binding (
 -- index serves selectRetiredRootsHoldingId; it is additive (table/PK/columns untouched).
 CREATE INDEX retired_binding_id ON retired_binding(id);
 
--- An old canonical URL path -> the page's rooted id (§A4), keyed per root: URL space is per-root, so
+-- An old canonical URL path -> the page's rooted id, keyed per root: URL space is per-root, so
 -- the same old path may alias different pages under different roots. The value is always a PAGE
 -- (target_root, id), never another alias, so chains collapse by construction (one hop). target_root
 -- names the root that holds the target page, so a resolved alias yields a (root, id) rather than a
 -- bare id (an alias may target a page in a DIFFERENT root than the one whose URL space it lives in).
--- Rows are written by chunk 5's IndexBuilder (move detection) and redirect_from registration.
+-- Rows are written by IndexBuilder (move detection) and redirect_from registration.
 -- Documented derived-state exception: NOT rebuildable from the tree alone — losing DATA_DIR loses
 -- old-URL continuity.
 CREATE TABLE url_alias (
@@ -109,17 +109,17 @@ WHERE m.root = :root
 ORDER BY m.path
 LIMIT :limit;
 
--- The bare-id resolver's LIVE claimant list (Option B). Index-served by the id-leading UNIQUE(id, root). Shaped
--- as a `Vec<RootName>` for the multiplicity the One/Ambiguous/None contract models: 0..N rows, one per root
--- holding the id live.
+-- The LIVE claimant list for an id: 0..N rows, one per root holding it live. Index-served by the id-leading
+-- UNIQUE(id, root). Not on the production path: the bare-id resolver reads selectClaimantsById through
+-- claimant_state. Run by the SQLite repository tests (sqlite_id_map_repository.rs, database_factory.rs).
 selectRootsHoldingId:
 SELECT root
 FROM id_map
 WHERE id = :id;
 
 -- The retired-claimant list, index-served by retired_binding_id. No longer on the production hot path (the resolver
--- reads selectClaimantsById via claimant_state); KEPT as the list twin of selectRootsHoldingId, pinned by
--- the claimant query tests in sqlite_id_map_repository.rs and the resolver fakes.
+-- reads selectClaimantsById via claimant_state); KEPT as the list twin of selectRootsHoldingId, run by the
+-- SQLite repository tests (sqlite_id_map_repository.rs, database_factory.rs).
 selectRetiredRootsHoldingId:
 SELECT root
 FROM retired_binding
@@ -214,36 +214,36 @@ SELECT target_root, id
 FROM url_alias
 WHERE root = :root AND path = :path;
 
--- C5: the ROOT-SCOPED incumbent read - every id lookup is root-qualified now (the bare-id form is gone). Index-served
--- by UNIQUE(id, root), which is id-LEADING so the one index covers both WHERE id = ? and WHERE id = ? AND root = ?.
+-- The ROOT-SCOPED incumbent read: the live binding for an id within one root. Index-served by UNIQUE(id, root),
+-- which is id-LEADING so the one index covers both WHERE id = ? and WHERE id = ? AND root = ?.
 selectBindingByRootId:
 SELECT *
 FROM id_map
 WHERE id = :id AND root = :root;
 
--- C5: the ROOT-SCOPED stale sweep. The global unbindStale deletes ANOTHER root's LIVE row for the same id with NO
--- tombstone minted, so the untouched file mints a fresh id on the next pass and its permalink breaks silently. Added
--- UNUSED in Commit A.
+-- The ROOT-SCOPED stale sweep. Without `root = :root` this delete would remove ANOTHER root's LIVE row for the same
+-- id with NO tombstone minted, so unless that root's file carries the id in its frontmatter, the next pass would
+-- mint it a fresh id and its permalink would break silently.
 unbindStaleInRoot:
 DELETE FROM id_map
 WHERE id = :id AND root = :root AND path != :path;
 
--- C5: the ROOT-SCOPED un-retirement. The global unretire deletes BOTH roots' tombstones, so /p/{otherRoot}/{id}
--- flips from a truthful 410 to a false 404. Added UNUSED in Commit A.
+-- The ROOT-SCOPED un-retirement. Without `root = :root` this delete would remove BOTH roots' tombstones, so
+-- /p/{other_root}/{id} would flip from a truthful 410 to a false 404.
 unretireInRoot:
 DELETE FROM retired_binding
 WHERE root = :root AND id = :id;
 
--- C5: EVERY tombstone row for an id (0..N once two roots may each hold one). Index-served by retired_binding_id.
+-- EVERY tombstone row for an id (0..N once two roots may each hold one). Index-served by retired_binding_id.
 -- LIST-shaped on purpose: once a second root tombstones the id there are two rows, so callers must read every row.
 -- The resolver's claimant state is served by selectClaimantsById (both lists, one snapshot); this is the standalone
--- retired-rows twin. Added UNUSED in Commit A.
+-- retired-rows twin, read only by tests.
 selectRetiredRowsById:
 SELECT *
 FROM retired_binding
 WHERE id = :id;
 
--- C5: BOTH claimant lists for an id in ONE statement, so claimant_state reads them WITHOUT a transaction. Because BEGIN
+-- BOTH claimant lists for an id in ONE statement, so claimant_state reads them WITHOUT a transaction. Because BEGIN
 -- IMMEDIATE takes the app DB write lock at transaction start, wrapping this read would put that global lock in front of
 -- every bare-id read and consume the busy budget. The file-backed driver uses one connection per thread for transaction
 -- scope. A single SQLite SELECT is already a consistent cross-table snapshot, so this keeps the torn-read atomicity the

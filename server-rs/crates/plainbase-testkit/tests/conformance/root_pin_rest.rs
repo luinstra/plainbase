@@ -267,7 +267,7 @@ async fn assert_page_deleted(response: Response) -> Result<(), BoxError> {
 }
 
 #[test]
-fn fixture_1_a_bare_read_is_503_resolve_id_map_first_sees_notes_the_page_is_under_main_limbo()
+fn bare_read_is_503_resolve_id_map_first_sees_notes_the_page_is_under_main_limbo()
 -> Result<(), BoxError> {
     with_pin_world(
         Some(RootName::PRIMARY),
@@ -292,7 +292,7 @@ fn fixture_1_a_bare_read_is_503_resolve_id_map_first_sees_notes_the_page_is_unde
 }
 
 #[test]
-fn fixture_1_b_pinned_read_root_docs_is_200_coherent_stale_snapshot_hit_no_durable_check()
+fn pinned_read_root_docs_is_200_coherent_stale_snapshot_hit_no_durable_check()
 -> Result<(), BoxError> {
     with_pin_world(
         Some(RootName::PRIMARY),
@@ -312,7 +312,7 @@ fn fixture_1_b_pinned_read_root_docs_is_200_coherent_stale_snapshot_hit_no_durab
 }
 
 #[test]
-fn fixture_1_c_pinned_write_root_docs_non_owner_is_404_durable_validate_fails_blind_one_main_would_200()
+fn pinned_write_root_docs_non_owner_is_404_durable_validate_fails_blind_one_main_would_200()
 -> Result<(), BoxError> {
     with_pin_world(
         Some(RootName::PRIMARY),
@@ -329,8 +329,7 @@ fn fixture_1_c_pinned_write_root_docs_non_owner_is_404_durable_validate_fails_bl
 }
 
 #[test]
-fn fixture_1_c_agent_a_commit_agents_pinned_write_also_durable_validates_the_owner()
--> Result<(), BoxError> {
+fn agent_a_commit_agents_pinned_write_also_durable_validates_the_owner() -> Result<(), BoxError> {
     with_pin_world(
         Some(RootName::PRIMARY),
         displaced_owner(RootName::require("notes")?)?,
@@ -353,7 +352,7 @@ fn fixture_1_c_agent_a_commit_agents_pinned_write_also_durable_validates_the_own
 }
 
 #[test]
-fn fixture_2_d_pinned_write_root_docs_durable_owner_snapshot_lags_is_503_absence_unverified()
+fn pinned_write_root_docs_durable_owner_snapshot_lags_is_503_absence_unverified()
 -> Result<(), BoxError> {
     with_pin_world(
         Some(RootName::require("notes")?),
@@ -370,7 +369,7 @@ fn fixture_2_d_pinned_write_root_docs_durable_owner_snapshot_lags_is_503_absence
 }
 
 #[test]
-fn fixture_3_e_a_bare_write_that_loses_the_unbind_race_is_409_page_deleted_not_404_both_arms_agree()
+fn a_bare_write_that_loses_the_unbind_race_is_409_page_deleted_not_404_both_arms_agree()
 -> Result<(), BoxError> {
     with_pin_world(
         None,
@@ -385,7 +384,7 @@ fn fixture_3_e_a_bare_write_that_loses_the_unbind_race_is_409_page_deleted_not_4
 }
 
 #[test]
-fn fixture_3_e_agent_a_commit_agents_bare_write_rechecks_a_live_claimant_that_became_a_tombstone()
+fn agent_a_commit_agents_bare_write_rechecks_a_live_claimant_that_became_a_tombstone()
 -> Result<(), BoxError> {
     with_pin_world(
         None,
@@ -399,7 +398,7 @@ fn fixture_3_e_agent_a_commit_agents_bare_write_rechecks_a_live_claimant_that_be
 }
 
 #[test]
-fn fixture_4_f_a_rooted_get_p_docs_x_that_loses_the_unbind_race_is_410_retired_never_404()
+fn a_rooted_get_p_docs_x_that_loses_the_unbind_race_is_410_retired_never_404()
 -> Result<(), BoxError> {
     with_pin_world(
         None,

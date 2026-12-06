@@ -1,14 +1,15 @@
--- v11 -> v12: the absence-authority safety floor (C0).
+-- v11 -> v12: the absence-authority safety floor.
 --
 -- Purely ADDITIVE - no backfill, no rewrite. `id_map` is UNCHANGED (no `retired_at` column, no
 -- `WHERE retired_at IS NULL` sprinkled through every query, no un-retire dance): tombstones live in
 -- their OWN table, outside the live (root, path) key space, so nothing can collide with one.
 --
 -- Existing installs need no migration of MEANING either: on the first boot after upgrade every durable
--- row is unwitnessed by definition, and `limbo = durableRows - witnessed - retired` resolves it safely
--- by construction. A healthy install witnesses every page, so limbo is EMPTY and the upgrade is
--- invisible. An install upgraded DURING an outage puts the unreachable pages in limbo, which is the
--- bug being fixed arriving as intended behavior.
+-- row is unwitnessed by definition, and limbo (durable rows the root's path policy allows, minus witnessed
+-- and retired ones) resolves it safely by construction. A healthy install witnesses every page still on disk,
+-- so its limbo holds only rows whose files were deleted offline before the first baseline, which proves nothing
+-- about them. An install upgraded DURING an outage puts the unreachable pages in limbo, which is the bug being
+-- fixed arriving as intended behavior.
 --
 -- The committed v12 baseline is schema/12.db.
 

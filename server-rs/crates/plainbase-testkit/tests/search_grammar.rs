@@ -127,7 +127,7 @@ fn root_syntax_is_validated_and_an_unavailable_scoped_root_is_not_an_empty_searc
 }
 
 #[test]
-fn q_boundary_512_utf_16_code_units_is_accepted_513_is_rejected_a1() -> Result<(), BoxError> {
+fn q_boundary_512_utf_16_code_units_is_accepted_513_is_rejected() -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         let ok = json_body(get_search(&client, &format!("q={}", "a".repeat(512))).await?).await?;
         assert_eq!(
@@ -145,7 +145,7 @@ fn q_boundary_512_utf_16_code_units_is_accepted_513_is_rejected_a1() -> Result<(
 }
 
 #[test]
-fn q_is_trimmed_before_validation_and_echoed_trimmed_a2_query_field() -> Result<(), BoxError> {
+fn q_is_trimmed_before_validation_and_echoed_trimmed_query_field() -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         let body = json_body(get_search(&client, "q=%20deploy%20").await?).await?;
         assert_eq!(raw_primitive_content(&body["query"]), "deploy");
@@ -154,8 +154,7 @@ fn q_is_trimmed_before_validation_and_echoed_trimmed_a2_query_field() -> Result<
 }
 
 #[test]
-fn a_plus_in_q_decodes_to_a_space_form_encoding_adjudicated_and_frozen_a1() -> Result<(), BoxError>
-{
+fn a_plus_in_q_decodes_to_a_space_form_encoding_adjudicated_and_frozen() -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         let body = json_body(get_search(&client, "q=incident+runbook").await?).await?;
         assert_eq!(raw_primitive_content(&body["query"]), "incident runbook");
@@ -164,7 +163,7 @@ fn a_plus_in_q_decodes_to_a_space_form_encoding_adjudicated_and_frozen_a1() -> R
 }
 
 #[test]
-fn limit_range_is_1_100_inclusive_with_default_20_offset_is_0_10000_inclusive_with_default_0_a1()
+fn limit_range_is_1_100_inclusive_with_default_20_offset_is_0_10000_inclusive_with_default_0()
 -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         let defaults = json_body(get_search(&client, "q=deploy").await?).await?;
@@ -231,7 +230,7 @@ fn the_512_unit_limit_measures_the_trimmed_q_trailing_whitespace_beyond_512_raw_
 }
 
 #[test]
-fn unknown_parameters_are_ignored_additive_evolution_a1() -> Result<(), BoxError> {
+fn unknown_parameters_are_ignored_additive_evolution() -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         let body = json_body(get_search(&client, "q=deploy&syntax=lucene&foo=bar").await?).await?;
         assert_eq!(raw_primitive_content(&body["query"]), "deploy");
@@ -240,8 +239,7 @@ fn unknown_parameters_are_ignored_additive_evolution_a1() -> Result<(), BoxError
 }
 
 #[test]
-fn operator_characters_in_q_are_plain_text_never_an_engine_syntax_error_a1_forever_rule()
--> Result<(), BoxError> {
+fn ten_operator_character_queries_in_q_each_answer_200() -> Result<(), BoxError> {
     grammar_test(async |client, _| {
         // Use query-encoded values so the percent sign, controls, and Unicode reach search as text.
         // FTS operators in that text must never become engine syntax.
@@ -255,7 +253,7 @@ fn operator_characters_in_q_are_plain_text_never_an_engine_syntax_error_a1_forev
 }
 
 #[test]
-fn raw_malformed_percent_escapes_in_the_query_string_answer_400_invalid_query_never_a_500_a6_lone_rule()
+fn raw_malformed_percent_escapes_in_the_query_string_answer_400_invalid_query_never_a_500()
 -> Result<(), BoxError> {
     assert_eq!(MALFORMED_TARGETS.lines().count(), 7);
     wire_server(async |port| {

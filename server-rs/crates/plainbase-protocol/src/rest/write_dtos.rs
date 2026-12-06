@@ -777,7 +777,7 @@ pub(crate) mod tests {
     );
 
     #[test]
-    fn create_page_request_carries_the_clients_declared_root_multi_root_c4_and_defaults_its_other_optionals()
+    fn create_page_request_carries_the_clients_declared_root_multi_root_and_defaults_its_other_optionals()
      {
         assert_eq!(
             crate::decode_rest::<CreatePageRequest>(&wire_golden("createPageRequest").to_string())
@@ -871,8 +871,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_p1b_apply_decision_core_apply_rebase_dtos_are_native_proven_disposition_of_reflection_free_round_trip()
-     {
+    fn the_degraded_to_proposal_response_serializes_to_the_oracle_bytes() {
         let response = DegradedToProposalResponse::new(
             "01900000-0000-7000-9000-000000000001".to_owned(),
             "PENDING".to_owned(),

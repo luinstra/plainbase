@@ -163,7 +163,7 @@ fn preview_carries_absolute_occurrence_ranges_for_broken_reference_links_without
 }
 
 #[test]
-fn preview_renders_the_body_allocates_heading_ids_and_escapes_raw_html_c3_sanitization()
+fn preview_renders_the_body_allocates_heading_ids_and_escapes_raw_html_sanitization()
 -> Result<(), BoxError> {
     const SOURCE: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -99,7 +99,7 @@ fn last_commits_maps_all_paths_touched_by_one_commit_to_that_commit_dont_stop_at
 }
 
 #[test]
-fn last_commits_attributes_a_file_last_changed_by_a_merge_via_first_parent_must_fix_3() {
+fn last_commits_attributes_a_file_last_changed_by_a_merge_via_first_parent() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
@@ -257,7 +257,7 @@ fn last_commits_batches_a_large_path_set_under_the_argv_budget_correct_attributi
 // drop the citation. Here a single commit touches two files; the SECOND's repo path starts with a literal `\n`. Both
 // must be attributed to that commit (the newline-leading one matches, so its commit is present).
 #[test]
-fn last_commits_attributes_a_leading_newline_filename_in_the_second_name_list_slot_p3() {
+fn last_commits_attributes_a_leading_newline_filename_in_the_second_name_list_slot() {
     let repo = GitRepo::new();
     let exec = repo.executor();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
@@ -326,7 +326,7 @@ fn read_paths_are_literal_not_globs_a_filename_with_brackets_never_matches_a_sib
 }
 
 #[test]
-fn last_commits_log_diff_use_the_raw_repo_path_not_the_nfc_tree_path_value_r6b() {
+fn last_commits_log_diff_use_the_raw_repo_path_not_the_nfc_tree_path_value() {
     let repo = GitRepo::new();
     // NFD on disk, NFC TreePath: the provider must read on the raw on-disk repo path.
     // café, decomposed
@@ -398,7 +398,7 @@ fn diff_of_an_unknown_sha_surfaces_an_unknown_revision_exception_route_404_never
 // it as "no diff". A stand-in `git` whose `diff` exits 128 with an operational fatal (NOT a bad-object or
 // unknown-revision signature) proves the classification splits.
 #[test]
-fn diff_surfaces_an_operational_failure_as_a_plain_git_command_exception_not_unknown_revision_exception_p2()
+fn diff_surfaces_an_operational_failure_as_a_plain_git_command_exception_not_unknown_revision_exception()
  {
     let repo = GitRepo::new();
     let git = install_git(

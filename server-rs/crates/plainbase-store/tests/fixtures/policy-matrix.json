@@ -214,7 +214,7 @@
       ]
     },
     {
-      "name": "OFF mode (enforced=false) authorizes EVERY principal incl. Anonymous (the E1 short-circuit)",
+      "name": "OFF mode (enforced=false) authorizes anonymous and an ungranted human (the off-mode short-circuit)",
       "enforced": false,
       "grants": [],
       "agents": [],

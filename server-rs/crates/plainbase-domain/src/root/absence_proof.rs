@@ -22,7 +22,7 @@ use crate::service::PassStamps;
 ///
 ///  - **DISPLACEMENT** - we READ the file at (root, path) and it carries a DIFFERENT id (or none). Positive
 ///    evidence: the page is right in front of us. No proof needed; the displaced id is TOMBSTONED
-///    ([`RetiredBinding`]) in the same transaction as the new bind, so `/p/{root}/{oldId}` stays a 410 rather than
+///    ([`RetiredBinding`]) in the same transaction as the new bind, so `/p/{root}/{old_id}` stays a 410 rather than
 ///    becoming a 404.
 ///  - **CONTEST** - WITHIN one root, two pages resolve to the same id and BOTH are witnessed (the same id in two
 ///    DIFFERENT roots is legal and contests nothing). The PREVIOUSLY-BOUND path keeps the id (on first
@@ -176,9 +176,10 @@ pub struct BindingRef {
 }
 
 // Constructing an INFERRED absence proof outside the pass boundary re-opens the revoke-before-stamp bug class, so
-// production code mints them in exactly one place: AbsencePass. The mint signatures carry that rule: `epoch`,
-// `object_list` and `git` each require the absence pass's `PassStamps`, which only the pass can construct
-// (crates/plainbase-domain/tests/compile_fail holds the probes that watch the compiler refuse a forgery).
+// production code mints them in exactly one place: the absence pass (`service/index_builder/absence_pass.rs`). The
+// mint signatures carry that rule: `epoch`, `object_list` and `git` each require the absence pass's `PassStamps`,
+// which only the pass can construct (crates/plainbase-domain/tests/compile_fail holds the probes that watch the
+// compiler refuse a forgery).
 
 /// Why an [`AbsenceProof`] was not minted.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

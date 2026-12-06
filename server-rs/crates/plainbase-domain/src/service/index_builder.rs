@@ -744,7 +744,8 @@ impl IndexBuilder {
         Ok(())
     }
 
-    /// Publishes `durableRows - witnessed - retired` as limbo and derives the root-level serving hint.
+    /// Publishes as limbo the id-map bindings that root policy allows and this pass neither witnessed nor retired,
+    /// and derives the root-level serving hint.
     // An id-map failure propagates from `rebuild` after snapshot publication but before listeners run;
     // the rebuild caller handles it.
     fn publish_limbo(

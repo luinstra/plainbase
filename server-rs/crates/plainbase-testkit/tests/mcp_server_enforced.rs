@@ -273,7 +273,7 @@ fn with_revoked_propose_token(
 }
 
 #[test]
-fn existence_non_leak_via_revocation_a_known_and_an_unknown_read_both_return_the_identical_forbidden_error()
+fn after_revocation_a_known_and_an_unknown_page_read_get_the_identical_401_body()
 -> Result<(), BoxError> {
     with_revoked_propose_token(async |harness| {
         let bearer = &harness.propose_bearer;
@@ -301,7 +301,7 @@ fn existence_non_leak_via_revocation_a_known_and_an_unknown_read_both_return_the
 }
 
 #[test]
-fn revocation_mid_session_the_next_propose_change_is_denied_the_facade_re_reads_mode_of_live()
+fn after_revocation_the_next_propose_change_answers_401_before_an_mcp_handler_is_built()
 -> Result<(), BoxError> {
     with_revoked_propose_token(async |harness| {
         let args = propose_args(&harness.seed_page_id.to_string(), &harness.seed_base_hash);

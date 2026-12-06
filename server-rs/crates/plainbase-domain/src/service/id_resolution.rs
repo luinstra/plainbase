@@ -31,9 +31,10 @@ pub enum IdResolution {
 
 /// The id refuses to resolve to one root and the caller gave no `root` to disambiguate. Mapped, exactly like
 /// `RootUnavailable` and `AbsenceUnverified`, in the `guarded` funnel (REST 409 `ambiguous_page_id` with the candidate
-/// list) and the MCP catch funnel (an `ambiguousResult`); the permalink surfaces answer 300. `candidates` is the ranked
-/// registered-root list, so every consumer emits the SAME order. `has_retired_candidate` is the same domain flag as
-/// [`IdResolution::Ambiguous`] (no serialized key), so the mixed message can note a retired candidate.
+/// list) and the MCP catch funnel (an `ambiguous_page_id` tool result); the permalink surfaces answer 300.
+/// `candidates` is the ranked registered-root list, so every consumer emits the SAME order. `has_retired_candidate`
+/// is the same domain flag as [`IdResolution::Ambiguous`] (no serialized key), so the mixed message can note a
+/// retired candidate.
 // Read, mutating and proposal facades propagate this error to the transport mappings above.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmbiguousPageId {

@@ -266,7 +266,7 @@ fn conflict_status_compare_and_swap_write_a_never_indexed_path_deleted_on_both()
 }
 
 #[test]
-fn conflict_status_compare_and_swap_write_over_a_mirror_state_cache_miss_invalidated_entry_still_resolves_the_oracle_via_the_map_absent_read_back_seam_h()
+fn conflict_status_compare_and_swap_write_over_a_mirror_state_cache_miss_invalidated_entry_still_resolves_the_oracle_via_the_map_absent_read_back_seam()
  {
     for conflict_status in [409, 412] {
         let (hybrid, _root, oracle) = oracle_pair(conflict_status);
@@ -420,7 +420,7 @@ fn write_asset_exclusive_rejected_a_scan_skipped_dot_prefixed_asset_name_the_ora
 }
 
 #[test]
-fn q8a_cas_the_put_threw_ambiguously_but_did_not_land_etag_prior_unreadable_false() {
+fn cas_the_put_threw_ambiguously_but_did_not_land_etag_prior_unreadable_false() {
     let hybrid = HybridFixture::default();
     let path = path("q8a-not-landed.md");
     hybrid.seed_existing(&path, b"v1").unwrap();
@@ -442,7 +442,7 @@ fn q8a_cas_the_put_threw_ambiguously_but_did_not_land_etag_prior_unreadable_fals
 }
 
 #[test]
-fn q8a_cas_the_put_threw_ambiguously_but_did_land_our_own_bytes_written_apply_completes() {
+fn cas_the_put_threw_ambiguously_but_did_land_our_own_bytes_written_apply_completes() {
     let hybrid = HybridFixture::default();
     let path = path("q8a-landed.md");
     hybrid.seed_existing(&path, b"v1").unwrap();
@@ -464,7 +464,7 @@ fn q8a_cas_the_put_threw_ambiguously_but_did_land_our_own_bytes_written_apply_co
 }
 
 #[test]
-fn q8a_cas_the_put_threw_ambiguously_and_an_external_writers_bytes_are_what_the_bucket_now_holds_mismatch_the_external_bytes_healing_the_mirror()
+fn cas_the_put_threw_ambiguously_and_an_external_writers_bytes_are_what_the_bucket_now_holds_mismatch_the_external_bytes_healing_the_mirror()
  {
     let hybrid = HybridFixture::default();
     let path = path("q8a-external-winner.md");
@@ -489,8 +489,8 @@ fn q8a_cas_the_put_threw_ambiguously_and_an_external_writers_bytes_are_what_the_
 }
 
 #[test]
-fn q8a_cas_the_disambiguating_read_back_itself_fails_outcome_unknown_mark_retained_target_mutated_true()
- {
+fn cas_the_disambiguating_read_back_itself_fails_outcome_unknown_mark_retained_target_mutated_true()
+{
     let hybrid = HybridFixture::default();
     let path = path("q8a-unknown.md");
     hybrid.seed_existing(&path, b"v1").unwrap();
@@ -619,7 +619,7 @@ fn map_absent_cas_c_the_cache_miss_read_back_get_itself_throws_unreadable_target
 }
 
 #[test]
-fn q8b_post_stored_mirror_write_failure_entry_absent_mark_retained_unreadable_true_tagged_immediate_reconcile_heals_and_a_subsequent_honest_re_save_precondition_fails_never_a_lost_update()
+fn post_stored_mirror_write_failure_entry_absent_mark_retained_unreadable_true_tagged_immediate_reconcile_heals_and_a_subsequent_honest_re_save_precondition_fails_never_a_lost_update()
  {
     let hybrid = HybridFixture::default();
     let path = path("q8b-cas.md");
@@ -660,7 +660,7 @@ fn q8b_post_stored_mirror_write_failure_entry_absent_mark_retained_unreadable_tr
 }
 
 #[test]
-fn q8b_retry_honesty_end_to_end_a_client_retry_with_the_same_base_hash_after_a_mirror_apply_failure_heals_via_get_fails_the_base_compare_and_resolves_mismatch_current_bytes_the_clients_own_submitted_bytes_then_a_rebased_follow_up_save_no_ops_to_success()
+fn retry_honesty_a_same_base_hash_retry_after_a_mirror_apply_failure_reads_the_durable_bytes_gets_a_mismatch_carrying_the_clients_own_bytes_and_a_rebased_save_succeeds()
  {
     let hybrid = HybridFixture::default();
     let path = path("q8b-retry-honesty.md");
@@ -689,7 +689,7 @@ fn q8b_retry_honesty_end_to_end_a_client_retry_with_the_same_base_hash_after_a_m
 }
 
 #[test]
-fn blocking_3_a_mirror_read_io_exception_on_the_cas_state_hit_path_is_handled_typed_it_recovers_via_the_bucket_authority_instead_of_escaping_untyped_after_write_pipelines_write_ahead_dirty_mark()
+fn a_mirror_read_io_exception_on_the_cas_state_hit_path_is_handled_typed_it_recovers_via_the_bucket_authority_instead_of_escaping_untyped_after_write_pipelines_write_ahead_dirty_mark()
  {
     use std::os::unix::fs::PermissionsExt;
 
@@ -715,7 +715,7 @@ fn blocking_3_a_mirror_read_io_exception_on_the_cas_state_hit_path_is_handled_ty
 }
 
 #[test]
-fn blocking_q8b_where_both_the_mirror_write_and_the_subsequent_mirror_state_persist_fault_a_full_disk_still_returns_a_typed_unreadable_durable_but_unmirrored_target_mutated_true_never_an_escaped_500()
+fn where_both_the_mirror_write_and_the_subsequent_mirror_state_persist_fault_a_full_disk_still_returns_a_typed_unreadable_durable_but_unmirrored_target_mutated_true_never_an_escaped_500()
  {
     let hybrid = HybridFixture::default();
     let path = path("q8b-persist.md");

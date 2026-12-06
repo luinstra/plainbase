@@ -271,7 +271,7 @@ impl ProposalRead<'_> {
         Ok(ProposalSummaryRow {
             id: ProposalIdColumnAdapter::decode(&self.bytes("id")?).map_err(store_error)?,
             operation: ProposalOperation::value_of(&operation).ok_or_else(|| {
-                StoreError::new(format!("No enum constant ProposalOperation.{operation}"))
+                StoreError::new(format!("unknown ProposalOperation value '{operation}'"))
             })?,
             page_id: if self.value("page_id")? == ValueRef::Null {
                 None
@@ -284,7 +284,7 @@ impl ProposalRead<'_> {
             root: RootNameColumnAdapter::decode(&self.text("root")?).map_err(store_error)?,
             base_hash: self.optional_text("base_hash")?,
             status: ProposalStatus::value_of(&status).ok_or_else(|| {
-                StoreError::new(format!("No enum constant ProposalStatus.{status}"))
+                StoreError::new(format!("unknown ProposalStatus value '{status}'"))
             })?,
             rationale: self.text("rationale")?,
             author_issuer: self.text("author_issuer")?,
@@ -443,8 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_insert_lands_the_current_primary_root_docs_the_domain_row_stays_root_blind_until_c4()
-    {
+    fn a_fresh_insert_stores_the_current_primary_root_docs() {
         let (_file, repo) = repo();
         repo.insert(row()).unwrap();
         let count: i64 = repo
@@ -954,8 +953,8 @@ mod tests {
         assert_eq!(cases.split_terminator('\n').count(), 6);
         // The first two rows are the enum names.
         let messages = [
-            "No enum constant ProposalOperation.edit",
-            "No enum constant ProposalStatus.pending",
+            "unknown ProposalOperation value 'edit'",
+            "unknown ProposalStatus value 'pending'",
         ];
         for (index, sql) in cases.split_terminator('\n').enumerate() {
             let (_file, repo) = repo();

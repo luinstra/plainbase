@@ -30,7 +30,7 @@ pub trait MutatingFacade: Send + Sync {
     }
 
     /// EDIT: `PolicyService::check_edit` FIRST (audited: a denied save writes the denied-EDIT row BEFORE any read), THEN
-    /// the snapshot resolution + the PB-WRITE-1 id-tamper validation + `WritePipeline.write(grant, ...)`, all inside the
+    /// the snapshot resolution + the PB-WRITE-1 id-tamper validation + `WritePipeline::write`, all inside the
     /// facade so the route NEVER does a read-check ahead of the audited edit-check. The route hands the RAW
     /// [`SaveRequest`] (id + base_hash + the exact submitted bytes); the facade resolves the page's current path from the
     /// snapshot internally and returns a [`SaveResult`] the route maps to status (a denied edit makes the facade fail
@@ -63,7 +63,7 @@ pub trait MutatingFacade: Send + Sync {
 
     /// EDIT: the WHOLE asset write under one check: resolve the page's folder from the snapshot, the stale-page recheck,
     /// the no-clobber `ContentStore::write_asset_exclusive(grant, ...)`, and (on a fresh or orphan write) the post-write
-    /// `IndexBuilder.rebuild()` that makes the asset reachable. Returns an [`AssetWriteOutcome`] the route maps to status.
+    /// `IndexBuilder::rebuild` that makes the asset reachable. Returns an [`AssetWriteOutcome`] the route maps to status.
     /// All raw-mutator and snapshot access stays INSIDE the facade impl. `filename` is the route-validated single segment
     /// (the facade composes the path), and `hasher` is the frozen content hash.
     ///

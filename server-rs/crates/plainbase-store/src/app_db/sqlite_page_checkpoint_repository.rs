@@ -56,7 +56,7 @@ impl PageCheckpointRepository for SqlitePageCheckpointRepository {
                 // Logged after the connection is back in the pool.
                 tracing::warn!(
                     error = %error_chain(&failure),
-                    "page_checkpoint unreadable; continuing without down-time move aliases (advisory, §B3)"
+                    "page_checkpoint unreadable; continuing without down-time move aliases (advisory)"
                 );
                 IndexMap::new()
             }
@@ -126,7 +126,7 @@ mod tests {
         "/tests/fixtures/pages/checkpoint-corrupt.sql"
     ));
     const UNREADABLE: &str =
-        "page_checkpoint unreadable; continuing without down-time move aliases (advisory, §B3)";
+        "page_checkpoint unreadable; continuing without down-time move aliases (advisory)";
 
     fn with_repo(block: impl FnOnce(&SqlitePageCheckpointRepository)) {
         let file = DatabaseFile::copy_of_schema();
@@ -207,8 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn r18_replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id()
-    {
+    fn replace_from_retains_a_down_roots_root_id_checkpoint_when_a_live_root_holds_the_same_id() {
         with_repo(|adapter| {
             let repo: &dyn PageCheckpointRepository = adapter;
             // Root `main` is down this pass; a prior publish left its checkpoint row for the shared id X.
@@ -249,8 +248,8 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_root_name_degrades_load_to_the_empty_checkpoint_b3_advisory_never_a_startup_failure()
-     {
+    fn a_corrupt_root_name_degrades_load_to_the_empty_checkpoint_advisory_never_a_startup_failure()
+    {
         with_repo(|repo| {
             repo.replace(&IndexMap::from([(
                 rooted(main(), id_a()),

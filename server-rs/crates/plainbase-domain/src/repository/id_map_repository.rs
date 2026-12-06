@@ -27,7 +27,7 @@ use crate::root::{BindingRef, RetiredBinding, RootName, RootedPageId, RootedPath
 ///
 /// The three legal retirements, and only the third is an absence claim:
 ///  - **DISPLACEMENT** ([`bind`](Self::bind)): the file at (root, path) now carries a DIFFERENT id. The displaced id is
-///    tombstoned in the SAME transaction as the new bind: `/p/{root}/{oldId}` stays a 410, never a 404.
+///    tombstoned in the SAME transaction as the new bind: `/p/{root}/{old_id}` stays a 410, never a 404.
 ///  - **CONTEST** (WITHIN one root; per-root identity dissolved the cross-root transfer, ADR-0012): two paths under the
 ///    same root claim one id. The previously-bound path keeps the id and the other reassigns, and registry rank plays NO
 ///    part, because every page in a root shares that root's rank. First-detection order matters only when neither path
@@ -48,13 +48,14 @@ pub trait IdMapRepository: Send + Sync {
     /// The binding for `path`, or `None` when the rooted path is unmapped.
     fn find(&self, path: &RootedPath) -> Result<Option<IdBinding>, StoreError>;
 
-    /// Every root holding a LIVE binding for `id`: the bare-id resolver's durable claimant list. `UNIQUE(id, root)`
-    /// legalizes the same id in several roots, so this is 0..N names, one per root holding it live; the
-    /// One/Ambiguous/None contract classifies the count.
+    /// Every root holding a LIVE binding for `id`. `UNIQUE(id, root)` legalizes the same id in several roots, so this
+    /// is 0..N names, one per root holding it live. The bare-id resolver does not call this: it reads live claimants
+    /// from [`claimant_state`](Self::claimant_state).
     // IdMap.sq `selectRootsHoldingId` has no ORDER BY, so the order is SQLite's scan order, not a contract.
     fn roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
-    /// Every root holding a TOMBSTONE for `id`: the retired-claimant list behind the permalink 410 arm.
+    /// Every root holding a TOMBSTONE for `id`. The permalink 410 arm does not call this: it reads tombstones from
+    /// [`claimant_state`](Self::claimant_state).
     // IdMap.sq `selectRetiredRootsHoldingId` has no ORDER BY.
     fn retired_roots_holding_id(&self, id: PageId) -> Result<Vec<RootName>, StoreError>;
 
@@ -62,7 +63,7 @@ pub trait IdMapRepository: Send + Sync {
     fn retired_at(&self, root: &RootName, id: PageId)
     -> Result<Option<RetiredBinding>, StoreError>;
 
-    /// The binding for `id` WITHIN `root`, or `None`: the root-scoped `ownerOf` seam.
+    /// The binding for `id` WITHIN `root`, or `None`: the root-scoped `owner_of` seam.
     fn binding_in_root(&self, root: &RootName, id: PageId)
     -> Result<Option<IdBinding>, StoreError>;
 
@@ -376,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unscanned_roots_binding_is_non_supersedable_however_the_two_roots_rank_d_c4_10() {
+    fn an_unscanned_roots_binding_is_non_supersedable_however_the_two_roots_rank() {
         assert!(!supersession().may_displace(&binding(extra(), page(), true)));
     }
 
@@ -411,7 +412,7 @@ mod tests {
     // deliberately, when they took the root out of `roots {}`. It must stay sweepable or the resolver and this gate
     // would disagree, and a live claimant would be denied an id that nobody is holding.
     #[test]
-    fn a_detached_roots_binding_is_sweepable_the_operator_already_made_the_claim_by_removing_the_root_d2()
+    fn a_detached_roots_binding_is_sweepable_the_operator_already_made_the_claim_by_removing_the_root()
      {
         assert!(supersession().may_displace(&binding(gone(), page(), true)));
     }

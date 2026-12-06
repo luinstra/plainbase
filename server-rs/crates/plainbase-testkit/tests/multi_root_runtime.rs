@@ -536,7 +536,7 @@ fn seed_page(root: &Path, relative_path: &str, title: &str) -> TestResult {
 }
 
 #[test]
-fn both_roots_serve_pages_tree_entries_in_d7_order_and_cross_root_search_hits() -> TestResult {
+fn both_roots_serve_pages_tree_entries_in_rank_order_and_cross_root_search_hits() -> TestResult {
     with_two_root_runtime(Default::default(), async |router, _, _| {
         assert_eq!(
             get(&router, "/api/v1/pages/by-path/docs/guides/deploy")

@@ -252,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn disabled_between_the_verify_and_the_txn_re_read_disabled_no_session_b2a()
+    fn disabled_between_the_verify_and_the_txn_re_read_disabled_no_session()
     -> Result<(), UserInsertError> {
         // The initial find_by_username sees the user enabled (the verify window opens); the in-transaction re-read sees
         // it disabled: login aborts WITHOUT minting. This is the unit-level shape of the disable-during-login race.

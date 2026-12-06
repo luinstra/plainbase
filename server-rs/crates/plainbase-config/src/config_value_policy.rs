@@ -831,7 +831,7 @@ mod tests {
             .collect()
     }
 
-    /// The oracle's `globConfig`: "<roots>;<primary globs>;<by-root>", roots as "name:T|F" by ',', globs by ',',
+    /// From an oracle dump spec: "<roots>;<primary globs>;<by-root>", roots as "name:T|F" by ',', globs by ',',
     /// by-root entries as "name=glob,glob" by '|'.
     fn glob_config(spec: &str) -> PlainbaseConfig {
         let mut parts = spec.split(';');

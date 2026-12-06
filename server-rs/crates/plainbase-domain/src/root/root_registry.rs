@@ -56,7 +56,7 @@ impl RootRegistry {
     /// instances is deliberate, since `Root` is a value type and identity would pin callers to the snapshot's
     /// object for no gain.
     ///
-    /// Exists for the wire projection (`TreeJsonCache` emits `RootTreeDto.primary`), which must report
+    /// Exists for the wire projection (`TreeJsonCache` fills the `primary` field of `RootTreeDto`), which must report
     /// primary-ness and cannot use the remedy the `root_wiring_architecture` tests prescribe for primary checks:
     /// `once(primary).chain(extras)` reorders the roots, and those tests ban that. So the projection asks the model
     /// instead.
@@ -223,8 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn extras_is_a_partition_of_roots_in_d7_order_never_a_reordering_primary_keeps_its_declared_rank()
-     {
+    fn extras_is_the_registry_order_minus_the_primary_which_keeps_its_rank() {
         let registry = RootRegistry::of(vec![root("zeta"), root("docs"), root("alpha")]).unwrap();
         assert_eq!(
             names(&registry.extras().collect::<Vec<_>>()),

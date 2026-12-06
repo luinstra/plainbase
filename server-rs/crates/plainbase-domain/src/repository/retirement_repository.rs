@@ -161,7 +161,7 @@ pub trait RetirementRepository: Send + Sync {
     ///    revoke the proof that would have reaped the page it just re-created WITHOUT collapsing the root's epoch; that
     ///    is the whole point of the second stamp being orthogonal.
     ///  - an AVAILABILITY mark. `RootAvailability::mark_unavailable` publishes the mark and nothing else. For the
-    ///    watcher-driven losses the watcher reports the break FIRST (`WATCHER_DIED` before `onFailure`, `ROOT_LOST`)
+    ///    watcher-driven losses the watcher reports the break FIRST (`WATCHER_DIED` before `on_failure`, `ROOT_LOST`)
     ///    and the break revokes. A probe-discovered loss may move neither token, but its sticky unavailable mark is
     ///    read by `apply_proofs`'s live `unavailable_now` closure (index_builder.rs), even if the filesystem returns.
     ///    A mark visible at that in-transaction read rejects the inferred proof; an unseen loss or a later mark is not

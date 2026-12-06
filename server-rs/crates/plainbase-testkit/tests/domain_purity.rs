@@ -97,7 +97,7 @@ fn import_matcher_allows_grouped_path_value_imports() {
 }
 
 #[test]
-fn the_scan_actually_sees_the_domain_tree_anti_vacuous_floor_s1_files_included() {
+fn the_scan_actually_sees_the_domain_tree_anti_vacuous_floor_files_included() {
     let files = domain_files();
     assert!(files.len() > 20);
     for expected in [

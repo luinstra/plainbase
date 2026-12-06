@@ -248,7 +248,7 @@ fn edit_conflict_a_stale_if_match_is_409_content_changed_with_current_byte_ident
 }
 
 #[test]
-fn retry_honesty_composed_rest_object_backend_after_the_clients_own_write_is_durable_at_the_bucket_but_the_mirror_is_behind_the_post_q8b_state_a_stale_base_hash_retry_surfaces_a_409_whose_current_content_the_clients_own_durable_submission_not_the_stale_mirror_bytes()
+fn retry_honesty_composed_rest_object_backend_after_the_clients_own_write_is_durable_at_the_bucket_but_the_mirror_is_behind_a_stale_base_hash_retry_surfaces_a_409_whose_current_content_the_clients_own_durable_submission_not_the_stale_mirror_bytes()
 -> Result<(), BoxError> {
     edit_test(async |client, harness, bucket| {
         let original = harness.disk_bytes(DEPLOY_GUIDE)?;

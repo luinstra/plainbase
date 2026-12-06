@@ -159,7 +159,7 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
 
 fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
     AgentMode::value_of(name)
-        .ok_or_else(|| StoreError::new(format!("No enum constant AgentMode.{name}")))
+        .ok_or_else(|| StoreError::new(format!("unknown AgentMode value '{name}'")))
 }
 
 pub(crate) use super::rows::{
@@ -424,7 +424,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        let message = "No enum constant AgentMode.read_only";
+        let message = "unknown AgentMode value 'read_only'";
         assert_eq!(repo.find_by_id("abc").err().unwrap().to_string(), message);
         assert_eq!(
             repo.mode_of("abc", instant(0)).unwrap_err().to_string(),

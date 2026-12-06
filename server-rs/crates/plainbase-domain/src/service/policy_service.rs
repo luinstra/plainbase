@@ -487,9 +487,8 @@ impl PolicyService {
     ///  - an agent: its token `mode` mapped onto the role axis (READ_ONLY to VIEWER; PROPOSE and COMMIT to EDITOR, which
     ///    grants both the EDIT and CREATE capability; the propose-vs-direct-commit ENFORCEMENT lives in the guarded
     ///    mutating facade via the `agentDirectCommit.globs` gate). `mode_of` re-checks the active predicate (not
-    ///    revoked, not expired) at the clock's now on EVERY call: a REST request re-authenticates its bearer per call,
-    ///    but a LIVE MCP SSE session authenticates once at connect and reuses the captured agent, so a token revoked or
-    ///    expired mid-session resolves to no mode and is denied on the next call.
+    ///    revoked, not expired) at the clock's now on EVERY call, so a token revoked or expired after REST or MCP
+    ///    authenticated the bearer has no active mode and no role, and an enforcing gate denies on that.
     ///  - `Anonymous`: `None`, so deny.
     fn role_for(&self, principal: &Principal) -> Result<Option<Role>, StoreError> {
         Ok(match principal {
@@ -1615,7 +1614,7 @@ mod tests {
     }
 
     #[test]
-    fn off_mode_enforced_false_authorizes_every_principal_incl_anonymous_the_e1_short_circuit() {
+    fn off_mode_enforced_false_lets_anonymous_and_an_ungranted_human_approve() {
         let world = World::new();
         let policy = world.policy(&serial_ids(), false);
         // No failure: off mode opens the choke point (exactly why an enforced matrix test is mandatory).

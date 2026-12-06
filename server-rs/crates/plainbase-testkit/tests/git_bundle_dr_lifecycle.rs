@@ -306,8 +306,7 @@ fn start_close(
 // ships once through the stand-in's second `bundle create`. The executor drains its pipes on the calling thread, so
 // there are no helper threads to observe.
 #[test]
-fn g4_interrupted_real_ship_retains_both_shared_locks_and_history_bundle_until_helper_confirmation()
-{
+fn interrupted_real_ship_retains_both_shared_locks_and_history_bundle_until_helper_confirmation() {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
     let locks = GitRepoLocks::default();
@@ -549,7 +548,7 @@ impl ShipDispatcher for HeldWorker {
 // upload's checks observe the final flush waiting for the worker's end. The final flush's upload fails, which only
 // warns, so the alarm's failure stays close's primary: a final flush failure never enters close's result.
 #[test]
-fn g4_final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression() {
+fn final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression() {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
     let data_dir = harness
@@ -678,7 +677,7 @@ fn g4_final_ship_error_retains_a_distinct_alarm_failure_without_self_suppression
 }
 
 #[test]
-fn hole_b_concurrent_ships_and_a_close_flush_racing_them_never_corrupt_the_shipped_bundle() {
+fn concurrent_ships_and_a_close_flush_racing_them_never_corrupt_the_shipped_bundle() {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
     let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);

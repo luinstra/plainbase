@@ -73,9 +73,9 @@ pub enum SelectionError {
     Matcher(#[from] KmpMatcherError),
     #[error(transparent)]
     Capture(#[from] QuoteCaptureError),
-    #[error("List is empty.")]
+    #[error("the matcher kept no occurrence of the quote")]
     EmptyOccurrences,
-    #[error("List has more than one element.")]
+    #[error("the matcher kept more than one occurrence of the quote")]
     MultipleOccurrences,
 }
 
@@ -567,10 +567,13 @@ mod tests {
         assert_eq!(single(&[7]), Ok(7));
         assert_eq!(single(&[]), Err(SelectionError::EmptyOccurrences));
         assert_eq!(single(&[7, 9]), Err(SelectionError::MultipleOccurrences));
-        assert_eq!(single(&[]).unwrap_err().to_string(), "List is empty.");
+        assert_eq!(
+            single(&[]).unwrap_err().to_string(),
+            "the matcher kept no occurrence of the quote"
+        );
         assert_eq!(
             single(&[7, 9]).unwrap_err().to_string(),
-            "List has more than one element."
+            "the matcher kept more than one occurrence of the quote"
         );
     }
 

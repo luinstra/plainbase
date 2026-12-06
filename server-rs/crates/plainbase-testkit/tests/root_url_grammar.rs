@@ -194,7 +194,7 @@ fn by_path_requires_the_root_segment_a_bare_known_root_is_a_404_miss_not_a_400()
 }
 
 #[test]
-fn an_extra_registry_root_is_never_treated_as_a_legacy_segment_its_url_space_misses_cleanly_d12_d_c3_4()
+fn an_extra_registry_root_is_never_treated_as_a_legacy_segment_its_url_space_misses_cleanly()
 -> Result<(), BoxError> {
     with_temp_tree(
         |root| {

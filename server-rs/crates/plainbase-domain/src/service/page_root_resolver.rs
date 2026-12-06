@@ -28,8 +28,10 @@ use crate::service::{IdResolution, ProposalGuard, ServiceError};
 /// root. This retires the old "the hot path never touches the DB" promise for the BARE path: every bare resolution pays
 /// ONE indexed point-SELECT. The CANONICAL `/p/{root}/{id}` and `?root=`-present read paths stay snapshot-first-hot - a
 /// pinned READ is coherent-stale on a hit, no durable check - so the canonical-hot property is preserved there. A
-/// rooted-miss 410 also pays a `roots_holding_id` point-SELECT to find live alternate holders. That cost is limited to
-/// the cold retired path because a present read returns before the tombstone arm.
+/// pinned miss on a registered root pays a [`binds_live`](PageRootResolver::binds_live) point read. A REST id read
+/// decides its miss from that read alone and never answers 410; a PERMALINK miss (`permalink_at`) that the
+/// availability and absence gates let through then also pays a [`claimants`](PageRootResolver::claimants) read for
+/// the tombstone and live alternate holders, whether it ends 410 or 404.
 /// [`PageRootResolver::status_of`] takes an availability `Snapshot` PARAMETER rather than reading the holder itself: a
 /// caller threads ONE availability read through ONE decision, and a service that reached for the holder mid-decision
 /// would silently mint a second read that could disagree with the first. [`PageRootResolver::resolve_pinned`] takes no
@@ -592,8 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn count_is_unconditional_two_durable_claimants_ambiguous_ranked_in_d7_order_never_collapsed_by_a_snapshot()
-     {
+    fn two_durable_claimants_resolve_ambiguous_in_registry_rank_order() {
         // docs and notes both hold it, as UNIQUE(id, root) permits. Snapshot presence is irrelevant: the resolver
         // reads only the durable claimants.
         let resolution = with_resolver(vec![root_name("notes"), RootName::PRIMARY])

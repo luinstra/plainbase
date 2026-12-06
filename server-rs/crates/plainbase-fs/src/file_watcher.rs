@@ -350,7 +350,7 @@ impl FileWatcher {
             let root = declared.canonicalize().unwrap_or(declared.clone());
             for dir in &exclusions {
                 profile.content(|| tracing::warn!(
-                    "{} is nested inside the content root {}: excluded from the watch \u{2014} changes under it never trigger rebuilds (DATA_DIR-in-CONTENT_DIR policy, \u{a7}B1)",
+                    "{} is nested inside the content root {}: excluded from the watch, so changes under it never trigger rebuilds (DATA_DIR-in-CONTENT_DIR policy)",
                     dir.display(),
                     declared.display()
                 ));
@@ -1549,7 +1549,7 @@ pub(crate) mod tests {
             (
                 tracing::Level::WARN,
                 format!(
-                    "{} is nested inside the content root {}: excluded from the watch \u{2014} changes under it never trigger rebuilds (DATA_DIR-in-CONTENT_DIR policy, \u{a7}B1)",
+                    "{} is nested inside the content root {}: excluded from the watch, so changes under it never trigger rebuilds (DATA_DIR-in-CONTENT_DIR policy)",
                     alias.join("data").display(),
                     alias.display()
                 )
@@ -2808,7 +2808,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_cancelled_key_over_a_deleted_directory_is_no_gap_one_over_a_directory_still_standing_is_c2()
+    fn a_cancelled_key_over_a_deleted_directory_is_no_gap_one_over_a_directory_still_standing_is_a_gap()
      {
         let root = tempfile::tempdir().unwrap();
         let standing = root.path().join("still-here");

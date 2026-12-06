@@ -102,11 +102,11 @@ fn constant_comparison_ledger() -> BTreeMap<String, usize> {
 }
 
 // `is_primary` answers the Tier-1 question through the MODEL, which is legitimate for a projection and is why the tree
-// JSON cache may emit `RootTreeDto.primary`. But it is also a per-root boolean, so `if registry.is_primary(root) { .. }
-// else { .. }` re-spells the `HistoryModule` arm in a shape Tier 1 cannot see: its patterns need a qualified
-// `.primary().name` receiver and this call has none. The capability therefore carries the same LEDGER discipline as the
-// Tier-2 constant: allowed where recorded, at an exact count, and a new caller has to come here and say why. The
-// DEFINITION is excluded; only call sites are counted.
+// JSON cache may fill the `primary` field of `RootTreeDto`. But it is also a per-root boolean, so
+// `if registry.is_primary(root) { .. } else { .. }` re-spells the `HistoryModule` arm in a shape Tier 1 cannot see: its
+// patterns need a qualified `.primary().name` receiver and this call has none. The capability therefore carries the
+// same LEDGER discipline as the Tier-2 constant: allowed where recorded, at an exact count, and a new caller has to
+// come here and say why. The DEFINITION is excluded; only call sites are counted.
 static IS_PRIMARY_CALL: LazyLock<Regex> = LazyLock::new(|| regex(r"\bis_primary\s*\("));
 static IS_PRIMARY_DEFINITION: LazyLock<Regex> = LazyLock::new(|| regex(r"\bfn\s+is_primary\s*\("));
 

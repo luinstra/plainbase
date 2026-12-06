@@ -843,7 +843,7 @@ impl fmt::Display for BootGateError {
             Self::Refused => f.write_str("serve refused"),
             Self::LocalOnly => f.write_str(
                 "the boot gate runs LOCAL-only: an object-mode candidate carries a [roots] table and is refused at LOAD, \
-                 so it can never reach here (C5 D-C5-17.2)",
+                 so it can never reach here",
             ),
         }
     }
@@ -2602,7 +2602,7 @@ mod tests {
     }
 
     #[test]
-    fn object_mode_no_op_history_every_c4_era_object_boot_the_warn_fires_naming_the_exposure() {
+    fn object_mode_with_a_no_op_history_provider_gets_the_exact_git_disabled_warning() {
         let warning =
             object_mode_git_disabled_warning(&object_config(), &NoOpHistoryProvider).unwrap();
 

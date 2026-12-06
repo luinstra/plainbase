@@ -258,7 +258,7 @@ impl SessionRepository for FailingScope<'_> {
 }
 
 #[test]
-fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old_sessions_survive_b2b_on_sqlite()
+fn change_password_rolls_both_writes_back_when_revoke_fails_the_old_hash_the_old_sessions_survive_on_sqlite()
 -> Result<(), StoreError> {
     let fixture = AppFixture::new()?;
     let db = &fixture.db;
@@ -364,7 +364,7 @@ fn a_disable_revoke_committed_during_the_verify_window_leaves_no_valid_session_f
         let login_thread = scope.spawn(|| login.login("alice", &units("pw")));
         blocking.entered.wait(); // the login is now parked inside verify, user still enabled
         // Commit the disable and revoke entirely INSIDE the verify window (the adversary
-        // GuardedAdminFacade.disableUser shape: set_disabled and revoke_all_for_user, atomic).
+        // `GuardedAdminFacade::disable_user` shape: set_disabled and revoke_all_for_user, atomic).
         // A bare call here is refused on the transaction's thread, so both writes go through the scope.
         let adversary = transactions.in_transaction(|uow| {
             uow.users()

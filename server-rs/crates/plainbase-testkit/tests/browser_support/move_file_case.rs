@@ -22,8 +22,7 @@ const PAGES: &str = include_str!(concat!(
     "/tests/fixtures/move-file-integration/pages.json"
 ));
 
-pub fn master_criterion_a_materialized_id_survives_a_file_move_across_a_rescan()
--> Result<(), BoxError> {
+pub fn a_materialized_id_survives_a_file_move_across_a_rescan() -> Result<(), BoxError> {
     with_temp_tree(
         |root| {
             let pages: Vec<(String, String)> = serde_json::from_str(PAGES)?;

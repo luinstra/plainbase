@@ -655,8 +655,8 @@ impl WritePipeline {
             ContentRead::AbsenceUnknown | ContentRead::ConfirmedAbsent => {
                 tracing::warn!(
                     "dirty page {} is not on disk under a live root '{root}'; leaving it journaled. Nothing but an \
-                     absence PROOF may destroy an interrupted save's recovery record, and in C0 there is no proof \
-                     source - if the page really was deleted, the row is cleared when one arrives.",
+                     absence PROOF may destroy an interrupted save's recovery record: if the page really was \
+                     deleted, the row is cleared when a proof arrives.",
                     page.path.path.value()
                 );
                 Ok(())
