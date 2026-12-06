@@ -116,8 +116,8 @@ mod tests {
         assert!(fm.strings("missing").is_empty());
     }
 
-    /// The `Frontmatter` half of SectionSplitterPropertyTest's scalar-or-list collapse test, with its
-    /// inputs. The full test, through `SectionSplitter`, lives in `service/section_splitter.rs`.
+    /// The `Frontmatter` half of the scalar-or-list collapse test, with its inputs. The full test,
+    /// through `SectionSplitter`, lives in `service/section_splitter.rs`.
     #[test]
     fn a_scalar_tags_aliases_value_reads_as_a_one_item_list() {
         let fm = Frontmatter {

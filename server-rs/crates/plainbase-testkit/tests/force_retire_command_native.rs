@@ -63,8 +63,7 @@ fn retire_args(id: PageId) -> [OsString; 3] {
 }
 
 #[test]
-fn force_retire_reaps_a_live_binding_into_retired_binding_in_image()
--> Result<(), CommandFixtureError> {
+fn force_retire_reaps_a_live_binding_into_retired_binding() -> Result<(), CommandFixtureError> {
     with_seeded_extra(|config, path, id| {
         let output = CommandOutputFixture::default();
         assert_eq!(
@@ -123,7 +122,7 @@ fn force_retire_un_wedges_the_id_a_fresh_resolver_over_the_same_file_reads_it_as
 }
 
 #[test]
-fn force_retire_refuses_a_same_id_re_bind_before_the_binding_lookup_in_image()
+fn force_retire_refuses_a_same_id_re_bind_before_the_binding_lookup()
 -> Result<(), CommandFixtureError> {
     with_seeded_extra(|config, path, id| {
         let output = CommandOutputFixture::default();

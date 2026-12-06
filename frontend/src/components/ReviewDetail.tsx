@@ -18,7 +18,7 @@ import { RetainedReadNotice } from "./RetainedReadNotice";
  * VERBATIM (the client NEVER re-derives it, §0.13(i)) + the drift banner + the approve/reject/rebase actions.
  *
  * F8 (no client capability signal): `SessionResponse` carries no role/capability, so there is NO hard
- * approve gate — any authenticated reader opens this view (list/get need only `checkRead`). An approve/reject/
+ * approve gate: any authenticated reader opens this view (list/get need only `check_read`). An approve/reject/
  * rebase 403 flips the no-access state (the `Admin.tsx` precedent); the server stays authoritative. The action
  * buttons are disabled per the F3 drift rules, NOT per a client-side capability probe.
  */

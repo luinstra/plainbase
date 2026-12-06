@@ -155,7 +155,7 @@ fn the_committed_blob_is_the_hook_bytes_when_disk_bytes_differ_poison() {
 // commit, the failing-pre-commit-hook skip, the SHA-from-commit-tree guarantee and idempotent recovery re-commits.
 
 #[test]
-fn commit_records_configured_author_and_committer_jgit_oracle() {
+fn commit_records_configured_author_and_committer_git_oracle() {
     let repo = GitRepo::new();
     let author = CommitIdentity {
         name: "Alice Author".to_owned(),

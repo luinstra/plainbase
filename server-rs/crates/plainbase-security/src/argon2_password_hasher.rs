@@ -135,7 +135,7 @@ impl Argon2PasswordHasher {
             phc.hash.len(),
         )
         .map_err(password_hash_failure)?;
-        // Like Bouncy Castle's constantTimeAreEqual, compare the full digest without a data-dependent exit.
+        // Compare the full digest in constant time, without a data-dependent exit.
         Ok(bool::from(phc.hash.ct_eq(&actual[..])))
     }
 }

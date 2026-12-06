@@ -407,7 +407,7 @@ describe("W6 new-page creation", () => {
     fireEvent.click(view.container.querySelector<HTMLButtonElement>("[data-pb-new-create]")!);
 
     // (b) The POST submits the trailing slash STRIPPED — preview and submit agree, so the server
-    // accepts the path the preview promised (`TreePath.of("guides/")` would otherwise reject).
+    // accepts the path the preview promised (`TreePath::of("guides/")` would otherwise reject).
     const post = await waitFor(() => {
       const call = fetchSpy.mock.calls.find(([, init]) => init?.method === "POST");
       expect(call).not.toBeUndefined();

@@ -1,6 +1,6 @@
 # PB-LINK-1 golden corpus — internal link resolution (§A2).
 # NOT YET FROZEN — chunk-2 free-correction window. Rows 1-29 transcribed from the §A2 golden table
-# BEFORE any flexmark code existed (anti-circularity); rows 30-31 added in the free window from the
+# BEFORE any renderer code existed (anti-circularity); rows 30-31 added in the free window from the
 # amended §A2 (B2 asset-query preservation, B3 undecodable-fragment -> broken_malformed), authored
 # from the SPEC then validated by the contract-smoke spike. URLs use §A4 canonical-URL construction over
 # the fixture tree, computed by the stub PageIndexView in the test (no _folder.yaml slug
@@ -17,7 +17,7 @@
 #              passed-through value. For broken_case_mismatch: the candidate path hint.
 #              For other broken classes: empty (a single literal `-`).
 #
-# Multi-root C3 amendment (2026-07-11, ADR-0011 D3, recorded in ForeverApiGoldenSuite): every
+# Multi-root C3 amendment (2026-07-11, ADR-0011 D3, recorded in Plainbase 0.7's forever-API golden suite): every
 # emitted /docs/... and /assets/... URL VALUE gained the root segment (/docs/..., matching
 # production emission); outcomes and all non-URL columns unchanged.
 #

@@ -78,8 +78,7 @@ pub fn provider_over(exec: GitExecutor, work_tree: &Path, home: &Path) -> GitCli
     ProviderOver::default().build(exec, work_tree, home)
 }
 
-/// A provider built with the constructor as the native suites do: the default identity, the 1780272000 clock and no
-/// maintenance.
+/// A provider built directly with the constructor: the default identity, the 1780272000 clock and no maintenance.
 pub fn native_provider(exec: GitExecutor, work_tree: &Path, home: &Path) -> GitCliHistoryProvider {
     GitCliHistoryProvider::new(
         exec,

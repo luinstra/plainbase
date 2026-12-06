@@ -1337,12 +1337,6 @@ mod pipeline_tests {
         assert_eq!(capture.fields().selection, AnchorSelection::Snapped);
         assert!(capture.fields().quote.ends_with("\r\n"));
     }
-
-    #[test]
-    fn rendered_block_offsets_narrow_multibyte_selection() {
-        // Rust runs the same byte-selection path natively, without a separate image runner.
-        rendered_block_offsets_narrow_a_multibyte_selection();
-    }
 }
 
 fn slices<'a>(source: &'a str, page: &RenderedPage, kind: SourceBlockKind) -> Vec<&'a str> {

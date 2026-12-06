@@ -140,7 +140,7 @@ function documentedSpaces(markdown: string): string[] {
 }
 
 function byteCap(source: string): number {
-  const value = source.match(/CAP = ([\d_]+)/)?.[1];
+  const value = source.match(/\bconst MAX_STYLESHEET_BYTES: usize = ([\d_]+);/)?.[1];
   if (value === undefined) throw new Error("Missing stylesheet byte cap");
   return Number(value.replaceAll("_", ""));
 }
@@ -174,10 +174,20 @@ function configurationDifferences(configuration: string, markdown: string): Diff
   return differences;
 }
 
+// Every line of the `match` in `TintedFailureKind::name` must be a one-line arm returning a plain string literal;
+// any other form (a constant, a raw string, a block) fails here rather than dropping out of the comparison.
 function schemeReasons(source: string): string[] {
-  const body = source.match(/\benum class TintedFailureKind\s*\{([^}]*)\}/)?.[1];
-  if (body === undefined) throw new Error("Missing scheme failure enum");
-  return [...body.matchAll(/\b[A-Z][A-Z_]+\b/g)].map((match) => match[0]);
+  const impl = source.match(/^impl TintedFailureKind \{\n([\s\S]*?)^\}/m)?.[1];
+  const body = impl?.match(/\bfn name\(self\)[^{]*\{\s*match self \{\n([\s\S]*?)^\s*\}$/m)?.[1];
+  if (body === undefined) throw new Error("Missing the scheme failure reason match in TintedFailureKind::name");
+  const lines = body.split("\n").map((line) => line.trim()).filter((line) => line !== "" && !line.startsWith("//"));
+  const reasons = lines.map((line) => {
+    const reason = line.match(/^Self::\w+ => "([^"\\]*)",$/)?.[1];
+    if (reason === undefined) throw new Error(`Scheme failure reason arm is not a plain string literal: ${line}`);
+    return reason;
+  });
+  if (reasons.length === 0) throw new Error("TintedFailureKind::name has no reason arms");
+  return reasons;
 }
 
 function documentedSchemeReasons(markdown: string): string[] {
@@ -197,18 +207,6 @@ function rejectedFormDifferences(markdown: string, classes: RejectedForm[]): Dif
     }
   });
   return differences;
-}
-
-function leafPattern(source: string): string {
-  const directory = source.match(/\bconst val THEMES_DIRECTORY = "([^"]+)"/)?.[1];
-  const expression = source.match(/\bLEAF = Regex\("([^"]+)"\)/)?.[1];
-  if (directory === undefined || expression === undefined) throw new Error("Missing theme leaf grammar");
-  return expression.replaceAll("$THEMES_DIRECTORY", directory).replaceAll("\\\\", "\\");
-}
-
-function configurationLeafDifferences(configuration: string, source: string): Difference[] {
-  const expected = code(leafPattern(source));
-  return configuration.includes(expected) ? [] : [{ name: "theme leaf pattern", expected, actual: false }];
 }
 
 function corpusCommit(source: string): string {
@@ -262,7 +260,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the guide states the stylesheet byte cap", () => {
-    const cap = byteCap(readFileSync("../server/src/main/kotlin/com/plainbase/frameworks/filesystem/LocalThemeStylesheets.kt", "utf8"));
+    const cap = byteCap(readFileSync("../server-rs/crates/plainbase-fs/src/local_theme_stylesheets.rs", "utf8"));
     expect(guide(), "stylesheet byte cap").toContain(`${code(String(cap))} bytes`);
   });
 
@@ -284,7 +282,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the scheme failure reasons match the parser", () => {
-    const source = readFileSync("../server/src/main/kotlin/com/plainbase/domain/theming/TintedScheme.kt", "utf8");
+    const source = readFileSync("../server-rs/crates/plainbase-domain/src/theming/tinted_scheme.rs", "utf8");
     expect(documentedSchemeReasons(guide())).toEqual(schemeReasons(source).map(code).sort());
   });
 
@@ -292,11 +290,6 @@ describe("the theming guide matches its sources", () => {
     const cases = JSON.parse(readFileSync("../fixtures/tinted/scheme-oracle-cases.json", "utf8")) as
       { rules: { classes: RejectedForm[] } };
     expect(rejectedFormDifferences(guide(), cases.rules.classes)).toEqual([]);
-  });
-
-  it("the configuration names the current theme leaf grammar", () => {
-    const source = readFileSync("../server/src/main/kotlin/com/plainbase/domain/theming/ThemeSelection.kt", "utf8");
-    expect(configurationLeafDifferences(readFileSync("../docs/configuration.md", "utf8"), source)).toEqual([]);
   });
 
   it("the guide cites the pinned scheme corpus commit", () => {
@@ -372,21 +365,33 @@ describe("documentation comparison controls", () => {
   });
 
   it("numeric source formats preserve the byte cap and rounded rem defaults", () => {
-    expect(byteCap("CAP = 262_144")).toBe(262144);
+    expect(byteCap("const MAX_STYLESHEET_BYTES: usize = 262_144;")).toBe(262144);
     expect(radiusDefault(0.25, 1.2)).toBe("0.3rem");
     const table = radiusTable(genericCss());
     expect(tableDifferences(readTable("### Radius\n" + renderTable(table), "### Radius"), table)).toEqual([]);
   });
 
   it("the scheme reason comparison detects omissions and additions", () => {
-    const reasons = [["SCHEME", "PROBE"].join("_"), ["VARIANT", "PROBE"].join("_")];
-    const source = "enum class TintedFailureKind { " + reasons.join(", ") + " }";
+    const reasons = [["SCHEME", "PROBE"].join("_"), ["VARIANT", "PROBE"].join("_"), ["SCHEME", "BASE24"].join("_")];
+    const arms = (names: string[]) => names.map((name) => `            Self::Probe => "${name}",\n`).join("");
+    const source = "impl TintedFailureKind {\n    pub fn name(self) -> &'static str {\n        match self {\n" + arms(reasons) +
+      "        }\n    }\n}\n\nimpl TintedRule {\n" + arms([["RULE", "PROBE"].join("_")]) + "}\n";
+    expect(schemeReasons(source)).toEqual(reasons);
     const expected = schemeReasons(source).map(code).sort();
     const markdown = (names: string[]) => "### Scheme failure reasons\n" +
       renderTable({ columns: ["Reason"], rows: names.map((name) => [code(name)]) });
     expect(documentedSchemeReasons(markdown(reasons))).toEqual(expected);
     expect(documentedSchemeReasons(markdown(reasons.slice(1)))).not.toEqual(expected);
     expect(documentedSchemeReasons(markdown([...reasons, ["SCHEME", "EXTRA"].join("_")]))).not.toEqual(expected);
+  });
+
+  it.each([
+    ["a constant", ["SCHEME", "FORMAT"].join("_")], ["a raw string", 'r"' + ["SCHEME", "BASE24"].join("_") + '"'],
+  ])("a scheme reason arm returning %s fails instead of being skipped", (_, value) => {
+    const arm = `            Self::Probe => ${value},`;
+    const source = "impl TintedFailureKind {\n    pub fn name(self) -> &'static str {\n        match self {\n" +
+      '            Self::Syntax => "SCHEME_SYNTAX",\n' + arm + "\n        }\n    }\n}\n";
+    expect(() => schemeReasons(source)).toThrow(arm.trim());
   });
 
   it("rejected form comparisons unescape pipes and detect missing witnesses", () => {
@@ -399,17 +404,6 @@ describe("documentation comparison controls", () => {
       .toEqual(["rejected forms"]);
     const changed = [{ ...classes[0], witnesses: { pipe: ["absent", "phrase"].join(" ") } }];
     expect(rejectedFormDifferences(markdown, changed).map((difference) => difference.name)).toEqual(["probe witness pipe"]);
-  });
-
-  it("the leaf comparison substitutes its directory and decodes the Kotlin regex", () => {
-    const directory = ["sample", "themes"].join("-");
-    const expression = "($THEMES_DIRECTORY/)?[A-Z]" + "\\\\." + "(css|yaml)";
-    const source = 'const val THEMES_DIRECTORY = "' + directory + '"\nprivate val LEAF = Regex("' + expression + '")';
-    const expected = "(" + directory + "/)?[A-Z]" + "\\." + "(css|yaml)";
-    expect(leafPattern(source)).toBe(expected);
-    expect(configurationLeafDifferences(code(expected), source)).toEqual([]);
-    expect(configurationLeafDifferences(code(expected.replace(directory, ["other", "themes"].join("-"))), source)
-      .map((difference) => difference.name)).toEqual(["theme leaf pattern"]);
   });
 
   it("the corpus comparison detects a different cited commit", () => {

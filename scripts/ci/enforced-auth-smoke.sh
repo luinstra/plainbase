@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Enforced-builtin auth/CSRF smoke — the real-boot half of C1c (ci-runs-auth-off-blind).
 #
-# Boots the given plainbase launcher ($1: JVM dist or native binary — binary-agnostic) with
+# Boots the given plainbase executable ($1) with
 # auth.mode=builtin on LOOPBACK and asserts the nine-step auth/CSRF matrix with curl + jq.
 #
 # Why loopback: a loopback bind with no trusted-proxy CIDRs means
@@ -9,7 +9,7 @@
 # (-c/-b) replays it over http. The non-loopback legs (421 transport refusal, proxy mode) need a
 # real non-loopback socket peer and live in enforced-auth-docker-smoke.sh.
 #
-# Usage: enforced-auth-smoke.sh <plainbase-launcher> [port (default 8080)]
+# Usage: enforced-auth-smoke.sh <plainbase-executable> [port (default 8080)]
 # Run from the repo root (needs fixtures/demo-docs). Exits non-zero on the first failed assertion.
 set -euo pipefail
 
@@ -75,7 +75,8 @@ done
 
 JAR="$tmp/cookies.txt"
 
-# 1. Anonymous write -> 401 (the audited enforced-mode deny; AuthMatrixTest is the JVM twin).
+# 1. Anonymous write -> 401 (the audited enforced-mode deny; the in-process twin is
+#    server-rs/crates/plainbase-testkit/tests/conformance/auth_matrix.rs).
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/admin/rescan")
 expect_status 401 "$code" "anonymous POST /api/v1/admin/rescan"
 pass "anonymous write -> 401"

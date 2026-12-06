@@ -252,7 +252,7 @@ fn a_sha256_repo_round_trips_a_commit_first_commit_a_second_64_hex_ids_throughou
 // A REAL stdin, temp-index and root-commit round trip through the production provider against a temp repo, proving
 // the plumbing works end to end rather than a hollow `git --version`.
 #[test]
-fn a_real_commit_round_trips_through_git_cli_history_provider_in_the_native_image() {
+fn a_real_commit_round_trips_through_git_cli_history_provider() {
     let repo = GitRepo::new();
     let provider = native_provider(repo.executor(), repo.root(), repo.home());
     let bytes = b"native round-trip\n";

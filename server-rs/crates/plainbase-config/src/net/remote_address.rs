@@ -1436,8 +1436,8 @@ mod tests {
 
     #[test]
     fn classifications_match_recorded_oracle() {
-        // Recorded from Plainbase 0.7; tests/fixtures/net/README.md names the generator and how to
-        // rerun it. Hex-encoded UTF-8 keeps empty and control-bearing inputs intact.
+        // Recorded from Plainbase 0.7 (see tests/fixtures/net/README.md). Hex-encoded UTF-8 keeps
+        // empty and control-bearing inputs intact.
         let fixture = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/net/remote_address_oracle.tsv"

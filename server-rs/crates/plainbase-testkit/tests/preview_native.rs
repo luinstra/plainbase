@@ -15,7 +15,7 @@ const BUFFER: &str = include_str!(concat!(
 ));
 
 #[test]
-fn preview_renders_a_submitted_buffer_with_headings_natively() -> Result<(), BoxError> {
+fn preview_renders_a_submitted_buffer_with_headings() -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
         // A direct router request exposes redirects instead of following them.
         let client = rest_module_client(parts)?;

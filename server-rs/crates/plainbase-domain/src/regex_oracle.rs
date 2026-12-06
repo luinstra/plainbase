@@ -5,7 +5,7 @@
 // a leftmost search for topEntry, paletteEntry and headPattern, a whole-input match for every other expression.
 // TSV columns: field name, hex UTF-8 input, 1/0 acceptance, then hex UTF-8 capture groups 1..N ("-" for an
 // unmatched optional group; an empty field is an empty capture). tests/fixtures/regex/README.md describes the
-// inputs, the generator and the reduction, and how to regenerate them.
+// inputs, the generator and the reduction.
 
 pub fn assert_cases(
     tsv: &str,

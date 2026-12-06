@@ -62,7 +62,7 @@ fn a_transient_object_format_probe_failure_is_retried_by_a_later_blob_id() {
 }
 
 #[test]
-fn log_returns_the_files_commits_newest_first_one_record_per_commit_jgit_oracle() {
+fn log_returns_the_files_commits_newest_first_one_record_per_commit_git_oracle() {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     for n in 0..3 {
@@ -125,7 +125,7 @@ fn log_surfaces_an_operational_git_failure_instead_of_returning_empty() {
 }
 
 #[test]
-fn log_and_diff_round_trip_through_git_cli_history_provider_in_the_native_image() {
+fn log_and_diff_round_trip_through_git_cli_history_provider() {
     let repo = GitRepo::new();
     let provider = GitCliHistoryProvider::new(
         repo.executor(),

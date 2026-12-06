@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use crate::app_db::{AppDb, query};
 
 /// Primitive SQL columns need no custom domain adapters. Enum names and epoch milliseconds are mapped
-/// only at this SQL boundary so domain rows retain their enum and Instant types.
+/// only at this SQL boundary so domain rows retain their enum and `OffsetDateTime` types.
 pub struct SqliteApiTokenRepository {
     db: Arc<AppDb>,
 }
@@ -158,11 +158,8 @@ impl ApiTokenRepository for SqliteApiTokenRepository {
 }
 
 fn stored_agent_mode(name: &str) -> Result<AgentMode, StoreError> {
-    AgentMode::value_of(name).ok_or_else(|| {
-        StoreError::new(format!(
-            "No enum constant com.plainbase.domain.repository.AgentMode.{name}"
-        ))
-    })
+    AgentMode::value_of(name)
+        .ok_or_else(|| StoreError::new(format!("No enum constant AgentMode.{name}")))
 }
 
 pub(crate) use super::rows::{
@@ -427,9 +424,13 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(repo.find_by_id("abc").is_err());
-        assert!(repo.mode_of("abc", instant(0)).is_err());
-        assert!(repo.all().is_err());
+        let message = "No enum constant AgentMode.read_only";
+        assert_eq!(repo.find_by_id("abc").err().unwrap().to_string(), message);
+        assert_eq!(
+            repo.mode_of("abc", instant(0)).unwrap_err().to_string(),
+            message
+        );
+        assert_eq!(repo.all().unwrap_err().to_string(), message);
         // The label projection must not decode an unrelated invalid mode or secret hash.
         assert_eq!(
             repo.agent_label_by_id("abc").unwrap().as_deref(),

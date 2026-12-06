@@ -43,8 +43,7 @@ fn with_proxy_rest(
 }
 
 #[test]
-fn proxy_identity_authenticates_the_double_submit_csrf_round_trips_natively() -> Result<(), BoxError>
-{
+fn proxy_identity_authenticates_the_double_submit_csrf_round_trips() -> Result<(), BoxError> {
     with_proxy_rest(async |router| {
         let mut client = cookie_client(router);
         // The authenticated read supplies both halves of the double-submit proof.

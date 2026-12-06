@@ -284,8 +284,7 @@ fn native_login_accepts_json_charset_without_origin_with_the_same_valid_credenti
 }
 
 #[test]
-fn login_session_dtos_round_trip_through_rest_json_natively_with_no_reflect_config_triple()
--> Result<(), BoxError> {
+fn login_session_dtos_round_trip_through_rest_json() -> Result<(), BoxError> {
     with_native_rest(
         NativeRestOptions {
             seed_admin: Some(("alice", "secret-pw")),
@@ -316,8 +315,7 @@ fn login_session_dtos_round_trip_through_rest_json_natively_with_no_reflect_conf
 }
 
 #[test]
-fn the_a4b_admin_token_audit_role_dtos_round_trip_through_rest_json_natively()
--> Result<(), BoxError> {
+fn the_a4b_admin_token_audit_role_dtos_round_trip_through_rest_json() -> Result<(), BoxError> {
     static CSRF_FIELD: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#""csrf_token":"([^"]+)""#).expect("valid fixed CSRF token pattern")
     });

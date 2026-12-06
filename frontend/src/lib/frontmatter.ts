@@ -1,7 +1,7 @@
 /**
  * Splits a Markdown buffer into its leading YAML frontmatter block and the body beneath it.
  *
- * This MIRRORS the server's single authoritative grammar (`server/.../domain/page/FrontmatterBlock.kt`,
+ * This MIRRORS the server's single authoritative grammar (`server-rs/crates/plainbase-domain/src/page/frontmatter_block.rs`,
  * §A3) — it must strip EXACTLY what the server treats as frontmatter and nothing it treats as body, or a
  * "save as new" would either resurrect a stale `id:` block as rendered content or drop real body text.
  * The server grammar: after an optional UTF-8 BOM, the first line is exactly `---` (three dashes, NO
@@ -11,7 +11,7 @@
  * ordinary thematic break). With no block the whole buffer (after any BOM) is the body.
  *
  * DIFFERENTIAL-FRAGILITY: this is a faithful subset/mirror of the server grammar, deliberately neither
- * looser nor stricter. It MUST track `FrontmatterBlock.kt` if that grammar ever changes — `frontmatter.test.ts`
+ * looser nor stricter. It MUST track `frontmatter_block.rs` if that grammar ever changes; `frontmatter.test.ts`
  * pins the divergence cases (BOM, `...` closer, `--- ` trailing-space non-opener). A future cleanup could
  * strip frontmatter SERVER-SIDE so there is one grammar truth; flagged, not built (W6 addendum §FIX 2).
  *
@@ -26,7 +26,7 @@
  * re-encoding, EOL normalization, trailing-newline change, quoting change, or key reordering. All offsets
  * are computed by the SINGLE detector `frontmatterRegion` shares with `splitFrontmatter`; there is NO
  * second frontmatter detector. NB: offsets are JS STRING-UNIT (char) offsets — a BOM is ONE char, where
- * the server's identically-named `FrontmatterBlock.Detection.Present` fields count bytes.
+ * the server's `Detection::Present` fields (the same names in snake_case, such as `inner_start`) count bytes.
  */
 export interface SplitDocument {
   /** The raw frontmatter text WITHOUT the `---`/`...` fences, or null when the buffer has no leading block. */
@@ -54,7 +54,7 @@ export function splitFrontmatter(buffer: string): SplitDocument {
 /**
  * The char-offset anatomy of a buffer's leading frontmatter block, or null when there is none. Computed
  * by the SAME detector `splitFrontmatter` uses (`matchDelimiterLine`/`nextLineStart`) — one grammar truth.
- * Field NAMES mirror the server `FrontmatterBlock.Detection.Present`; the UNITS are JS chars (a BOM is one
+ * Field NAMES mirror the server `Detection::Present` (camelCase here); the UNITS are JS chars (a BOM is one
  * char here, three bytes there). `innerStart..innerEnd` spans the inner lines incl. their EOLs (the closer
  * line start is `innerEnd`); `bodyStart` is the first body char (past the closer line).
  */
@@ -223,7 +223,7 @@ function parseInlineList(inline: string): string[] {
 /**
  * Sets (or inserts) a top-level `key: value` line in [buffer]'s frontmatter, splicing ONLY that line —
  * every other byte (other keys, comments, order, quoting, the body, the BOM, the EOL style) is preserved.
- * When the buffer has no block, one is created (mirroring the server `FrontmatterPatcher.newBlock`). The
+ * When the buffer has no block, one is created (mirroring the server `frontmatter_patcher::new_block`). The
  * client analogue of the surgical patcher (C2/D-2): a single-point string splice, never a reserialize.
  */
 export function setFrontmatterValue(buffer: string, key: string, value: string): string {
@@ -331,7 +331,7 @@ function lastInnerEol(buffer: string, region: FrontmatterRegion): string {
   return inner || fromOpener || guessEol(buffer);
 }
 
-/** The buffer's first line terminator (mirrors the server `firstLineTerminator`), or `\n` when there is none. */
+/** The buffer's first line terminator (mirrors the server `first_line_terminator`), or `\n` when there is none. */
 function guessEol(buffer: string): string {
   const crlf = buffer.indexOf("\r\n");
   const cr = buffer.indexOf("\r");
@@ -357,7 +357,7 @@ function emitScalar(value: string): string {
   return `"${single.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
-/** YAML `ns-plain-first` indicators that may not begin a plain scalar (mirrors `FrontmatterPatcher.INDICATOR_CHARS`). */
+/** YAML `ns-plain-first` indicators that may not begin a plain scalar (mirrors `frontmatter_patcher::INDICATOR_CHARS`). */
 function startsWithIndicator(value: string): boolean {
   return "-?:,[]{}#&*!|>'\"%@`".includes(value[0]);
 }

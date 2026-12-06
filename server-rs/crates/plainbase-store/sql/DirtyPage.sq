@@ -4,24 +4,20 @@
 -- and cleared only after every post-step succeeds.
 --
 -- id/path reuse the shared column adapters (16-byte BLOB / NFC text); expected_hash is the frozen
--- CitationFactory.contentHash of the about-to-be-written bytes (drift-skip key at reconcile); stage
--- is the Stage enum name in TEXT (the repository maps name/valueOf). Landed by 3.sqm (v3 -> v4).
-
-import com.plainbase.domain.content.TreePath;
-import com.plainbase.domain.page.PageId;
-import com.plainbase.domain.root.RootName;
+-- `CitationFactory::content_hash` of the about-to-be-written bytes (drift-skip key at reconcile); stage
+-- is the Stage enum name in TEXT (the repository maps `Stage::name`/`Stage::value_of`). Landed by 3.sqm (v3 -> v4).
 
 CREATE TABLE dirty_page (
-  id BLOB AS PageId NOT NULL,
-  root TEXT AS RootName NOT NULL,
-  path TEXT AS TreePath NOT NULL,
+  id BLOB NOT NULL,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
   expected_hash TEXT NOT NULL,
   stage TEXT NOT NULL,
   PRIMARY KEY (root, id)
 );
 
 -- Indexed lookup by (root, path) for the object-mode poll's live dirty-ahead guard (MINOR-1): the guard
--- runs once PER poll candidate under applyLock, so a full `selectAll` per candidate is O(candidates * rows);
+-- runs once PER poll candidate under apply_lock, so a full `selectAll` per candidate is O(candidates * rows);
 -- this index makes `isDirty` an indexed single-row EXISTS instead. Composite since 10.sqm (v10 -> v11,
 -- multi-root C2); the single-column form landed by 9.sqm.
 CREATE INDEX dirty_page_root_path ON dirty_page(root, path);

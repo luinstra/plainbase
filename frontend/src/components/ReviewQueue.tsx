@@ -11,7 +11,7 @@ import { QueryErrorView } from "./ErrorView";
  * decides nothing about presentation (F1) — so PENDING items sort FIRST and carry the actionable affordance.
  *
  * F8 (no client capability signal): the queue renders for ANY authenticated reader (list/get need only
- * `checkRead`); there is no hard approve gate here. The chrome "Review" nav that links here is gated on
+ * `check_read`); there is no hard approve gate here. The chrome "Review" nav that links here is gated on
  * `session.authenticated` (Shell); an approve/reject/rebase 403 becomes the no-access state in the DETAIL view.
  */
 export function ReviewQueue() {

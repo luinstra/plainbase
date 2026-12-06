@@ -8,7 +8,7 @@
 -- table will key on (agent tokens default issuer='agent', external_id=id). `mode` is the AgentMode enum name
 -- (FIELD now, ENFORCEMENT Phase 5). Timestamps are epoch millis (NULL = none). All columns are primitive
 -- (TEXT/BLOB/INTEGER) so the table needs NO custom column adapter — the repository maps the enum name and the
--- clock's Instant <-> Long at its boundary (the Stage idiom in SqlDelightDirtyPageRepository).
+-- clock's `OffsetDateTime` <-> epoch milliseconds at its boundary (the Stage idiom in SqliteDirtyPageRepository).
 
 CREATE TABLE api_tokens (
   id TEXT NOT NULL PRIMARY KEY,

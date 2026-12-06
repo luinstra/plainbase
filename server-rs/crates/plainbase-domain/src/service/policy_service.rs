@@ -1629,7 +1629,7 @@ mod tests {
 
     // A fixed token id stands in for a CSPRNG-minted agent token.
     #[test]
-    fn check_approve_enforced_deny_allow_holds_natively() {
+    fn check_approve_enforced_deny_allow_holds() {
         let world = World::new();
         let policy = world.policy(&serial_ids(), true);
 

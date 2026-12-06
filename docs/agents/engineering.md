@@ -16,11 +16,12 @@ Read for code, architecture, dependency, storage and configuration work. The
   [ADR-0013](../decisions/0013-discussions-are-files-in-a-per-root-collection.md).
 - A scan proves what it read, not that unread pages were deleted. Unwitnessed bindings require the
   existing absence-proof/freshness protocol, not percentages, empty-directory heuristics or watcher
-  events alone. Preserve limbo and recovery records. Review `IndexBuilder.AbsencePass`, `AbsenceProof`
-  and the retirement transaction together when changing deletion or publication.
+  events alone. Preserve limbo and recovery records. Review the
+  [absence pass](../../server-rs/crates/plainbase-domain/src/service/index_builder/absence_pass.rs),
+  `AbsenceProof` and the retirement transaction together when changing deletion or publication.
 - Safety/authority inputs get no implicit defaults. Require callers to supply evidence explicitly,
   especially where an empty witness set permits more deletion. Put these requirements in types and
-  port signatures rather than relying on one caller to remember a filter; see `RetirementRepository.applyProofs`.
+  port signatures rather than relying on one caller to remember a filter; see `RetirementRepository::apply_proofs`.
 - File formats should tolerate unknown keys and unrelated files while validating known values.
   Rewriters preserve unknown content and unrelated bytes. Keep explicit security/format boundaries;
   do not silently broaden accepted syntax. See [OKF compatibility](../okf-documents.md).
@@ -32,7 +33,7 @@ Read for code, architecture, dependency, storage and configuration work. The
 
 ## Database concurrency and resource bounds
 
-- Identify the driver before making a concurrency claim. The Rust `BeginImmediateSqliteDriver` pools
+- Identify the driver before making a concurrency claim. The Rust `AppDb` pools
   file-backed connections and uses one exclusive connection for an in-memory database. Exercise the
   file-backed driver to verify its concurrency behavior. Prefer one SQL statement for a hot read
   requiring one consistent snapshot.
@@ -40,7 +41,7 @@ Read for code, architecture, dependency, storage and configuration work. The
   lock from BEGIN. Keep expensive non-DB work (hashing, file I/O, network) outside it while retaining
   necessary transactional checks. Audit callers and cleanup whenever a change moves where exceptions
   can occur. See [SQLite operations](../operating-plainbase.md) and the
-  [driver](../../server-rs/crates/plainbase-store/src/sqldelight/begin_immediate_sqlite_driver.rs).
+  [driver](../../server-rs/crates/plainbase-store/src/app_db/begin_immediate_sqlite_driver.rs).
 - Size memory bounds for the workload and concurrency. In object mode, measure cold hydration as
   well as serving against the deployment's memory limit. See
   [container trust and memory](../deploy/object-storage.md#container-trust-and-memory).

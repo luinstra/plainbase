@@ -752,8 +752,7 @@ impl UriParser<'_> {
     }
 }
 
-/// Reads the output recorded from Plainbase 0.7 in `tests/fixtures/config-policy/`; `ConfigPolicyOracle.kt` there
-/// regenerates it.
+/// Reads the output recorded from Plainbase 0.7 in `tests/fixtures/config-policy/`.
 #[cfg(test)]
 pub(crate) mod fixture {
     pub fn unhex(hex: &str) -> String {

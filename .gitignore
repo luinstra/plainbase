@@ -1,10 +1,10 @@
-# Gradle
-.gradle/
+# Build output, including the Tinted tooling's (scripts/tasks/tinted_setup.py)
 build/
 
-# Kotlin / JVM
-*.class
-*.hprof
+# Left by the pre-0.8 Gradle build in older checkouts
+.gradle/
+.kotlin/
+/server/test-results-native/
 
 # Staged Linux executable for the OCI image
 /dist/docker/
@@ -21,7 +21,6 @@ frontend/playwright-report/
 .idea/
 *.iml
 .vscode/
-.kotlin/
 .codex/
 
 # Local Crew plans and review artifacts
@@ -40,10 +39,6 @@ frontend/playwright-report/
 *.db-shm
 # ...but the app database schema baselines ARE committed
 !server-rs/crates/plainbase-store/schema/*.db
-
-# Native image build output
-*.build_artifacts.txt
-/server/test-results-native/
 
 # Env
 .env

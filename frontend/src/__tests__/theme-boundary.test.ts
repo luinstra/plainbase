@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseSync, Visitor } from "vite";
@@ -9,13 +10,69 @@ const ownFile = fileURLToPath(import.meta.url);
 const frontendRoot = path.resolve(path.dirname(ownFile), "../..");
 const repositoryRoot = path.resolve(frontendRoot, "..");
 
-function filesUnder(directory: string): string[] {
+// Regular files only, unless `links`: then symlinks are listed too, not followed, so a linked directory is one entry.
+function filesUnder(directory: string, links = false): string[] {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(directory, entry.name);
-    if (entry.isDirectory()) return filesUnder(full);
-    return entry.isFile() ? [full] : [];
+    if (entry.isDirectory()) return filesUnder(full, links);
+    return entry.isFile() || (links && entry.isSymbolicLink()) ? [full] : [];
   });
+}
+
+// The only files outside contrib/ and docs/, Markdown files excepted, that may name contrib. Any other mention, in
+// a build script, workflow, config or app source, fails until reviewed here, since such a file could carry contrib
+// content into the binary. A symlink into contrib fails wherever it is, docs/ and Markdown included.
+// An entry with `lines` allows only those exact trimmed lines, in order, so any new mention in that file fails too.
+const contribReferenceAllowlist: Record<string, { reason: string; lines?: string[] }> = {
+  ".gitattributes": { reason: "line-ending attributes git applies to contrib files; no build reads it" },
+  "frontend/e2e/theme-selection.spec.ts": { reason: "Playwright spec reading a Tinted scheme as test input" },
+  "frontend/src/__tests__/theme-boundary.test.ts": { reason: "this test" },
+  "frontend/src/__tests__/theme-docs.test.ts": { reason: "checks that the contrib Tinted README cites the pinned corpus" },
+  "frontend/src/__tests__/tinted/pipeline.ts": { reason: "the offline Tinted check, run by its own vitest config" },
+  "server-rs/crates/plainbase-fs/src/local_theme_stylesheets.rs": {
+    reason: "shipping source; its one mention is a fixture path inside #[cfg(test)]",
+    lines: ['.join("../../../contrib/tinted/sources/upstream/base16-dracula.yaml"),'],
+  },
+};
+
+// Known build inputs, checked even without git, since each one decides what enters the frontend bundle or binary.
+const buildInputs = [
+  "scripts/tasks/cargo.py", "server-rs/crates/plainbase-http/build.rs", "server-rs/crates/plainbase-http/frontend_table.rs",
+  ".github/workflows/release.yml", "scripts/ci/stage-docker-binary.sh", "Dockerfile", "frontend/vite.config.ts",
+  "frontend/plugins/themeStylesheets.ts", "mise.toml", "frontend/package.json",
+];
+
+// Vite copies a symlink's target into the dist and include_bytes! reads through one, so a link counts by where it
+// resolves. A dangling link carries nothing.
+function resolvesIntoContrib(full: string): boolean {
+  if (!lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink() || !existsSync(full)) return false;
+  const relative = path.relative(realpathSync(path.join(repositoryRoot, "contrib")), realpathSync(full));
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+// The walk needs git; a source archive has none, which scripts/tasks/checkout_guard.py also tolerates.
+function isGitCheckout(): boolean {
+  try {
+    const top = execFileSync("git", ["-C", repositoryRoot, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return realpathSync(top.trim()) === realpathSync(repositoryRoot);
+  } catch {
+    return false;
+  }
+}
+
+// Tracked and new unignored text files, so ignored build output, node_modules and target never count.
+function contribReferences(): string[] {
+  const listed = execFileSync("git", ["-C", repositoryRoot, "ls-files", "-z", "--cached", "--others", "--exclude-standard"], { encoding: "utf8" });
+  return [...new Set(listed.split("\0"))].filter((file) => {
+    if (file === "" || file.startsWith("contrib/")) return false;
+    const full = path.join(repositoryRoot, file);
+    if (resolvesIntoContrib(full)) return true;
+    if (file.startsWith("docs/") || file.endsWith(".md")) return false;
+    if (!lstatSync(full, { throwIfNoEntry: false })?.isFile()) return false;
+    const bytes = readFileSync(full);
+    return !bytes.includes(0) && /\bcontrib\b/.test(bytes.toString("utf8"));
+  }).sort();
 }
 
 function cssImports(directory: string): string[] {
@@ -312,16 +369,25 @@ describe("theme source boundaries", () => {
     expect.soft(header, "generic display-mode marker").toMatch(/(?<![\w-])pb-theme(?![\w-])/);
   });
 
-  it("contrib tooling is neither an app input nor an embedded resource", () => {
+  it("contrib tooling is neither an app input nor an embedded resource", (context) => {
     const generated = readdirSync(path.join(repositoryRoot, "contrib", "tinted", "generated")).sort();
-    const exposed = filesUnder(path.join(frontendRoot, "public"))
-      .filter((file) => /\.(yaml|yml|mustache)$/i.test(file) || generated.includes(path.basename(file)))
+    const exposed = filesUnder(path.join(frontendRoot, "public"), true)
+      .filter((file) => resolvesIntoContrib(file) || /\.(yaml|yml|mustache)$/i.test(file) || generated.includes(path.basename(file)))
       .map((file) => path.relative(frontendRoot, file)).sort();
     expect(exposed).toEqual([]);
-    for (const file of [
-      "server/build.gradle.kts", "Dockerfile", "frontend/vite.config.ts", "frontend/plugins/themeStylesheets.ts",
-    ]) {
-      expect(readFileSync(path.join(repositoryRoot, file), "utf8"), file).not.toMatch(/\bcontrib\b/);
+    for (const [file, { lines }] of Object.entries(contribReferenceAllowlist)) {
+      if (!lines) continue;
+      const mentions = readFileSync(path.join(repositoryRoot, file), "utf8").split(/\r?\n/)
+        .map((line) => line.trim()).filter((line) => /\bcontrib\b/.test(line));
+      expect(mentions, `${file}: lines naming contrib`).toEqual(lines);
     }
+    for (const file of buildInputs) expect(readFileSync(path.join(repositoryRoot, file), "utf8"), file).not.toMatch(/\bcontrib\b/);
+    const checkout = isGitCheckout();
+    if (process.env.CI && !checkout) {
+      throw new Error("CI must run from a git checkout of this repository, or the walk for files naming contrib cannot run");
+    }
+    // Hard checks only above this line: the skip ends the test.
+    context.skip(!checkout, "not a git checkout (for example a source archive), so the walk for files naming contrib cannot run");
+    expect(contribReferences()).toEqual(Object.keys(contribReferenceAllowlist).sort());
   });
 });

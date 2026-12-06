@@ -71,12 +71,9 @@ impl SetupTokenRepository for Bound<'_> {
             |r| {
                 let name = named_text(self.connection, r, "purpose")?;
                 // Match the exact stored enum names; do not fold case or accept aliases.
-                // The failure text keeps Plainbase 0.7's qualified enum name, written out rather than reflected.
                 // The HTTP layer answers corrupt stored purposes with internal_error.
                 let purpose = SetupTokenPurpose::value_of(&name).ok_or_else(|| {
-                    StoreError::new(format!(
-                        "No enum constant com.plainbase.domain.repository.SetupTokenPurpose.{name}"
-                    ))
+                    StoreError::new(format!("No enum constant SetupTokenPurpose.{name}"))
                 })?;
                 Ok(SetupTokenRow {
                     token_hash: named_bytes(self.connection, r, "token_hash")?,
@@ -227,7 +224,7 @@ pub(crate) mod tests {
         let error = repo.find_by_token_hash(&[1; 32]).err().unwrap();
         assert_eq!(
             error.to_string(),
-            "No enum constant com.plainbase.domain.repository.SetupTokenPurpose.Reset"
+            "No enum constant SetupTokenPurpose.Reset"
         );
     }
 }

@@ -20,8 +20,7 @@ const STALE: &str = include_str!(concat!(
 ));
 
 #[test]
-fn rest_surface_serves_page_json_tree_error_envelope_and_permalink_natively() -> Result<(), BoxError>
-{
+fn rest_surface_serves_page_json_tree_error_envelope_and_permalink() -> Result<(), BoxError> {
     let pages = [("guides/native.md", PAGE), ("guides/stale.md", STALE)];
     assert_eq!(pages.len(), 2);
     with_rest_services(

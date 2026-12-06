@@ -28,8 +28,7 @@ const STALE_SUFFIX: &str = include_str!(concat!(
 ));
 
 #[test]
-fn put_writes_on_a_matching_if_match_and_conflicts_on_a_stale_one_natively() -> Result<(), BoxError>
-{
+fn put_writes_on_a_matching_if_match_and_conflicts_on_a_stale_one() -> Result<(), BoxError> {
     with_rest_services(
         NativeRestOptions {
             pages: IndexMap::from([("guides/native.md", ORIGINAL)]),

@@ -183,7 +183,7 @@ fn create_schema(connection: &Connection) -> Result<(), StoreError> {
             let mut offset = 0;
             let mut consumed = 0;
             // DDL starts on its own line in the checked-in SQL. Byte offsets only slice that input;
-            // extracting whole statements keeps embedded comments and excludes imports and queries.
+            // extracting whole statements keeps embedded comments and excludes queries.
             for line in source.split_inclusive('\n') {
                 let start = offset;
                 offset += line.len();
@@ -199,36 +199,13 @@ fn create_schema(connection: &Connection) -> Result<(), StoreError> {
                     StoreError::new(format!("unterminated schema DDL in {name}.sq"))
                 })?;
                 consumed = start + end + 1;
-                let sql: String = rest[..=end]
-                    .split_inclusive('\n')
-                    .map(without_column_adapter)
-                    .collect();
-                connection.execute_batch(&sql).map_err(store_error)?;
+                connection
+                    .execute_batch(&rest[..=end])
+                    .map_err(store_error)?;
             }
         }
     }
     Ok(())
-}
-
-fn without_column_adapter(line: &str) -> std::borrow::Cow<'_, str> {
-    use std::borrow::Cow;
-
-    // These authored column declarations use an uppercase SQLite type and an `AS <Type>` annotation.
-    // Keep the SQL constraints, punctuation and comments after the type annotation.
-    if let Some((column_type, adapter)) = line.split_once(" AS ")
-        && !column_type.trim_start().starts_with("--")
-        && matches!(
-            column_type.split_ascii_whitespace().last(),
-            Some("TEXT" | "BLOB" | "INTEGER")
-        )
-        && adapter.starts_with(|ch: char| ch.is_ascii_uppercase())
-    {
-        let end = adapter
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
-            .unwrap_or(adapter.len());
-        return Cow::Owned(format!("{column_type}{}", &adapter[end..]));
-    }
-    Cow::Borrowed(line)
 }
 
 #[cfg(test)]
@@ -548,7 +525,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v10_database_migrates_to_the_current_schema_in_image_with_every_row_stamped_main_and_unique_id_root_enforced()
+    fn a_v10_database_migrates_to_the_current_schema_with_every_row_stamped_main_and_unique_id_root_enforced()
      {
         let file = TestFile::new();
         file.raw()
@@ -790,7 +767,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v16_database_migrates_to_v17_in_image_the_row_survives_and_a_cross_root_duplicate_id_becomes_insertable()
+    fn a_v16_database_migrates_to_v17_the_row_survives_and_a_cross_root_duplicate_id_becomes_insertable()
      {
         let file = TestFile::new();
         file.raw()
@@ -842,7 +819,7 @@ mod tests {
     }
 
     #[test]
-    fn a_v17_database_migrates_to_v18_in_image_root_observation_gains_binding_epoch_defaulting_0_and_it_increments()
+    fn a_v17_database_migrates_to_v18_root_observation_gains_binding_epoch_defaulting_0_and_it_increments()
      {
         let file = TestFile::new();
         file.raw()
@@ -1037,7 +1014,7 @@ mod tests {
     }
 
     #[test]
-    fn create_driver_refuses_a_newer_schema_database_in_image() {
+    fn create_driver_refuses_a_newer_schema_database() {
         let file = TestFile::new();
         file.migrated().close().unwrap();
         file.stamp(999);
@@ -1086,7 +1063,7 @@ mod tests {
     }
 
     #[test]
-    fn create_read_only_driver_over_a_newer_schema_file_serves_it_file_backed_in_image() {
+    fn create_read_only_driver_over_a_newer_schema_file_serves_it_file_backed() {
         let file = TestFile::new();
         file.migrated().close().unwrap();
         file.stamp(999);
@@ -1102,7 +1079,7 @@ mod tests {
     }
 
     #[test]
-    fn create_read_only_driver_over_a_current_schema_file_serves_a_trivial_select_in_image() {
+    fn create_read_only_driver_over_a_current_schema_file_serves_a_trivial_select() {
         let file = TestFile::new();
         file.migrated().close().unwrap();
         let before = fs::read(&file.path).unwrap();

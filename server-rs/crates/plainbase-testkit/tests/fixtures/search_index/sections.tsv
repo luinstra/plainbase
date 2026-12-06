@@ -7,7 +7,7 @@
 #     page-level document
 #   - body is the plain section text, with each newline written as \u{A}
 #
-# The rows are the JVM server's golden, copied unchanged. They change only with a deliberate, reviewed edit of
+# The rows are the pre-0.8 server's golden, copied unchanged. They change only with a deliberate, reviewed edit of
 # one of the two fixture pages or of the sectioning rules: regenerate by running the section splitter over an
 # index rebuild of fixtures/demo-docs, then review each body against the page's Markdown before committing.
 #

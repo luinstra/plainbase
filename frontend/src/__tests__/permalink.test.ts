@@ -3,13 +3,13 @@ import { parsePermalink, permalinkOf } from "../lib/permalink";
 
 /**
  * The client half of the `/p/` contract, pinned against the server's own dispatch ORDER
- * (PermalinkRoute: a leading id-shaped segment is BARE with the rest decorative, otherwise
+ * (permalink_route.rs: a leading id-shaped segment is BARE with the rest decorative, otherwise
  * root-then-canonical-id is ROOTED). The whole ParsedPermalink is asserted, `prefix` included:
  * `prefix` has exactly one consumer (PermalinkPage's canonical-replace guard) and this table is its
  * only guard.
  *
  * The two id gates are deliberately DIFFERENT strengths, mirroring the two the server has: the first
- * segment is tested leniently (`PageId.of`, so the 32-char hex form counts as an id), the second
+ * segment is tested leniently (`PageId::of`, so the 32-char hex form counts as an id), the second
  * strictly (canonical 36-char only). It takes BOTH directions of the 32-hex form to pin that split -
  * `hex32/uuid` (case i) for the lenient first gate, `root/hex32` (case n) for the strict second one.
  * Case i alone leaves the second gate free to be loosened to the first gate's regex with the table green.
@@ -58,14 +58,14 @@ describe("parsePermalink", () => {
 
   it("n: a 32-hex SECOND segment is NOT a rooted id - the rooted arm's gate is the strict canonical one", () => {
     // The other half of case i, and the only row that can catch the second gate being loosened to the
-    // first's: the server's rooted arm gates segment two with `canonicalPageId` (36-char hyphenated only),
+    // first's: the server's rooted arm gates segment two with `canonical_page_id` (36-char hyphenated only),
     // so `/p/extra/{32-hex}` is not rooted there and must not be rooted here. It falls to the bare arm and
     // the by-id read answers the same 400 `invalid_page_id` the dispatcher would.
     expect(parsePermalink(`extra/${U1_HEX32}`)).toEqual({ root: null, id: "extra", prefix: "/p/extra" });
   });
 
   /**
-   * The STRUCTURAL gate, mirroring PermalinkRoute's `dropLastWhile { it.isEmpty() }` + `any { it.isEmpty() }`:
+   * The STRUCTURAL gate, mirroring the empty-segment check in permalink_route.rs:
    * contiguous TRAILING empty segments are decorative, a LEADING or INTERIOR one is malformed. Without it the
    * same address renders on an SPA click and 400s on reload or when shared - a success-vs-reject split decided
    * by how the reader arrived. The malformed splat rides through WHOLE as the id so the API answers the server's

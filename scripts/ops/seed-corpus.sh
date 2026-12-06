@@ -7,8 +7,8 @@
 # (>= 800 objects under the configured prefix) or to give an object-mode server a real ~1k-page
 # corpus for the pre-release DR / budget drills (docs/DEVELOPMENT.md pre-release checklist).
 #
-# No fixed ~1k corpus is checked in on purpose (fixtures/demo-docs is ~41 pages, and
-# RenderCorpusPerfTest builds its 1000-page corpus in a temp dir only); this mints a reproducible one.
+# No fixed ~1k corpus is checked in on purpose (fixtures/demo-docs is ~41 pages); this mints a
+# reproducible one.
 #
 # Usage: seed-corpus.sh [count=1000] [output-dir]
 #   count       number of pages to generate (default 1000)

@@ -1,6 +1,6 @@
 //! The auth wire shapes (login, session, setup, reset, change, admin user CRUD, and the admin token, audit and role
 //! management shapes). Requests decode through the shared field-table decoder and responses encode through the
-//! `RestJson` convention, like every REST DTO, never through a framework's content negotiation. List and read
+//! `rest_json` convention, like every REST DTO, never through a framework's content negotiation. List and read
 //! responses never carry a plaintext password, hash or token: the only secret on the wire is a one-time minted token
 //! that a create or reset response returns once.
 

@@ -151,7 +151,7 @@ mod tests {
 
     #[test]
     fn fixed_random_bytes_match_recorded_token_text_hash_and_csrf() {
-        // Recorded from Plainbase 0.7 by tests/fixtures/TokenOracle.java, not from a Rust encoder.
+        // Recorded from Plainbase 0.7, not from a Rust encoder.
         let vectors = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/token-oracle.tsv"

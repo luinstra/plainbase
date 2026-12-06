@@ -174,8 +174,7 @@ mod tests {
 
     #[test]
     fn wire_text_matches_million_doubles_and_extended_instants() {
-        // Digests from tests/fixtures/KotlinTextOracle.java; its header names the toolchain.
-        // Set PLAINBASE_WIRE_TEXT_ORACLE to the generated TSV to compare every row byte for byte.
+        // Digests of the double and instant text from the runtime and standard library Plainbase 0.7 ran on.
         let mut state = 0x6a09e667f3bcc909;
         let mut hash = 0xcbf29ce484222325;
         for _ in 0..1_000_000 {
@@ -197,42 +196,6 @@ mod tests {
             );
         }
         assert_eq!(hash, 0xcac028d4c21feb77, "wire extended-instant corpus");
-        if let Some(path) = std::env::var_os("PLAINBASE_WIRE_TEXT_ORACLE") {
-            use std::io::BufRead;
-            let mut doubles = 0;
-            let mut instants = 0;
-            for line in std::io::BufReader::new(std::fs::File::open(path).unwrap()).lines() {
-                let line = line.unwrap();
-                let fields: Vec<_> = line.split('\t').collect();
-                match fields.as_slice() {
-                    ["D", bits, expected] => {
-                        let bits = u64::from_str_radix(bits, 16).unwrap();
-                        assert_eq!(
-                            wire_double_text(f64::from_bits(bits)),
-                            *expected,
-                            "bits={bits:016x}"
-                        );
-                        doubles += 1;
-                    }
-                    ["I", seconds, nanos, expected] => {
-                        assert_eq!(
-                            wire_instant_text_from_epoch_seconds(
-                                seconds.parse().unwrap(),
-                                nanos.parse().unwrap()
-                            )
-                            .unwrap(),
-                            *expected,
-                            "{seconds}/{nanos}"
-                        );
-                        instants += 1;
-                    }
-                    _ => panic!("bad oracle row: {line}"),
-                }
-            }
-            assert!(doubles >= 1_000_000);
-            assert!(instants >= 10_000);
-            eprintln!("Wire text byte differential: {doubles} doubles, {instants} instants");
-        }
     }
 
     #[test]
@@ -363,7 +326,7 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 2046);
-        // Digest from tests/fixtures/PowerOfTwoOracle.java.
+        // Digest of the double text from the runtime Plainbase 0.7 ran on.
         assert_eq!(hash, 0x6cf4c7f379812425);
     }
 }

@@ -1,9 +1,9 @@
 /**
- * The server wire shapes mirrored client-side — shared protocol owners live under
- * `server: frameworks/protocol/`; retained HTTP DTOs live under `server: frameworks/ktor/dto/`.
- * `frameworks/protocol/ErrorDtos.kt`, `RestDtos.kt`, `SearchDtos.kt`, and `ProposalDtos.kt` (frozen shared shapes),
- * `frameworks/ktor/dto/RestDtos.kt`, `ProposalDtos.kt`, and `WriteDtos.kt` (retained HTTP shapes),
- * plus HTTP PreviewDtos.kt (non-frozen), HistoryDtos.kt (non-frozen), and AuthDtos.kt
+ * The server wire shapes mirrored client-side. Shared protocol owners live under
+ * `server-rs/crates/plainbase-protocol/src/`; retained HTTP DTOs live in its `rest/` module.
+ * `error_dtos.rs`, `rest_dtos.rs`, `search_dtos.rs`, and `proposal_dtos.rs` (frozen shared shapes),
+ * `rest/rest_dtos.rs`, `rest/proposal_dtos.rs`, and `rest/write_dtos.rs` (retained HTTP shapes),
+ * plus HTTP `rest/preview_dtos.rs` (non-frozen), `rest/history_dtos.rs` (non-frozen), and `rest/auth_dtos.rs`
  * are represented here. Each section header below names its source. The SPA consumes `id`/`path`/`url` verbatim; URL semantics are
  * never re-derived client-side. Every shape here is pinned against the server by the shared wire
  * golden (`src/api/__fixtures__/wire-golden.json`, asserted from both sides).
@@ -86,7 +86,7 @@ export interface TreeResponse {
   roots: RootTree[];
 }
 
-// Discussion read DTOs (DiscussionDtos.kt and DiscussionReadProjection.kt). These are
+// Discussion read DTOs (discussion_dtos.rs and plainbase-guard's discussion_read_projection.rs). These are
 // persisted read anchors, distinct from write/selection request anchors.
 export type DiscussionState = "page_level" | "exact" | "moved" | "ambiguous" | "changed" | "orphaned" | "unavailable" | "unreadable" | "incomplete";
 export type DiscussionResolution = "by_id" | "by_path" | "orphaned" | "unavailable" | "unknown";
@@ -232,7 +232,7 @@ export interface ErrorEnvelope {
 
 /**
  * PB-SEARCH-1 §A2 wire shapes (frozen) — transcribed from the server DTO
- * (server: frameworks/protocol/SearchDtos.kt). Present-null fields are typed `| null`.
+ * (server-rs/crates/plainbase-protocol/src/search_dtos.rs). Present-null fields are typed `| null`.
  * The SPA consumes `url`/`heading_id`/`heading_text`/`heading_path`/`snippet`/`highlights`
  * verbatim — no client re-derivation (§A4).
  */
@@ -264,7 +264,7 @@ export interface SearchResponse {
 
 /**
  * PB-WRITE-1 wire shapes (frozen, §A4) — transcribed from the server DTOs
- * (server: frameworks/ktor/dto/WriteDtos.kt). The variant 200/201 DTOs encode field ABSENCE as
+ * (server-rs/crates/plainbase-protocol/src/rest/write_dtos.rs). The variant 200/201 DTOs encode field ABSENCE as
  * shape: a clean save has no `warning` key; only `WrittenButUnindexed` carries one. The hash is
  * SERVER-OWNED — `content_hash` is the next CAS token, echoed verbatim into `If-Match`, never
  * re-derived client-side. The 409/422/413 envelopes are richer than the bare `ErrorEnvelope`.
@@ -368,9 +368,9 @@ export interface PreviewResponse {
 /**
  * W5 history/diff read shapes (NON-FROZEN — server-as-authority; the shared wire golden pins the
  * transcription SYNC like every section here, so evolving a shape means touching fixture + twins
- * together; transcribed from server frameworks/ktor/dto/HistoryDtos.kt). `git_enabled` lets the client tell
+ * together; transcribed from server-rs/crates/plainbase-protocol/src/rest/history_dtos.rs). `git_enabled` lets the client tell
  * "Git off" (false) apart from "Git on, no commits yet" (true + empty `commits`). Timestamps are
- * ISO-8601 strings (the server's kotlin.time.Instant never reaches the wire).
+ * ISO-8601 strings (the server's timestamp type never reaches the wire).
  */
 export interface CommitDto {
   sha: string;
@@ -398,7 +398,7 @@ export interface DiffResponse {
   unified_diff: string;
 }
 
-// ---- A4b: auth session + admin management wire shapes (server: AuthDtos.kt) -------------------
+// ---- A4b: auth session + admin management wire shapes (server: rest/auth_dtos.rs) -------------
 
 /** `GET /api/v1/session` — the auth state + a fresh CSRF token + the auth mode (drives the UI hint). */
 export interface SessionResponse {
@@ -469,9 +469,9 @@ export interface UserListResponse {
   users: UserMeta[];
 }
 
-// ---- PB-PROPOSE-1 (P1a/P1b) change shapes (frozen — server: ProposalDtos.kt) -------------------
+// ---- PB-PROPOSE-1 (P1a/P1b) change shapes (frozen; server: proposal_dtos.rs) ------------------
 //
-// The agent-facing proposal wire, transcribed 1:1 from the server `@SerialName` strings. Casing is
+// The agent-facing proposal wire, transcribed 1:1 from the server's serialized names. Casing is
 // ASYMMETRIC and load-bearing: `status` is UPPERCASE (ProposalStatusWire), `operation` is lowercase
 // (ProposalOperationWire). `unified_diff` is server-computed text the client renders VERBATIM — never
 // re-derived (§0.13(i)). `base_drifted` is a LIVE-derived read flag (present on a still-PENDING row),

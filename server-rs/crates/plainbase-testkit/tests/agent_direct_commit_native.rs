@@ -30,7 +30,7 @@ const EDIT_SUFFIX: &str = include_str!(concat!(
 ));
 
 #[test]
-fn an_in_glob_agent_commit_direct_commits_natively() -> Result<(), BoxError> {
+fn an_in_glob_agent_commit_direct_commits() -> Result<(), BoxError> {
     with_rest_services(
         NativeRestOptions {
             pages: IndexMap::from([("docs/native.md", ORIGINAL)]),

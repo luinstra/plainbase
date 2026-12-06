@@ -11,7 +11,8 @@ use rusqlite::named_params;
 use std::sync::Arc;
 use time::OffsetDateTime;
 
-/// Primitive SQL columns keep Boolean and Instant mapping at the boundary, leaving domain rows independent of SQL.
+/// Primitive SQL columns keep `bool` and `OffsetDateTime` mapping at the boundary, leaving domain rows
+/// independent of SQL.
 pub struct SqliteUserRepository {
     db: Arc<AppDb>,
 }

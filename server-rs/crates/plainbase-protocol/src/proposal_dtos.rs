@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn the_pb_propose_1_request_dtos_decode_through_rest_json_natively_e3() {
+    fn the_pb_propose_1_request_dtos_decode_through_rest_json_e3() {
         let propose_json = format!(
             "{{\"operation\":\"edit\",\"page_id\":\"{PAGE}\",\"base_hash\":\"sha256:{}\",\n \
              \"proposed_content\":\"# New\\n\",\"rationale\":\"r\"}}",
@@ -445,7 +445,7 @@ mod tests {
 
     // Response DTOs are encode-only. Check the exact bytes for the same values.
     #[test]
-    fn the_pb_propose_1_response_dtos_encode_decode_round_trip_through_rest_json_natively() {
+    fn the_pb_propose_1_response_dtos_encode_decode_round_trip_through_rest_json() {
         let diff = "@@ -0,0 +1,1 @@\n+x\n";
         let response = ProposeChangeResponse {
             id: PROPOSAL_1.to_owned(),

@@ -1,5 +1,5 @@
 //! The discussion read and write wire shapes. Each struct's declaration order is its wire key order, and `None`
-//! encodes as a present `null` (the `RestJson` convention).
+//! encodes as a present `null` (the `rest_json` convention).
 
 use serde::Serialize;
 use serde_json::{Map, Value};

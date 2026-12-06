@@ -1,3 +1,3 @@
 # name<TAB>markdown<TAB>level<TAB>text<TAB>id
-# Owner-approved historical ADR-0011 metadata retains brackets; JVM drops them, with the same id.
+# Owner-approved historical ADR-0011 metadata retains brackets; Plainbase 0.7 dropped them, with the same id.
 adr-0011-d3-historical	### D3 - [HISTORICAL, SUPERSEDED] URLs were `/docs/{root}/{path}`, with a query-preserving 301 for legacy paths\n	3	D3 - [HISTORICAL, SUPERSEDED] URLs were /docs/{root}/{path}, with a query-preserving 301 for legacy paths	d3---historical-superseded-urls-were-docsrootpath-with-a-query-preserving-301-for-legacy-paths

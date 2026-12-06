@@ -1,4 +1,4 @@
-//! Port of `com.plainbase.domain`. No tokio, filesystem, network or database crates.
+//! The domain model, rules and services. No tokio, filesystem, network or database crates.
 
 // A local `#[allow]` cannot reopen unsafe code here, so no code in this crate can forge a capability token whose
 // fields are private.

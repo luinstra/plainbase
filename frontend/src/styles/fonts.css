@@ -1,6 +1,6 @@
 /*
  * Self-hosted brand webfonts (§5.9 typography). woff2 only, served from public/fonts/
- * at the web root — no third-party CDN, so the native-image binary stays self-contained
+ * at the web root (no third-party CDN), so the server binary stays self-contained
  * and air-gap-friendly. `font-display: swap` bounds FOUT: the system stack in --font-sans/
  * --font-mono paints instantly, then the brand weight swaps in. No color properties live
  * here, so the token-discipline gate passes cleanly.

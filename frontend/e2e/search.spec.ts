@@ -221,7 +221,7 @@ test("a deep link to a missing fragment lands at top with no error", async ({ pa
   page.on("console", (msg) => {
     if (msg.type() !== "error") return;
     // The chrome's "Review" nav gate probes GET /api/v1/session on every load; in auth.mode=off that route
-    // is intentionally absent (KtorServer registers it only in builtin/proxy), so it 404s. That probe is
+    // is intentionally absent (http_server.rs registers it only in builtin/proxy), so it 404s. That probe is
     // by-design infra noise, orthogonal to this deep-link test — ignore it.
     if (msg.location().url.includes("/api/v1/session")) return;
     errors.push(msg.text());

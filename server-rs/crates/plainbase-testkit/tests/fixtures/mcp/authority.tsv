@@ -1,4 +1,4 @@
-# Kotlin spike-mcp GET inputs (capture port 47210); refusal bodies are verbatim. On admission, the legacy SSE handshake or absolute-target HTML gives way to the Streamable HTTP pointer.
+# Plainbase 0.7 spike-mcp GET inputs (capture port 47210); refusal bodies are verbatim. On admission, the legacy SSE handshake or absolute-target HTML gives way to the Streamable HTTP pointer.
 # group	case	target	host (- absent, \xff raw byte)	origin (- absent)	status	stamps	content-type	body
 host-port	host-bare	/api/v1/mcp	127.0.0.1	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
 host-port	host-port	/api/v1/mcp	127.0.0.1:47210	-	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
@@ -17,7 +17,7 @@ origin-port	origin-default-port	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1	404
 origin-port	origin-explicit-port	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1:47210	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
 origin-port	origin-trailing-slash	/api/v1/mcp	127.0.0.1:47210	http://127.0.0.1:47210/	404	1	application/json	{"error":{"code":"not_found","message":"Use Streamable HTTP to connect to Plainbase MCP. See docs/connect-your-agent.md."}}
 origin-disallowed	origin-disallowed	/api/v1/mcp	127.0.0.1:47210	https://outside.invalid	403	0	application/json	{"error":{"code":-32000,"message":"Invalid Origin host: outside.invalid"},"jsonrpc":"2.0"}
-# rmcp's syntax check runs after the Kotlin authority check and the bearer stamp.
+# rmcp's syntax check runs after the server's own authority check and the bearer stamp.
 rmcp-host	host-with-unicode-port	/api/v1/mcp	127.0.0.1:١	-	400	1	text/plain; charset=utf-8	Bad Request: Invalid Host header encoding
 # These two captured GETs used a non-loopback peer.
 insecure	insecure-valid	/api/v1/mcp	127.0.0.1	-	421	0	application/json	{"error":{"code":"transport_insecure","message":"A credential was presented over a non-secure transport; it was refused before being honored"}}

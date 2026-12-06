@@ -31,7 +31,7 @@ use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use time::OffsetDateTime;
 
 /// The four auth sources these services touch, each with its first label: the DDL is the text before it. The other
-/// schema is unnecessary here; seven sources carry `import` lines or type annotations SQLite rejects.
+/// schema is unnecessary here.
 const AUTH_TABLES: [(&str, &str); 4] = [
     ("Users", "insert"),
     ("SubjectRole", "selectByIdentity"),
