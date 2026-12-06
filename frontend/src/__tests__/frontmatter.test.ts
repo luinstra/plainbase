@@ -49,7 +49,7 @@ describe("splitFrontmatter", () => {
     expect(body).toBe("body\r\n");
   });
 
-  // Divergence cases — each asserts the SAME boundary the server's FrontmatterBlock.kt grammar uses
+  // Divergence cases: each asserts the SAME boundary the server's frontmatter_block.rs grammar uses
   // (the dual-model review found the old splitter diverged on every one of these).
 
   it("strips a leading UTF-8 BOM before detecting the opener (server strips the BOM first)", () => {
@@ -68,7 +68,7 @@ describe("splitFrontmatter", () => {
   });
 
   it("accepts a `...` closing delimiter (the server's other frozen closer)", () => {
-    // FrontmatterBlock.isDelimiterLine accepts three dots OR three dashes; the old splitter treated a
+    // FrontmatterBlock::is_delimiter_line accepts three dots OR three dashes; the old splitter treated a
     // `...`-closed block as all-body, so the stale `id:` block leaked into the rendered content.
     const { frontmatter, body } = splitFrontmatter("---\nid: old\n...\nbody\n");
     expect(frontmatter).toBe("id: old");
@@ -77,7 +77,7 @@ describe("splitFrontmatter", () => {
   });
 
   it("does NOT treat `--- ` (trailing space) as an opener — it is plain Markdown to the server", () => {
-    // FrontmatterBlock.openerEnd rejects any trailing char after `---`; the old splitter's `[ \t]*` opener
+    // FrontmatterBlock::opener_end rejects any trailing char after `---`; the old splitter's `[ \t]*` opener
     // matched `--- ` and wrongly stripped the first body line.
     const buffer = "--- \nfirst real body line\n\nmore\n";
     const { frontmatter, body } = splitFrontmatter(buffer);
@@ -153,7 +153,7 @@ describe("frontmatterValue", () => {
  * The C2 surgical WRITE primitives — the client analogue of the server `FrontmatterPatcher`: a single-point
  * splice, never a parse-and-reserialize. The GATING property is byte-fidelity: a single-field edit changes
  * EXACTLY the targeted line and leaves every other byte (unknown keys, comments, quoting, key order, the
- * body, the BOM, the EOL style) byte-identical (the client mirror of `FrontmatterPatcher.postCheckHolds`).
+ * body, the BOM, the EOL style) byte-identical (the client mirror of `FrontmatterPatcher::post_check_holds`).
  */
 describe("setFrontmatterValue", () => {
   // A block with an unknown key, a comment, a quoted value, and a specific key order — the GATING seed.

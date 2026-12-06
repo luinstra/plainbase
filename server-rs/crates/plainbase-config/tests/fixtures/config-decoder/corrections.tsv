@@ -1,3 +1,3 @@
-# Departure, JVM case ID, ruling, TOML input, required outcome (tab-separated).
+# Departure, recorded case ID, ruling, TOML input, required outcome (tab-separated).
 explicit-null	getIsNull-null	TOML has no null literal	value = null	no-null-literal
 label-file-order	labels-error-order	W3-4: check folder labels in file order	roots.docs = { path = "/docs", folderLabels = { z = 3, a = " " } }	roots.docs.folderLabels.z must be a string

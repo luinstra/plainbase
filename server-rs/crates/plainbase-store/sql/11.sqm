@@ -10,8 +10,7 @@
 -- invisible. An install upgraded DURING an outage puts the unreachable pages in limbo, which is the
 -- bug being fixed arriving as intended behavior.
 --
--- Plain migration SQL: the `AS`/import banners live only in the .sq files. verifyMigrations
--- cross-checks this against schema/12.db.
+-- The committed v12 baseline is schema/12.db.
 
 CREATE TABLE retired_binding (
   id BLOB NOT NULL PRIMARY KEY,

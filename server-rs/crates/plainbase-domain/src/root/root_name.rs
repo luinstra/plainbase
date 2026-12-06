@@ -203,7 +203,7 @@ mod tests {
         assert!(failure.contains("Not-Valid"), "{failure}");
         assert!(failure.contains("[a-z][a-z0-9]*(-[a-z0-9]+)*"), "{failure}");
         assert_eq!(RootName::require("docs").unwrap(), RootName::PRIMARY);
-        // The expected message for `require("p")`, recorded from Plainbase 0.7.
+        // The expected message for `RootName::require("p")`, recorded from Plainbase 0.7.
         assert_eq!(
             RootName::require("p").unwrap_err().to_string(),
             "not a valid root name: 'p' (a lowercase slug [a-z][a-z0-9]*(-[a-z0-9]+)*, 2-32 chars, and must not parse as a page id)"

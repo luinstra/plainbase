@@ -188,7 +188,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_null_type_composition_keeps_its_exact_bytes_natively() {
+    fn legacy_null_type_composition_keeps_its_exact_bytes() {
         let case = corpus()
             .into_iter()
             .find(|case| case.name == "legacy-native")

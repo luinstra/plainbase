@@ -2512,7 +2512,7 @@ mod tests {
         assert_eq!(*lock(&calls), ["docs:available", "docs:gate"]);
     }
 
-    // ObjectGitDisabledWarnTest: the warning is present exactly when object mode boots with git disabled. Git enabled
+    // The warning is present exactly when object mode boots with git disabled. Git enabled
     // in object mode wires a real Git provider over the mirror, so it does not fire on every object boot.
 
     /// A configuration from the environment alone, over a DATA_DIR it never opens.

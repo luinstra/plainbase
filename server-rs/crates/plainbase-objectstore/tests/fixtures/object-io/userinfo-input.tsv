@@ -1,8 +1,0 @@
-http://user:pass@localhost/start	http://localhost/next
-http://user:pass@localhost/start	http://other/next
-http://user:pass@localhost/start	http://new:secret@localhost/next
-http://user:pass@localhost/start	//localhost/next
-http://user:pass@localhost/start	http://new@localhost/next
-http://user@localhost/start	http://localhost/next
-http://user:pass@localhost/start	http://:new@localhost/next
-http://localhost/start	http://localhost/next

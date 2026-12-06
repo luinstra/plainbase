@@ -1,16 +1,16 @@
 /**
  * The client half of the `/p/` permalink contract. Two mirrors of server code, deliberately in one
  * file so emission and parse cannot drift:
- *  - `permalinkOf` mirrors `domain/root/RootedPageId.kt` `Permalink.of` (rooted since C5);
- *  - `parsePermalink` mirrors `frameworks/ktor/routes/PermalinkRoute.kt`'s dispatch ORDER: a leading
+ *  - `permalinkOf` mirrors `Permalink::of` in `server-rs/crates/plainbase-domain/src/root/rooted_page_id.rs`;
+ *  - `parsePermalink` mirrors `server-rs/crates/plainbase-http/src/routes/permalink_route.rs`'s dispatch ORDER: a leading
  *    id-shaped segment is a BARE permalink (trailing segments decorative), otherwise a leading root
  *    segment followed by a CANONICAL-id one is the ROOTED form.
  *
  * TWO id gates, not one, because the server has two and they are deliberately different:
- *  - [PAGE_ID_TEXT] mirrors the BARE arm's `PageId.of`, i.e. `Uuid.parseOrNull`: the 36-char
+ *  - [PAGE_ID_TEXT] mirrors the BARE arm's `PageId::of`, i.e. `compat::uuid_parse_or_null`: the 36-char
  *    hyphenated form AND the 32-char hyphenless hex form, either case. A first segment matching THIS
  *    is a bare id, and any trailing segments are decorative.
- *  - [CANONICAL_PAGE_ID] mirrors the ROOTED arm's STRICT `canonicalPageId`: the 36-char hyphenated
+ *  - [CANONICAL_PAGE_ID] mirrors the ROOTED arm's STRICT `canonical_page_id`: the 36-char hyphenated
  *    shape only. The SECOND segment is gated by this one.
  *
  * Gating the FIRST segment strictly would be a bug, not a tightening: the SERVER's dispatcher reads
@@ -31,10 +31,10 @@
  * malformed - splat falls through as a bare id and lets the API say so.
  *
  * KNOWN, BOUNDED divergences, both in the direction of a spurious request that ends in an error view:
- *  - The client does not apply `RootName.of`'s slug grammar to the first segment (lowercase slug, max
+ *  - The client does not apply `RootName::of`'s slug grammar to the first segment (lowercase slug, max
  *    32 chars, never page-id-parsable). So `/p/Extra/{uuid}` or `/p/a_b/{uuid}` parses ROOTED here
  *    while the server's dispatcher answers 400 `invalid_root`. The client then sends `?root=Extra` on
- *    the id read and `pinnedRootOrRefuse()` refuses it with the SAME 400 and the same CODE: an error
+ *    the id read and `pinned_root_or_refuse()` refuses it with the SAME 400 and the same CODE: an error
  *    view, never a wrong page. Gating it here would swap that agreement for a disagreement - the first
  *    segment would become the bare id and the read would answer `invalid_page_id` instead. Nothing
  *    emits these shapes; not chased.

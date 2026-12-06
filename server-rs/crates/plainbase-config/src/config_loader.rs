@@ -1847,8 +1847,7 @@ mod tests {
         }
 
         #[test]
-        fn a_roots_block_parses_in_origin_line_order_with_the_name_tiebreak_inside_the_native_image()
-         {
+        fn a_roots_block_parses_in_origin_line_order_with_the_name_tiebreak() {
             let files = Files::new();
             let converted = include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1872,7 +1871,7 @@ mod tests {
         }
 
         #[test]
-        fn a_symlinked_duplicate_root_is_refused_inside_the_native_image() {
+        fn a_symlinked_duplicate_root_is_refused() {
             let files = Files::new();
             let docs = files.base.join("docs");
             let link = files.base.join("docs-link");
@@ -1897,7 +1896,7 @@ mod tests {
         }
 
         #[test]
-        fn discussion_boolean_decoding_preserves_independent_defaults_in_native() {
+        fn discussion_boolean_decoding_preserves_independent_defaults() {
             let files = Files::new();
             for (value, expected) in [("false", false), ("true", true)] {
                 fs::write(files.operator(), format!("[roots.docs]\npath = \"/roots/docs\"\n[roots.extra]\npath = \"/roots/extra\"\ndiscussionsEnabled = {value}")).unwrap();

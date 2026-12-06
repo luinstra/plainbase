@@ -36,8 +36,7 @@ async fn json_body(response: Response) -> Result<Value, BoxError> {
 }
 
 #[test]
-fn search_endpoint_serves_assembled_hits_and_the_invalid_query_envelope_natively()
--> Result<(), BoxError> {
+fn search_endpoint_serves_assembled_hits_and_the_invalid_query_envelope() -> Result<(), BoxError> {
     let pages = IndexMap::from([("guides/search-smoke.md", PAGE)]);
     assert_eq!(pages.len(), 1);
     with_rest_services(

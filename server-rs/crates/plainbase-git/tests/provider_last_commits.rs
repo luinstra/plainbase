@@ -51,7 +51,7 @@ fn log_walks(tally: &Path) -> usize {
 }
 
 #[test]
-fn last_commits_batches_the_newest_touch_per_path_and_returns_the_right_shas_jgit_oracle() {
+fn last_commits_batches_the_newest_touch_per_path_and_returns_the_right_shas_git_oracle() {
     let repo = GitRepo::new();
     let provider = provider_over(repo.executor(), repo.root(), repo.home());
     let a = tree_path("docs/a.md");

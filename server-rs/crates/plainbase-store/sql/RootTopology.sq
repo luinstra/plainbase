@@ -14,14 +14,12 @@
 -- would limbo the rows on poll 1 while recording the binding, then see the binding as "unchanged" on
 -- poll 2 and reap the corpus - the fix rebuilding the bug two polls later.
 --
--- `at_risk` is a JSON document (kotlinx.serialization, the ONE sanctioned stack - the design's CBOR would
--- have meant a new server dependency, which the native gate forbids). It is decoded WHOLE; a row that
+-- `at_risk` is a JSON document (this column's sanctioned format: the design's CBOR would have meant a new
+-- server dependency, and those default to no). It is decoded WHOLE; a row that
 -- fails to decode is an UNSATISFIABLE at-risk set, never an empty one, so corruption fails CLOSED.
 
-import com.plainbase.domain.root.RootName;
-
 CREATE TABLE root_topology (
-  root TEXT AS RootName NOT NULL PRIMARY KEY,
+  root TEXT NOT NULL PRIMARY KEY,
   binding TEXT NOT NULL,         -- the local path, or endpoint|bucket|prefix
   status TEXT NOT NULL,          -- TRUSTED | UNRESOLVED
   at_risk TEXT NOT NULL          -- the (path, id) bindings that existed when this binding was last set

@@ -143,14 +143,9 @@ struct DirtyPageRow {
 
 impl DirtyPageRow {
     fn into_dirty_page(self) -> Result<DirtyPage, StoreError> {
-        // The refusal message keeps Plainbase 0.7's qualified enum name verbatim; the match is exact, with
-        // no case folding.
-        let stage = Stage::value_of(&self.stage).ok_or_else(|| {
-            StoreError::new(format!(
-                "No enum constant com.plainbase.domain.repository.Stage.{}",
-                self.stage
-            ))
-        })?;
+        // The match is exact, with no case folding.
+        let stage = Stage::value_of(&self.stage)
+            .ok_or_else(|| StoreError::new(format!("No enum constant Stage.{}", self.stage)))?;
         Ok(DirtyPage {
             page_id: self.page_id,
             path: RootedPath {
@@ -301,15 +296,15 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_stored_stage_is_a_store_error_naming_the_qualified_enum() {
+    fn an_unknown_stored_stage_is_a_store_error_naming_the_enum() {
         with_repo(|repo| {
             repo.mark(page_id(), &path(), "sha256:abc", Stage::Writing)
                 .unwrap();
             sql(repo, "UPDATE dirty_page SET stage = 'writing'");
-            let expected = "No enum constant com.plainbase.domain.repository.Stage.writing";
+            let expected = "No enum constant Stage.writing";
             assert_eq!(repo.all().unwrap_err().to_string(), expected);
             assert_eq!(repo.get(&rooted()).unwrap_err().to_string(), expected);
-            // `isDirty` parses no stage.
+            // `is_dirty` parses no stage.
             assert!(repo.is_dirty(&path()).unwrap());
         });
     }

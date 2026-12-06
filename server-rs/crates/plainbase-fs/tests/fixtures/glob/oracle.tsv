@@ -1,5 +1,5 @@
-# 25.0.2+10-jvmci-b01 Mac OS X
-# id	kind	pattern-hex	path-hex	default-JDK	NFC-Linux-semantics
+# Outcomes from a standalone filesystem glob matcher on macOS: the platform default matcher, and its Unix glob translation after NFC for Linux semantics; the generating program was removed after commit 4e295244.
+# id	kind	pattern-hex	path-hex	default-platform	NFC-Linux-semantics
 empty	differential	-	-	true	true
 empty-nonempty	differential	-	61	false	false
 literal	differential	646f63732f612e6d64	646f63732f612e6d64	true	true

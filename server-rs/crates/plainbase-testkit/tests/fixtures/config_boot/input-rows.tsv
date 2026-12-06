@@ -1,5 +1,5 @@
-# The input rows of server/src/test/kotlin/com/plainbase/frameworks/config/ConfigInputProvenanceTest.kt, in order,
-# with each HOCON file literal written as the TOML value of the same type (an unquoted HOCON string is a TOML string).
+# The input rows of Plainbase 0.7's configuration input provenance test, in order,
+# with each 0.7 HOCON file literal written as the TOML value of the same type (an unquoted HOCON string is a TOML string).
 # Columns, tab separated: setting id, environment value (may be empty or a space), operator file value or -, selected
 # value, default value or -, extra environment as NAME=VALUE pairs joined by ; or -.
 # A value is Kind:payload. TextList payloads join items with commas; CwdText is a path relative to the invocation CWD.

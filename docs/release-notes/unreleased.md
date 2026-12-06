@@ -2,7 +2,7 @@
 
 ## Changed
 
-- **Error messages no longer carry JVM runtime text.** Some messages kept Kotlin and Java runtime
+- **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in
     `JSON-RPC batch requests are not supported` instead of naming `kotlinx.serialization` classes. A
@@ -27,3 +27,8 @@
     `a section names heading '<id>', which the page does not have`.
   - A search rebuild without a search indexer reports
     `a search index rebuild needs a search indexer, and none was wired into this index builder`.
+  - Corrupt-row messages from the app database now name only the enum type, for example
+    `No enum constant AgentMode.X` instead of
+    `No enum constant com.plainbase.domain.repository.AgentMode.X`. Rows missing a required value
+    name it instead of reading `Required value was null.`, for example
+    `required column kind is NULL` or `DUPLICATE_ID issue has no page_id`.

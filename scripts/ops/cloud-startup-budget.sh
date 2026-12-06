@@ -14,7 +14,7 @@
 #
 # WHAT the WARM number actually means: every boot runs a full IndexBuilder.rebuild() over the hydrated
 # mirror before /healthz serves 200, so the warm measurement is exec -> first 200 /healthz INCLUDING
-# that index rebuild - a rebuild+serve budget, not a cold-JVM-start figure. At ~1k pages the rebuild can
+# that index rebuild - a rebuild+serve budget, not a process-start figure. At ~1k pages the rebuild can
 # dominate the warm budget; this is exactly why the corpus floor below matters (the number is
 # meaningless at 41 pages).
 #
@@ -44,9 +44,8 @@
 #     - rclone: requires PLAINBASE_BUDGET_RCLONE_REMOTE naming a remote configured to the SAME
 #               endpoint/keys; rclone size "$REMOTE:$BUCKET/$SCOPE" --json (the "count" field).
 #
-# SEEDING a ~1k corpus (no ~1k fixture is checked in - fixtures/demo-docs is ~41 pages, and
-# RenderCorpusPerfTest generates its 1000-page corpus in a temp dir only). Any representative real
-# corpus is equally valid; to mint a reproducible one:
+# SEEDING a ~1k corpus (no ~1k fixture is checked in; fixtures/demo-docs is ~41 pages). Any
+# representative real corpus is equally valid; to mint a reproducible one:
 #   dir=$(mktemp -d)
 #   for i in $(seq 1 1000); do printf '# Page %s\n\nbody %s\n' "$i" "$i" > "$dir/page-$i.md"; done
 #   rclone copy "$dir" "$REMOTE:$BUCKET/$PREFIX"      # or: aws s3 sync "$dir" "s3://$BUCKET/$PREFIX/" --endpoint-url "$ENDPOINT"
@@ -59,7 +58,7 @@
 #               5 runs (etag-diff LIST, no refetch), so every warm sample is genuinely warm. Median
 #               (the 3rd of 5 sorted) vs the warm budget.
 #
-# EVIDENCE: every boot's stderr (logback) is kept as its own file under a per-invocation subdirectory of a
+# EVIDENCE: every boot's stderr is kept as its own file under a per-invocation subdirectory of a
 # log dir that SURVIVES the run (default: a fresh mktemp dir, resolved path printed; override the parent
 # with PLAINBASE_BUDGET_LOG_DIR). After each run the script prints that run's throttle-retry count and
 # hydrate summary line, so a slow or failing run leaves attributable evidence instead of a bare number.

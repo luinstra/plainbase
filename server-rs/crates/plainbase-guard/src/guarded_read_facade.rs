@@ -903,7 +903,7 @@ mod tests {
             let db = Arc::new(AppDb::new(
                 || {
                     let connection = Connection::open_in_memory()?;
-                    // Use only the tables exercised by the facade and remove the `.sq` column type annotations.
+                    // Use only the tables exercised by the facade.
                     for (source, first_query) in
                         [("IdMap", "selectBinding:"), ("AuditLog", "insert:")]
                     {
@@ -913,13 +913,7 @@ mod tests {
                             .unwrap()
                             .1;
                         let ddl = source.split_once(first_query).unwrap().0;
-                        let ddl = &ddl[ddl.find("CREATE TABLE").unwrap()..];
-                        connection.execute_batch(
-                            &ddl.replace(" AS RootName", "")
-                                .replace(" AS TreePath", "")
-                                .replace(" AS PageId", "")
-                                .replace(" AS Boolean", ""),
-                        )?;
+                        connection.execute_batch(&ddl[ddl.find("CREATE TABLE").unwrap()..])?;
                     }
                     Ok(connection)
                 },

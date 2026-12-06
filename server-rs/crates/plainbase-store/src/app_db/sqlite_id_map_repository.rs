@@ -540,41 +540,40 @@ fn read_issue(c: &Connection, row: &Row<'_>) -> Result<IdentityIssue, StoreError
         ValueRef::Null => None,
         _ => Some(required_coerced_text(c, row, "message")?),
     };
-    let required = || StoreError::new("Required value was null.");
-    // The refusal message keeps Plainbase 0.7's qualified enum name verbatim;
-    // the match is strict, with no case folding or unknown-kind fallback.
+    let missing = |field: &str| StoreError::new(format!("{kind} issue has no {field}"));
+    // The match is strict, with no case folding or unknown-kind fallback.
     Ok(match kind.as_str() {
         "DUPLICATE_ID" => IdentityIssue::DuplicateId(DuplicateId {
-            id: page_id.ok_or_else(required)?,
+            id: page_id.ok_or_else(|| missing("page_id"))?,
             root,
             kept_path: path,
-            reassigned_path: TreePath::require(&other_path.ok_or_else(required)?)
+            reassigned_path: TreePath::require(&other_path.ok_or_else(|| missing("other_path"))?)
                 .map_err(store_error)?,
         }),
         "PATCH_REFUSED" => IdentityIssue::PatchRefused(PatchRefused {
             root,
             path,
-            message: message.ok_or_else(required)?,
+            message: message.ok_or_else(|| missing("message"))?,
         }),
         "REDIRECT_CONFLICT" => IdentityIssue::RedirectConflict(RedirectConflict {
             root,
             path,
-            message: message.ok_or_else(required)?,
+            message: message.ok_or_else(|| missing("message"))?,
         }),
         "PATH_COLLISION" => IdentityIssue::PathCollision(PathCollision {
             root,
             kept_path: path,
-            loser_raw_name: other_path.ok_or_else(required)?,
+            loser_raw_name: other_path.ok_or_else(|| missing("other_path"))?,
         }),
         "PATH_SLUG_COLLISION" => IdentityIssue::PathSlugCollision(PathSlugCollision {
             root,
             kept_path: path,
-            loser_path: TreePath::require(&other_path.ok_or_else(required)?)
+            loser_path: TreePath::require(&other_path.ok_or_else(|| missing("other_path"))?)
                 .map_err(store_error)?,
         }),
         _ => {
             return Err(StoreError::new(format!(
-                "No enum constant com.plainbase.domain.model.IdentityIssue.Kind.{kind}"
+                "No enum constant IdentityIssue.Kind.{kind}"
             )));
         }
     })
@@ -1537,9 +1536,13 @@ mod tests {
                     let mut rows = statement.query([]).map_err(store_error)?;
                     let row = rows.next().map_err(store_error)?.unwrap();
                     if fields[2] == "NULL" {
-                        assert!(required_coerced_bytes(c, row, "value").is_err());
-                        assert!(required_coerced_text(c, row, "value").is_err());
-                        assert!(required_long(c, row, "value").is_err());
+                        for error in [
+                            required_coerced_bytes(c, row, "value").unwrap_err(),
+                            required_coerced_text(c, row, "value").unwrap_err(),
+                            required_long(c, row, "value").unwrap_err(),
+                        ] {
+                            assert_eq!(error.to_string(), "required column value is NULL");
+                        }
                         assert!(read_bool(c, row, "value").is_err());
                     } else {
                         assert_eq!(
@@ -1858,7 +1861,7 @@ mod tests {
     }
 
     #[test]
-    fn same_binding_preserves_state_while_every_bound_bind_advances_the_epoch_in_image() {
+    fn same_binding_preserves_state_while_every_bound_bind_advances_the_epoch() {
         let f = Fixture::new();
         let root = RootName::PRIMARY;
         let path = rooted_path(&root, "guides/a.md");
@@ -1917,7 +1920,7 @@ mod tests {
     }
 
     #[test]
-    fn roots_holding_id_retired_roots_holding_id_and_retired_at_round_trip_in_image() {
+    fn roots_holding_id_retired_roots_holding_id_and_retired_at_round_trip() {
         // Each of these three claimant queries crosses the typed-column seam both ways: a root column out, a 16-byte
         // id BLOB in. The tombstone is minted as production mints one, by a second bind at the same (root, path) that
         // displaces the first id. No raw SQL, so the test exercises the adapter rather than a hand-built row.
@@ -1982,7 +1985,7 @@ mod tests {
     }
 
     #[test]
-    fn the_claimant_queries_return_both_rows_for_a_dual_root_id_in_image() {
+    fn the_claimant_queries_return_both_rows_for_a_dual_root_id() {
         let f = Fixture::new();
         let extra = RootName::require("extra").unwrap();
         let p_a = rooted_path(&RootName::PRIMARY, "guides/a.md");
@@ -2033,7 +2036,7 @@ mod tests {
     }
 
     #[test]
-    fn claimant_state_reads_live_and_retired_in_one_statement_with_no_transaction_in_image() {
+    fn claimant_state_reads_live_and_retired_in_one_statement_with_no_transaction() {
         let f = Fixture::new();
         // Every connection the repository opens records each statement it starts.
         let statements = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
@@ -2089,7 +2092,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cross_root_duplicate_id_survives_displacement_and_reclaim_in_image() {
+    fn a_cross_root_duplicate_id_survives_displacement_and_reclaim() {
         // A real dual-root duplicate must survive, not be silently wiped. The root-scoped reads and the incumbent
         // guard fail loudly on the first mis-scoped duplicate, while a global unbind-stale or unretire succeeds and
         // destroys silently, so a test that only checks for One or for no error passes a half-scoped change. This
@@ -2202,7 +2205,7 @@ mod tests {
     }
 
     #[test]
-    fn two_roots_each_hold_their_own_tombstone_for_one_id_in_image() {
+    fn two_roots_each_hold_their_own_tombstone_for_one_id() {
         let f = Fixture::new();
         let main = RootName::PRIMARY;
         let extra = RootName::require("extra").unwrap();
@@ -2261,7 +2264,7 @@ mod tests {
     }
 
     #[test]
-    fn same_path_bind_reclaims_a_retired_id_and_removes_its_tombstone_in_image() {
+    fn same_path_bind_reclaims_a_retired_id_and_removes_its_tombstone() {
         let f = Fixture::new();
         let path = rooted_path(&RootName::PRIMARY, "doc.md");
         let retired = uuid("01010101-0101-0101-0101-010101010101");
@@ -2299,7 +2302,7 @@ mod tests {
     }
 
     #[test]
-    fn retired_binding_and_id_map_where_id_root_are_index_served_in_image() {
+    fn retired_binding_and_id_map_where_id_root_are_index_served() {
         let dir = tempfile::tempdir().unwrap();
         let db =
             super::super::DatabaseFactory::create_driver(&dir.path().join("plainbase.db")).unwrap();

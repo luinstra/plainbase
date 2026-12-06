@@ -270,11 +270,8 @@ impl ProposalRead<'_> {
         let status = self.text("status")?;
         Ok(ProposalSummaryRow {
             id: ProposalIdColumnAdapter::decode(&self.bytes("id")?).map_err(store_error)?,
-            // Both enum failure messages keep Plainbase 0.7's qualified enum name.
             operation: ProposalOperation::value_of(&operation).ok_or_else(|| {
-                StoreError::new(format!(
-                    "No enum constant com.plainbase.domain.repository.ProposalOperation.{operation}"
-                ))
+                StoreError::new(format!("No enum constant ProposalOperation.{operation}"))
             })?,
             page_id: if self.value("page_id")? == ValueRef::Null {
                 None
@@ -287,9 +284,7 @@ impl ProposalRead<'_> {
             root: RootNameColumnAdapter::decode(&self.text("root")?).map_err(store_error)?,
             base_hash: self.optional_text("base_hash")?,
             status: ProposalStatus::value_of(&status).ok_or_else(|| {
-                StoreError::new(format!(
-                    "No enum constant com.plainbase.domain.repository.ProposalStatus.{status}"
-                ))
+                StoreError::new(format!("No enum constant ProposalStatus.{status}"))
             })?,
             rationale: self.text("rationale")?,
             author_issuer: self.text("author_issuer")?,
@@ -957,12 +952,21 @@ mod tests {
             "/tests/fixtures/proposals/corrupt.sql"
         ));
         assert_eq!(cases.split_terminator('\n').count(), 6);
-        for sql in cases.split_terminator('\n') {
+        // The first two rows are the enum names.
+        let messages = [
+            "No enum constant ProposalOperation.edit",
+            "No enum constant ProposalStatus.pending",
+        ];
+        for (index, sql) in cases.split_terminator('\n').enumerate() {
             let (_file, repo) = repo();
             repo.insert(row()).unwrap();
             update(&repo, sql);
-            assert!(repo.find_by_id(row().id).is_err(), "{sql}");
-            assert!(repo.all().is_err(), "{sql}");
+            let by_id = repo.find_by_id(row().id).expect_err(sql);
+            let all = repo.all().expect_err(sql);
+            if let Some(message) = messages.get(index) {
+                assert_eq!(by_id.to_string(), *message, "{sql}");
+                assert_eq!(all.to_string(), *message, "{sql}");
+            }
         }
     }
 

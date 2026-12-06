@@ -352,7 +352,7 @@ body {
 
 /*
  * Broken / blocked links: the server renderer drops the href and emits
- * `data-pb-link-error="{class}"` (FlexmarkRenderer; the error class is frozen PB-LINK-1
+ * `data-pb-link-error="{class}"` (pulldown_renderer.rs; the error class is frozen PB-LINK-1
  * surface). We style THAT marker — brokenness is never re-derived client-side.
  */
 .pb-prose [data-pb-link-error] {

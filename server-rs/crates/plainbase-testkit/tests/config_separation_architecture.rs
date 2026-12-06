@@ -495,9 +495,6 @@ fn pure_config_owners_stay_free_of_parsing_filesystem_logging_and_wiring_effects
                 "DataDirLock",
                 "ServerResources",
                 "prepare_root_boot_inputs",
-                "ConfigFactory",
-                "parseFile",
-                "parseString",
                 "toml_edit",
             ],
         );
@@ -526,10 +523,7 @@ fn toml_parsing_and_config_sources_have_one_loader_decoder_ownership_path() {
     );
 
     let decoder = config(DECODER);
-    let forbidden = forbidden_tokens(
-        decoder,
-        ["ConfigLoader", "resolve", "resolve_with", "resolveWith"],
-    );
+    let forbidden = forbidden_tokens(decoder, ["ConfigLoader", "resolve", "resolve_with"]);
     assert!(forbidden.is_empty(), "{forbidden:?}");
     let calls = Regex::new(r"\bConfigDecoder\s*::\s*\w+").unwrap();
     assert!(!calls.is_match(decoder));

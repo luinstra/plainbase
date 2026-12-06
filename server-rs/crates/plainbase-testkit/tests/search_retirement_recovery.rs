@@ -1555,7 +1555,7 @@ fn _4096_retired_identities_do_not_cause_no_op_mutations_and_explicit_rebuild_ca
 }
 
 #[test]
-fn sequential_retirement_exclusion_refusal_reclaim_and_targeted_upsert_use_real_callbacks_in_image()
+fn sequential_retirement_exclusion_refusal_reclaim_and_targeted_upsert_use_real_callbacks()
 -> TestResult {
     let graph = NativeRetirementGraph::new()?;
     graph.observe_root()?;
@@ -1632,8 +1632,7 @@ fn sequential_retirement_exclusion_refusal_reclaim_and_targeted_upsert_use_real_
 }
 
 #[test]
-fn after_capture_reclaim_waits_for_old_swap_then_publishes_through_real_create_in_image()
--> TestResult {
+fn after_capture_reclaim_waits_for_old_swap_then_publishes_through_real_create() -> TestResult {
     let graph = NativeRetirementGraph::new()?;
     graph.observe_root()?;
     let builder = &graph.local.builder;

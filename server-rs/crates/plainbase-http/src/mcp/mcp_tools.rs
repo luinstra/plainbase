@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(alternatives[2]["properties"]["block_start"]["minimum"], 0);
     }
 
-    // Byte pin against the oracle output in schemas.tsv (see its regenerate.sh).
+    // Byte pin against the output recorded in schemas.tsv.
     #[test]
     fn every_schema_and_description_matches_the_recorded_bytes_in_inventory_order() {
         assert_eq!(SCHEMAS.lines().count(), 11);

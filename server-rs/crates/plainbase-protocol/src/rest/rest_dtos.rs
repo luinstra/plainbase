@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn tree_discussion_false_round_trips_and_default_true_stays_omitted_in_native() {
+    fn tree_discussion_false_round_trips_and_default_true_stays_omitted() {
         assert_discussion_encoding();
     }
 

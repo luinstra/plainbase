@@ -21,7 +21,7 @@ const PNG: &[u8; 8] = include_bytes!(concat!(
 ));
 
 #[test]
-fn an_asset_uploads_and_serves_back_natively() -> Result<(), BoxError> {
+fn an_asset_uploads_and_serves_back() -> Result<(), BoxError> {
     with_rest_services(
         NativeRestOptions {
             pages: IndexMap::from([("guides/native.md", PAGE)]),

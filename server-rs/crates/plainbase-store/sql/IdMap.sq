@@ -9,28 +9,23 @@
 -- root columns hold the validated RootName slug (ADR-0011 D14: TEXT names, human-inspectable
 -- alongside hex(id); 'main' is reserved so migration stamps are safe forever).
 
-import com.plainbase.domain.content.TreePath;
-import com.plainbase.domain.page.PageId;
-import com.plainbase.domain.root.RootName;
-import kotlin.Boolean;
-
 -- One binding per (root, path) AND per (id, root) (per-root identity, C5): the same page id may live in SEVERAL
 -- roots at once, and within a root the §5.2 duplicate policy plus bind()'s root-scoped stale sweep keep an id bound
 -- to at most one (root, path). So UNIQUE(id, root) - NOT UNIQUE(id) - is the invariant the schema enforces. The
 -- constraint is id-LEADING so its one autoindex serves both the bare resolver's WHERE id = ? and the root-scoped
--- incumbent's WHERE id = ? AND root = ? as index SEARCHes (proved by IdMapIndexUsageTest).
+-- incumbent's WHERE id = ? AND root = ? as index SEARCHes (proved by EXPLAIN QUERY PLAN in sqlite_id_map_repository.rs).
 CREATE TABLE id_map (
-  root TEXT AS RootName NOT NULL,
-  path TEXT AS TreePath NOT NULL,
-  id BLOB AS PageId NOT NULL,
-  materialized INTEGER AS Boolean NOT NULL,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  id BLOB NOT NULL,
+  materialized INTEGER NOT NULL,
   PRIMARY KEY (root, path),
   UNIQUE (id, root)
 );
 
 -- A flattened IdentityIssue: kind discriminates the sealed variant; the remaining columns carry
 -- whichever context that variant defines (the per-kind mapping is documented in ONE place —
--- SqlDelightIdMapRepository.IssueRow). The natural key is (kind, root, path, other_root,
+-- IssueRow in sqlite_id_map_repository.rs). The natural key is (kind, root, path, other_root,
 -- other_path, page_id) and the UNIQUE constraint makes record() idempotence schema-enforced, not
 -- application-level. Variants without a second root/path or an id store sentinels ('' /
 -- zero-length BLOB) instead of NULL: SQLite treats NULLs as DISTINCT inside a UNIQUE index, which
@@ -39,8 +34,8 @@ CREATE TABLE id_map (
 -- the row's own root. The column stays because it is part of the UNIQUE key above.
 CREATE TABLE identity_issue (
   kind TEXT NOT NULL,
-  root TEXT AS RootName NOT NULL,
-  path TEXT AS TreePath NOT NULL,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
   other_root TEXT NOT NULL,
   other_path TEXT NOT NULL,
   page_id BLOB NOT NULL,
@@ -50,7 +45,7 @@ CREATE TABLE identity_issue (
 
 -- TOMBSTONES (C0). A binding that leaves id_map lands here, and its id is RESERVED within its root (the PK is
 -- (root, id), per-root identity C5): /p/{root}/{id} answers 410 Gone naming the last-known path instead of the
--- 404 that tells an agent to drop its citation. IdMapRepository.kt:14 says why this table has to exist at all - "durability is only
+-- 404 that tells an agent to drop its citation. The IdMapRepository header says why this table has to exist at all - "durability is only
 -- promised for materialized ids" - so for an UNMATERIALIZED page the id_map row is the SOLE record a
 -- path ever had that id: hard-delete it and the page returns with a fresh id, permalink gone forever.
 --
@@ -63,16 +58,16 @@ CREATE TABLE identity_issue (
 -- The reservation is PER ROOT (the PK is (root, id), and id_map is UNIQUE(id, root)): a tombstone under root R
 -- reserves id X for R's own page only, and a retired (R, X) may be reclaimed ONLY by the same page returning to its
 -- OWN (root, path) under R; anyone else mints fresh. No SQL UNIQUE can span the live and retired tables, so that
--- cross-table reservation is enforced INSIDE the bind transaction - SqlDelightIdMapRepository.bind - never by
+-- cross-table reservation is enforced INSIDE the bind transaction - SqliteIdMapRepository::bind - never by
 -- convention. Two roots may each hold a tombstone for one id at once (a legal per-root retirement).
 --
 -- No GC. A row per page that ever existed is nothing, and a retention horizon is just soft-retirement
 -- becoming hard on a timer - i.e. the permalink-destroyer this table exists to prevent.
 CREATE TABLE retired_binding (
-  id BLOB AS PageId NOT NULL,
-  root TEXT AS RootName NOT NULL,
-  path TEXT AS TreePath NOT NULL,
-  materialized INTEGER AS Boolean NOT NULL,
+  id BLOB NOT NULL,
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  materialized INTEGER NOT NULL,
   retired_at INTEGER NOT NULL,
   PRIMARY KEY (root, id)
 );
@@ -91,10 +86,10 @@ CREATE INDEX retired_binding_id ON retired_binding(id);
 -- Documented derived-state exception: NOT rebuildable from the tree alone — losing DATA_DIR loses
 -- old-URL continuity.
 CREATE TABLE url_alias (
-  root TEXT AS RootName NOT NULL,
-  path TEXT AS TreePath NOT NULL,
-  id BLOB AS PageId NOT NULL,
-  target_root TEXT AS RootName NOT NULL DEFAULT 'main',
+  root TEXT NOT NULL,
+  path TEXT NOT NULL,
+  id BLOB NOT NULL,
+  target_root TEXT NOT NULL DEFAULT 'main',
   PRIMARY KEY (root, path)
 );
 
@@ -115,16 +110,16 @@ ORDER BY m.path
 LIMIT :limit;
 
 -- The bare-id resolver's LIVE claimant list (Option B). Index-served by the id-leading UNIQUE(id, root). Shaped
--- List<RootName> for the C5 multiplicity the One/Ambiguous/None contract models - post-flip it is 0..N rows, one
--- per root holding the id live.
+-- as a `Vec<RootName>` for the multiplicity the One/Ambiguous/None contract models: 0..N rows, one per root
+-- holding the id live.
 selectRootsHoldingId:
 SELECT root
 FROM id_map
 WHERE id = :id;
 
 -- The retired-claimant list, index-served by retired_binding_id. No longer on the production hot path (the resolver
--- reads selectClaimantsById via claimantState); KEPT as the list twin of selectRootsHoldingId, pinned by
--- IdMapClaimantQueriesNativeTest and the resolver fakes.
+-- reads selectClaimantsById via claimant_state); KEPT as the list twin of selectRootsHoldingId, pinned by
+-- the claimant query tests in sqlite_id_map_repository.rs and the resolver fakes.
 selectRetiredRootsHoldingId:
 SELECT root
 FROM retired_binding
@@ -240,7 +235,7 @@ DELETE FROM retired_binding
 WHERE root = :root AND id = :id;
 
 -- C5: EVERY tombstone row for an id (0..N once two roots may each hold one). Index-served by retired_binding_id.
--- LIST-shaped on purpose: a single-row `executeAsOneOrNull` by id would throw the moment a second root tombstones it.
+-- LIST-shaped on purpose: once a second root tombstones the id there are two rows, so callers must read every row.
 -- The resolver's claimant state is served by selectClaimantsById (both lists, one snapshot); this is the standalone
 -- retired-rows twin. Added UNUSED in Commit A.
 selectRetiredRowsById:
@@ -248,14 +243,14 @@ SELECT *
 FROM retired_binding
 WHERE id = :id;
 
--- C5: BOTH claimant lists for an id in ONE statement, so claimantState reads them WITHOUT a transaction. Because BEGIN
+-- C5: BOTH claimant lists for an id in ONE statement, so claimant_state reads them WITHOUT a transaction. Because BEGIN
 -- IMMEDIATE takes the app DB write lock at transaction start, wrapping this read would put that global lock in front of
 -- every bare-id read and consume the busy budget. The file-backed driver uses one connection per thread for transaction
 -- scope. A single SQLite SELECT is already a consistent cross-table snapshot, so this keeps the torn-read atomicity the
--- wrapping transaction gave WITHOUT the BEGIN. The
--- typed retired_binding SELECT leads so the shared columns inherit its path/id/materialized/retired_at adapters; the
--- live SELECT carries NULLs there. kind: 1 = a retired tombstone (its columns non-null), 0 = a live claimant (root
--- only). Index-served both sides (retired_binding_id; the id-leading UNIQUE(id, root)).
+-- wrapping transaction gave WITHOUT the BEGIN. Both arms project root, path, id and materialized, and the repository
+-- decodes every row with the same binding reader. Only retired_at differs: kind 1 = a retired tombstone with its
+-- retired_at, kind 0 = a live binding whose retired_at is NULL and never read. Index-served both sides
+-- (retired_binding_id; the id-leading UNIQUE(id, root)).
 selectClaimantsById:
 SELECT 1 AS kind, root, path, id, materialized, retired_at
 FROM retired_binding

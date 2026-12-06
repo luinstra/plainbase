@@ -2741,10 +2741,10 @@ mod tests {
         }
     }
 
-    // SnakeYAML oracle. Its referee is SnakeYAML 2.7, which has no Rust counterpart here. The constants below are
-    // SnakeYAML's own reading of each golden's frontmatter, recorded over the bytes these tests build (from the first
-    // byte after the leading extras, which is 0 for every golden). `assert_discussion_oracle` compares the decoded
-    // record with them field by field.
+    // Recorded YAML oracle. The constants below are an independent YAML parser's own reading of each golden's
+    // frontmatter, recorded alongside Plainbase 0.7 over the bytes these tests build (from the first byte after the
+    // leading extras, which is 0 for every golden). `assert_discussion_oracle` compares the decoded record with them
+    // field by field.
 
     const ORACLE_PAGE: &str = r#"format = S"plainbase-discussion/1"
 id = S"01900000-0000-7000-8000-000000000001"
@@ -2857,7 +2857,7 @@ x_list = L[S"a", ]
 x_note = S"one\u{A}\u{A}two\u{A}"
 anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#;
 
-    /// A value as SnakeYAML returned it: a string, an integer or a list of strings.
+    /// A value as the recorded YAML reading holds it: a string, an integer or a list of strings.
     #[derive(Debug, Clone, PartialEq)]
     enum Yaml {
         Str(String),
@@ -2865,8 +2865,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         List(Vec<String>),
     }
 
-    /// Reads the printed SnakeYAML mapping. `\u{X}` stands for a code point the printer escaped.
-    fn snakeyaml_mapping(printed: &str) -> HashMap<&str, Yaml> {
+    /// Reads a printed recorded mapping. `\u{X}` stands for a code point the printer escaped.
+    fn recorded_mapping(printed: &str) -> HashMap<&str, Yaml> {
         let unescape = |quoted: &str| {
             let inner = quoted
                 .strip_prefix("S\"")
@@ -2971,10 +2971,10 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         }
     }
 
-    fn assert_discussion_oracle(bytes: &[u8], snakeyaml: &str) {
+    fn assert_discussion_oracle(bytes: &[u8], recorded: &str) {
         let record = oracle_discussion(bytes);
         assert_eq!(record.fields().extras.leading_length(), 0);
-        let actual = snakeyaml_mapping(snakeyaml);
+        let actual = recorded_mapping(recorded);
         for (key, value) in discussion_oracle_expected(record.fields()) {
             assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
         }
@@ -3078,10 +3078,10 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         expected
     }
 
-    fn assert_comment_oracle(bytes: &[u8], snakeyaml: &str) {
+    fn assert_comment_oracle(bytes: &[u8], recorded: &str) {
         let record = oracle_comment(bytes);
         assert_eq!(record.extras.leading_length(), 0);
-        let actual = snakeyaml_mapping(snakeyaml);
+        let actual = recorded_mapping(recorded);
         for (key, value) in comment_oracle_expected(&record) {
             assert_eq!(actual.get(key.as_str()), Some(&value), "{key}");
         }
@@ -3144,7 +3144,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         expected
     }
 
-    /// One seed's share of the SnakeYAML digest: the seed index, `C` or `D` for its kind, then its known keys sorted,
+    /// One seed's share of the recorded digest: the seed index, `C` or `D` for its kind, then its known keys sorted,
     /// each with a tagged value (`S` text, `I` integer, `L` list of texts). Every text is its UTF-8 bytes after a
     /// big-endian 4-byte length; integers are big-endian 8 bytes.
     fn oracle_frame(index: usize, is_comment: bool, mut expected: Vec<(String, Yaml)>) -> Vec<u8> {
@@ -3196,7 +3196,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn snakeyaml_agrees_on_every_golden_and_seeded_record() {
+    fn recorded_yaml_agrees_on_every_golden_and_seeded_record() {
         let page = oracle_page_bytes("Ada");
         let quote = oracle_page_bytes("ci-bot")
             .replace("status: \"open\"", "status: \"resolved\"")
@@ -3253,9 +3253,9 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
         assert_discussion_oracle(&reattached, ORACLE_REATTACHED);
         assert_comment_oracle(comment.as_bytes(), ORACLE_COMMENT);
         assert_comment_oracle(retracted.as_bytes(), ORACLE_RETRACTED);
-        // The seeded half: every seed decodes, and its known fields hash to the digest of SnakeYAML's own reading of
+        // The seeded half: every seed decodes, and its known fields hash to the digest of the recorded YAML reading of
         // the same keys. That digest was recorded from Plainbase 0.7 over the same 1,000 seed encodings, with the
-        // leading extras dropped, after a per-seed comparison against SnakeYAML had passed on all of them.
+        // leading extras dropped, after a per-seed comparison against that reading had passed on all of them.
         use sha2::{Digest, Sha256};
         let mut digest = Sha256::new();
         for (index, generated) in generate_seeds().iter().enumerate() {
@@ -3274,7 +3274,7 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn snakeyaml_agrees_on_the_extras_goldens() {
+    fn recorded_yaml_agrees_on_the_extras_goldens() {
         let extra = "x_future: \"kept\"\nx_list:\n  - \"a\"\n# note\nx_note: |\n  one\n\n  two\n";
         let bytes = oracle_page_bytes("Ada").replace(
             "anchor_content_hash:",
@@ -3286,8 +3286,8 @@ anchor_content_hash = S"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
     }
 
     #[test]
-    fn snakeyaml_agrees_on_raw_line_breaks_inside_known_values() {
-        // Either outcome counts as agreement: a refusal, or a label equal to SnakeYAML's (`Ada Grace` for NEL,
+    fn recorded_yaml_agrees_on_raw_line_breaks_inside_known_values() {
+        // Either outcome counts as agreement: a refusal, or a label equal to the recorded reading (`Ada Grace` for NEL,
         // `Ada\u2028Grace` for LS). The codec refuses both, as Plainbase 0.7 did, and this pins that refusal.
         for line_break in ['\u{0085}', '\u{2028}'] {
             let bytes = oracle_page_bytes(&format!("Ada{line_break}Grace"));

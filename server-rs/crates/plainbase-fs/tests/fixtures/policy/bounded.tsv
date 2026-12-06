@@ -1,4 +1,4 @@
-# pattern	action	path	expected
+# pattern	action	path	expected (file rows from a standalone filesystem glob matcher, traverse rows from the original policy test's assertions; the generating program was removed after commit 4e295244)
 {*.md,*.txt}	file	README.md	true
 {*.md,*.txt}	file	notes.txt	true
 {*.md,*.txt}	file	docs/page.md	false

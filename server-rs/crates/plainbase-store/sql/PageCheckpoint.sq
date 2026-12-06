@@ -7,17 +7,13 @@
 -- and permalinks never depend on it. Created here in S2 (which owns the single Phase-2 app-DB
 -- migration, 2.sqm); written and consumed by S5's checkpoint listener + IndexBuilder.
 
-import com.plainbase.domain.content.TreePath;
-import com.plainbase.domain.page.PageId;
-import com.plainbase.domain.root.RootName;
-
 -- PK is (root, id): the row is keyed by the page's real (root, id) identity so a duplicate id under a
 -- future extra root cannot collide a checkpoint row (ADR-0011 D14). root also qualifies the
 -- root-relative url_path.
 CREATE TABLE page_checkpoint (
-  id BLOB AS PageId NOT NULL,
-  root TEXT AS RootName NOT NULL,
-  url_path TEXT AS TreePath,
+  id BLOB NOT NULL,
+  root TEXT NOT NULL,
+  url_path TEXT,
   PRIMARY KEY (root, id)
 );
 

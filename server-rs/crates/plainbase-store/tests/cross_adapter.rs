@@ -98,16 +98,7 @@ impl Fixture {
             ] {
                 let source = SQL_SOURCES.iter().find(|(n, _)| *n == name).unwrap().1;
                 let ddl = source.split_once(&format!("\n{first_label}:")).unwrap().0;
-                // The `.sq` import lines and column type annotations are not SQLite syntax.
-                let ddl = ddl
-                    .split_inclusive('\n')
-                    .filter(|line| !line.starts_with("import "))
-                    .collect::<String>()
-                    .replace(" AS RootName", "")
-                    .replace(" AS TreePath", "")
-                    .replace(" AS PageId", "")
-                    .replace(" AS Boolean", "");
-                c.execute_batch(&ddl).map_err(sql_error)?;
+                c.execute_batch(ddl).map_err(sql_error)?;
             }
             Ok(())
         })
@@ -451,7 +442,7 @@ fn a_real_accepted_proof_retires_the_rooted_binding_deletes_recovery_state_and_l
 }
 
 #[test]
-fn whole_and_point_reads_agree_across_roots_reclaim_and_tombstone_cardinality_in_image() {
+fn whole_and_point_reads_agree_across_roots_reclaim_and_tombstone_cardinality() {
     let f = Fixture::new();
     let main = RootName::PRIMARY;
     let extra = RootName::require("extra").unwrap();
@@ -881,7 +872,7 @@ fn a_blocked_log_consumer_does_not_hold_the_write_lock_through_a_corrupt_at_risk
 }
 
 #[test]
-fn a_file_backed_bind_waits_for_a_real_writer_in_the_native_image() {
+fn a_file_backed_bind_waits_for_a_real_writer() {
     let f = Fixture::new();
     let root = RootName::PRIMARY;
     let holder_path = path(&root, "holder.md");

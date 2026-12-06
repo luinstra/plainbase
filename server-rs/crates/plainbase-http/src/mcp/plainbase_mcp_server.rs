@@ -904,7 +904,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_contains_failures_and_still_encodes_direct_success_in_the_native_image() {
+    fn tool_result_contains_failures_and_still_encodes_direct_success() {
         let failure = tool_result::<ListChangesResponse>(|| panic!("native containment sentinel"));
         assert_eq!(failure.content.len(), 1);
         assert_eq!(failure.is_error, Some(true));

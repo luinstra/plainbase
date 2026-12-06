@@ -252,7 +252,7 @@ export const sessionQuery = queryOptions({
 
 /**
  * PB-PROPOSE-1 review queue — `GET /api/v1/changes` returns ALL statuses (the client decides presentation —
- * F1). `checkRead` suffices, so any authenticated reader can list.
+ * F1). `check_read` suffices, so any authenticated reader can list.
  */
 export const changesQuery = queryOptions({
   queryKey: ["changes"],

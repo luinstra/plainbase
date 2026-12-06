@@ -1904,9 +1904,9 @@ mod tests {
         }
     }
 
-    // The converter half of `LocalThemeStylesheetsNativeTest.themesDirectorySchemeWithNonAsciiAuthorConverts`,
-    // with its scheme text and expected CSS (`trimIndent()` applied by hand). The adapter half, which reads
-    // the file and strips the BOM, waits for the filesystem adapter's port.
+    // The converter half of a case shared with the filesystem adapter, with its scheme text and expected CSS.
+    // The adapter half, which reads the file and strips the BOM, is the test of the same name in
+    // plainbase-fs `local_theme_stylesheets.rs`.
     #[test]
     fn themes_directory_scheme_with_non_ascii_author_converts() {
         let mut scheme = String::from(

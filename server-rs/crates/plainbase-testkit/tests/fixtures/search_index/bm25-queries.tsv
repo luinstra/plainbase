@@ -8,7 +8,7 @@
 # beats body text (rollback, prerequisites, postmortems, ingress); tag and alias hits rank sensibly
 # (quickstart, oncall, runbook); multi-token and prefix queries land (deploy guide, getting started).
 #
-# The rows are the JVM server's golden, copied unchanged.
+# The rows are the pre-0.8 server's golden, copied unchanged.
 #
 # Columns (tab-separated): query  expected-top1-path  expected-top1-heading_id ("-" = page-level)
 #

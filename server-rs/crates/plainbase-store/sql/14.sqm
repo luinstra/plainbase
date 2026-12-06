@@ -1,12 +1,12 @@
 -- v14 -> v15: per-root identity C2. The three independent-table PKs re-key to (root, id) so a duplicate id
 -- under a future extra root cannot collide a row; url_alias gains a TARGET root so a resolved alias names a
 -- (root, id) rather than a bare id. id_map is UNTOUCHED (UNIQUE(id) still holds through C4). SQLite cannot
--- ALTER a PRIMARY KEY, so the three PK tables rebuild; url_alias takes the ADD COLUMN idiom (10.sqm:67), and
+-- ALTER a PRIMARY KEY, so the three PK tables rebuild; url_alias takes the ADD COLUMN idiom (proposals in 10.sqm), and
 -- its target_root is BACKFILLED from the id's real root (id_map, then retired_binding), NOT defaulted to
 -- 'main' - a durable alias may target an extra-root page, and 'main' would silently retarget it. A target
 -- absent from BOTH tables is a dangling alias (retained, not shadow-swept; it resolves to no page): its
 -- COALESCE-to-'main' is a harmless placeholder. The retired_binding subquery is a one-shot full scan (id is
--- the 2nd PK column). Plain migration SQL. verifyMigrations cross-checks this against schema/15.db.
+-- the 2nd PK column). The committed v15 baseline is schema/15.db.
 
 CREATE TABLE retired_binding_v15 (
   id BLOB NOT NULL,

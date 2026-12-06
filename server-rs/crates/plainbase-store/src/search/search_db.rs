@@ -139,6 +139,11 @@ impl std::fmt::Debug for SearchDb {
     }
 }
 
+const _: () = assert!(
+    SearchDb::SCHEMA_VERSION > 3,
+    "a search.db written by Plainbase 0.7 records schema version 3 and must be rebuilt, never reused"
+);
+
 impl SearchDb {
     /// Section text and heading IDs are renderer output, so renderer changes also invalidate the index.
     /// Bump on schema or indexing-semantics changes: derived state is dropped and recreated, never migrated.
@@ -970,8 +975,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_reader_setup_failure_closes_every_acquired_connection_exactly_once_in_the_native_image()
-     {
+    fn a_later_reader_setup_failure_closes_every_acquired_connection_exactly_once() {
         let fixture = Fixture::new();
         let primary = failure("native reader PRAGMA failed");
         let (result, records) = recording_db(
@@ -1342,29 +1346,6 @@ mod tests {
         })
         .unwrap();
         db.close().unwrap();
-    }
-
-    #[test]
-    fn renderer_schema_version_differs_from_the_kotlin_declaration() {
-        let kotlin =
-            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(
-                "../../../server/src/main/kotlin/com/plainbase/frameworks/search/SearchDb.kt",
-            ))
-            .expect("Remove this test when the Kotlin server is removed; its source is required for schema comparison");
-        let declarations: Vec<_> = kotlin
-            .lines()
-            .filter_map(|line| line.trim().strip_prefix("const val SCHEMA_VERSION: Int = "))
-            .collect();
-        assert_eq!(
-            declarations.len(),
-            1,
-            "one Kotlin schema-version declaration"
-        );
-        let kotlin_version: i32 = declarations[0]
-            .trim()
-            .parse()
-            .expect("Kotlin SCHEMA_VERSION is an integer literal");
-        assert_ne!(SearchDb::SCHEMA_VERSION, kotlin_version);
     }
 
     #[test]

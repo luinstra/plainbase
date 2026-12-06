@@ -11,6 +11,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Instant;
 
+/// The largest stylesheet served, in bytes, including any leading byte order mark.
+const MAX_STYLESHEET_BYTES: usize = 262_144;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ThemeRead {
     Bytes { bytes: Vec<u8> },
@@ -246,7 +249,7 @@ impl LocalThemeStylesheets {
             }
             Err(_) => return failure(ThemeReadFailure::Unreadable),
         };
-        let mut bytes = vec![0; 262_145];
+        let mut bytes = vec![0; MAX_STYLESHEET_BYTES + 1];
         let mut count = 0;
         // Close exactly once before inspecting bytes, including when reading fails.
         let read_result = (|| -> io::Result<()> {
@@ -268,7 +271,7 @@ impl LocalThemeStylesheets {
         if read_result.is_err() || close_result.is_err() {
             return failure(ThemeReadFailure::Unreadable);
         }
-        if count > 262_144 {
+        if count > MAX_STYLESHEET_BYTES {
             return failure(ThemeReadFailure::Oversize);
         }
         bytes.truncate(count);

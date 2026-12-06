@@ -99,7 +99,7 @@ mod tests {
 
     // Check the exact wire bytes for the encode-only response DTOs.
     #[test]
-    fn the_pb_read_2_response_dtos_encode_decode_round_trip_through_rest_json_natively() {
+    fn the_pb_read_2_response_dtos_encode_decode_round_trip_through_rest_json() {
         let validate_links = ValidateLinksResponse {
             broken: vec![
                 BrokenLinkDto {

@@ -3,8 +3,7 @@
 --
 -- SQLite cannot alter a PRIMARY KEY, so the five typed tables rebuild (CREATE new + INSERT ... SELECT
 -- + DROP + ALTER RENAME); proposals takes the 8.sqm ADD COLUMN idiom (the DEFAULT backfills and
--- stamps future inserts, ADR-0011 D18). Plain migration SQL: the `AS`/import banners live only in
--- the .sq files. verifyMigrations cross-checks this against schema/11.db.
+-- stamps future inserts, ADR-0011 D18). The committed v11 baseline is schema/11.db.
 
 CREATE TABLE id_map_v11 (
   root TEXT NOT NULL,
