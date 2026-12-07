@@ -965,6 +965,27 @@ mod tests {
         Ok((base, inputs))
     }
 
+    #[test]
+    fn public_mode_is_an_unsupported_managed_environment_setting() -> TestResult {
+        let (_base, inputs) = fixture()?;
+        let mut env = inputs.environment().clone();
+        env.insert("PLAINBASE_PUBLIC".to_owned(), "1".to_owned());
+        let inputs = InvocationInputs::new(
+            env,
+            inputs.cwd().to_owned(),
+            inputs.legacy_probe_dir().to_owned(),
+        )?;
+        let error = managed_config(&inputs).unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref::<DesktopServeError>(),
+                Some(DesktopServeError::UnsupportedEnvironment)
+            ),
+            "{error:?}"
+        );
+        Ok(())
+    }
+
     fn clean_run() -> RunOutcome {
         run_owned_server(|_, _| Ok(()))
     }

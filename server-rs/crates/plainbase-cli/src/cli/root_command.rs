@@ -172,6 +172,10 @@ impl RootCommand {
         let Some(config) = load("root", output, || inputs.load())? else {
             return Ok(1);
         };
+        if config.public {
+            output.error("root: cannot change managed roots in public mode")?;
+            return Ok(1);
+        }
         // Topology and provenance come from the same installed snapshot under the lock.
         let managed = config
             .roots

@@ -24,6 +24,8 @@ pub struct PlainbaseConfig {
     pub git: GitConfig,
     /// Bind-guard and secure-context inputs (ADR-0008).
     pub auth: AuthConfig,
+    /// Requests whole-app public mode.
+    pub public: bool,
     /// Local filesystem authority or an S3-compatible bucket.
     pub storage: StorageConfig,
     /// Warn when object mode ignores explicitly selected CONTENT_DIR.
@@ -76,6 +78,7 @@ impl PlainbaseConfig {
             max_asset_bytes: Self::DEFAULT_MAX_ASSET_BYTES,
             git: GitConfig::default(),
             auth: AuthConfig::default(),
+            public: false,
             storage,
             content_dir_source: ConfigSource::Default,
             roots,
