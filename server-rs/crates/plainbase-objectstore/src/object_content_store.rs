@@ -489,7 +489,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // A complete walk is only one prerequisite for an absence proof. The index also
         // requires selected page bytes and passing binding and proof checks. An incomplete scan
         // still serves the files it did find and supplies no new retirement evidence.
-        scanned.complete = self.mirror_holds_generation()?;
+        scanned.complete &= self.mirror_holds_generation()?;
         Ok(scanned)
     }
 
@@ -1969,6 +1969,7 @@ impl ObjectContentStore<crate::S3ObjectClient> {
 pub(crate) mod tests {
     use std::fs;
     use std::future::pending;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
@@ -2360,6 +2361,41 @@ pub(crate) mod tests {
         assert!(store.scan().unwrap().complete);
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
+        assert!(!store.scan().unwrap().complete);
+    }
+
+    struct RestorePermissions<'a>(&'a Path, fs::Permissions);
+
+    impl Drop for RestorePermissions<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+
+    #[test]
+    fn an_incomplete_mirror_walk_stays_incomplete() {
+        let (_temp, store) = mirror_store();
+        let path = TreePath::require("listed.md").unwrap();
+        seed_cas_cache(&store, &path, b"body", "current");
+        publish_list(&store, Some(("listed.md", "current")));
+
+        let stray = store.shared.mirror_root.join("stray");
+        let note = stray.join("note.md");
+        fs::create_dir(&stray).unwrap();
+        fs::write(&note, b"stray").unwrap();
+        assert!(store.scan().unwrap().complete);
+
+        let _restore = RestorePermissions(&stray, fs::metadata(&stray).unwrap().permissions());
+        fs::set_permissions(&stray, fs::Permissions::from_mode(0o444)).unwrap();
+        match note.symlink_metadata() {
+            Ok(_) => {
+                eprintln!(
+                    "skipping permission assertion: this user bypasses directory search permissions"
+                );
+                return;
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+        }
         assert!(!store.scan().unwrap().complete);
     }
 

@@ -61,3 +61,5 @@
 - Reader links with non-ASCII names now open folder landings, highlight the sidebar, redirect aliases, and enable New on editable pages.
 - Permanent redirects from old page URLs now send `Cache-Control: no-store`, so browsers can reach
   pages created later at those URLs.
+- Object-store mirror scans now stay incomplete when a file cannot be inspected, preventing
+  the index from retiring pages based on a partial walk.
