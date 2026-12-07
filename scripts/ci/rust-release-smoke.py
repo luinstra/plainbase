@@ -32,17 +32,23 @@ def wait_for_port(server: subprocess.Popen[bytes], log_path: Path) -> int:
     raise RuntimeError("server did not report its listen address within 30 seconds")
 
 
-def request(port: int, path: str, body: bytes | None = None) -> tuple[int, str | None, bytes]:
+def request(
+    port: int,
+    path: str,
+    body: bytes | None = None,
+    *,
+    method: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str | None, bytes]:
+    if method is None:
+        method = "GET" if body is None else "POST"
+    if headers is None:
+        headers = {} if body is None else {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
     with closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as connection:
-        if body is None:
-            connection.request("GET", path)
-        else:
-            connection.request(
-                "POST",
-                path,
-                body=body,
-                headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
-            )
+        connection.request(method, path, body=body, headers=headers)
         with connection.getresponse() as response:
             return response.status, response.getheader("Content-Type"), response.read()
 
@@ -143,6 +149,110 @@ def smoke(binary: Path, frontend_dist: Path, directory: Path, expected_version: 
         raise SystemExit(1) from None
 
 
+def public_http_failures(port: int, markdown: str) -> list[str]:
+    page_path = "/api/v1/pages/by-path/docs/index"
+    tree_path = "/api/v1/tree"
+    probes = [
+        ("POST", "/api/v1/mcp", b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}', None, 404),
+        ("PUT", "/api/v1/pages/by-path?ID=11111111-1111-4111-8111-111111111111", None, None, 404),
+        ("GET", tree_path, None, {"Cookie": "pb_session=%zz"}, 200),
+        ("GET", "/healthz", None, None, 200),
+        ("GET", "/docs/index", None, None, 200),
+        ("GET", page_path, None, None, 200),
+        ("GET", "/api/v1/session", None, None, 404),
+    ]
+    responses = {
+        path: request(port, path, body, method=method, headers=headers)
+        for method, path, body, headers, _ in probes
+    }
+    statuses = [status for status, _, _ in responses.values()]
+    expected_statuses = [expected for _, _, _, _, expected in probes]
+    failures = []
+    if statuses != expected_statuses:
+        rows = [
+            f"{method} {path}: expected {expected}, got {actual}"
+            for (method, path, _, _, expected), actual in zip(probes, statuses, strict=True)
+        ]
+        failures.append("public HTTP statuses:\n" + "\n".join(rows))
+
+    status, _, payload = responses[page_path]
+    if status == 200:
+        page = json.loads(payload)
+        if not isinstance(page, dict) or page.get("markdown") != markdown:
+            failures.append(f"GET {page_path}: expected the seeded Markdown, got {page!r}")
+
+    # Probe the flags independently so a malformed-cookie failure cannot hide them.
+    status, _, payload = request(port, tree_path)
+    if status != 200:
+        failures.append(f"GET {tree_path} without a cookie: expected 200, got {status}")
+    else:
+        tree = json.loads(payload)
+        roots = tree.get("roots", []) if isinstance(tree, dict) else []
+        root = next((root for root in roots if root.get("root") == "docs"), {})
+        if root.get("editable") is not False or root.get("discussionsEnabled") is not False:
+            failures.append(
+                f"GET {tree_path}: expected editable and discussionsEnabled to be false for docs, "
+                f"got editable={root.get('editable')!r}, discussionsEnabled={root.get('discussionsEnabled')!r}"
+            )
+    return failures
+
+
+def public_smoke(binary: Path, temporary: Path) -> None:
+    failures = []
+    markdown = "# Production dist smoke\n"
+    for seeded in (True, False):
+        directory = temporary / ("seeded" if seeded else "empty")
+        log_path = directory / "serve.log"
+        content = directory / "content"
+        home = directory / "home"
+        try:
+            content.mkdir(parents=True)
+            home.mkdir()
+            if seeded:
+                (content / "index.md").write_text(markdown, encoding="utf-8")
+            env = {
+                "PATH": os.environ.get("PATH", os.defpath),
+                "HOME": str(home),
+                "CONTENT_DIR": str(content),
+                "DATA_DIR": str(directory / "state"),
+                "PLAINBASE_HOST": "127.0.0.1",
+                "PLAINBASE_PORT": "0",
+                "PLAINBASE_LOG_LEVEL": "INFO",
+                "PLAINBASE_PUBLIC": "1",
+            }
+            with log_path.open("wb") as log, subprocess.Popen(
+                [binary, "serve"], cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT,
+            ) as server:
+                try:
+                    if seeded:
+                        port = wait_for_port(server, log_path)
+                        failures.extend(public_http_failures(port, markdown))
+                        server.terminate()
+                        exit_code = server.wait(timeout=15)
+                        if exit_code != 143:
+                            failures.append(f"public SIGTERM: expected exit 143, got {exit_code}")
+                    else:
+                        try:
+                            exit_code = server.wait(timeout=30)
+                        except subprocess.TimeoutExpired:
+                            exit_code = None
+                        output = log_path.read_text(encoding="utf-8", errors="replace")
+                        if not exit_code or "empty index" not in output or "Responding at" in output:
+                            outcome = "still running after 30 seconds" if exit_code is None else f"exit {exit_code}"
+                            failures.append(f"public empty content: expected refusal, got {outcome}\n{output.rstrip()}")
+                finally:
+                    if server.poll() is None:
+                        server.kill()
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException, subprocess.SubprocessError) as failure:
+            output = log_path.read_text(encoding="utf-8", errors="replace").rstrip() if log_path.is_file() else ""
+            failures.append(f"public {directory.name} launch failed: {failure}\n{output}")
+
+    if failures:
+        for failure in failures:
+            logger.error("%s", failure)
+        raise SystemExit(1)
+
+
 def terminate(signum: int, _frame: FrameType | None) -> None:
     raise SystemExit(128 + signum)
 
@@ -163,6 +273,9 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="plainbase-rust-release-smoke-") as temporary:
         smoke(args.binary.resolve(), args.frontend_dist.resolve(), Path(temporary), expected_version)
     logger.info("Release smoke passed.")
+    with tempfile.TemporaryDirectory(prefix="plainbase-rust-release-public-smoke-") as temporary:
+        public_smoke(args.binary.resolve(), Path(temporary))
+    logger.info("Public release smoke passed.")
 
 
 if __name__ == "__main__":
