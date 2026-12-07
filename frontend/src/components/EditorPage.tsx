@@ -17,6 +17,7 @@ import { linkDiagnosticGutter, setLinkDiagnostics, tableSourceLayout } from "../
 import { insertLink, toggleBold, toggleCode, toggleItalic } from "../lib/markdownCommands";
 import { permalinkOf } from "../lib/permalink";
 import { breadcrumbTrail } from "../lib/breadcrumbs";
+import { contentKey } from "../lib/tree";
 import { useDebounced } from "../lib/useDebounced";
 import { EditorToolbar } from "./EditorToolbar";
 import { isRootUnavailable, QueryErrorView } from "./ErrorView";
@@ -44,12 +45,12 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
   // Rename-stable mid-edit (D-1): mirror the read route's canonical-redirect so an alias edit URL
   // resolves to the server-issued root-qualified `<canonical>?mode=edit` URL. The replace carries the router location's search + hash
   // (so `?mode=edit` survives the path canonicalization — the verified clincher behind the route choice).
-  const resolvedFor = `/${encodeTreePath(path)}`;
+  const resolvedKey = contentKey(`/${encodeTreePath(path)}`);
   const resolved = page.data;
   useEffect(() => {
-    if (!resolved || location.pathname !== resolvedFor) return;
+    if (!resolved || contentKey(location.pathname) !== resolvedKey) return;
     const canonicalUrl = resolved.url;
-    if (canonicalUrl && canonicalUrl !== resolvedFor) {
+    if (canonicalUrl && contentKey(canonicalUrl) !== resolvedKey) {
       const canonicalPath = byPathKeyForUrl(canonicalUrl);
       if (canonicalPath !== null) {
         queryClient.setQueryData(pageByPathQuery(canonicalPath).queryKey, resolved);
@@ -57,7 +58,7 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
       const suffix = location.hash ? `${location.searchStr}#${location.hash}` : location.searchStr;
       router.history.replace(canonicalUrl + suffix);
     }
-  }, [resolved, location, resolvedFor, router, queryClient]);
+  }, [resolved, location, resolvedKey, router, queryClient]);
 
   if (page.isPending) {
     return (

@@ -388,6 +388,17 @@ describe("W6 editor", () => {
     expect(view.container.querySelector("[data-pb-uneditable]")).toBeNull();
   });
 
+  it("replaces a non-ASCII alias with the canonical page URL while editing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
+    const canonical = "/docs/caf%C3%A9/menu";
+    const { history, view } = renderEditorAt("/docs/ancien-caf%C3%A9?mode=edit", (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/ancien-café").queryKey, pageResponse(canonical));
+      qc.setQueryData(pageByPathQuery("docs/café/menu").queryKey, pageResponse(canonical));
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
+    await waitFor(() => expect(history.location.href).toBe(canonical + "?mode=edit"));
+  });
+
   it("an alias edit URL canonicalizes the path while preserving ?mode=edit", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
     const canonical = "/docs/guides/deploy-guide";

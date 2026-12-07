@@ -7,6 +7,7 @@ import { readSidebarPreferences, writeSidebarPreferences } from "../lib/sidebarP
 import { parseDiagramPath } from "../lib/diagramPath";
 import {
   ancestorFolderPaths,
+  contentKey,
   entryFor,
   folderTitle,
   landingPage,
@@ -344,7 +345,7 @@ function FolderItem({
   onToggleFolder: (path: string) => void;
 }) {
   const label = folderTitle(folder);
-  const active = folder.url !== null && folder.url === currentPathname;
+  const active = folder.url !== null && contentKey(folder.url) === contentKey(currentPathname);
   // The rows actually rendered under this folder, computed ONCE: a `url`-folder surfaces its landing
   // (index/README) THROUGH the label link above, so it's dropped from the child rows (one canonical path
   // — matches the root). A loser folder has no url and an inert label, so its landing can only be reached
@@ -423,7 +424,7 @@ function PageRow({
   label: string;
   currentPathname: string;
 }) {
-  const active = href === currentPathname;
+  const active = contentKey(href) === contentKey(currentPathname);
   return (
     <li data-pb-nav-item="page">
       <a

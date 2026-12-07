@@ -55,3 +55,7 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+
+## Fixed
+
+- Reader links with non-ASCII names now open folder landings, highlight the sidebar, redirect aliases, and enable New on editable pages.

@@ -4,6 +4,7 @@ import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageHtmlResponse, PageResponse, TreeFolder, TreePage, TreeResponse } from "../api/types";
+import * as treeHelpers from "../lib/tree";
 import { createAppRouter } from "../router";
 import { primePageDiscussionLists, emptyDiscussionList } from "./pageDiscussionFixture";
 
@@ -53,6 +54,29 @@ function tree(guidesChildren: TreeFolder["children"]): TreeResponse {
       },
     ],
   };
+}
+
+function folderNode(name: string, url: string, children: TreeFolder["children"] = []): TreeFolder {
+  return { type: "folder", name, title: null, description: null, path: name, url, page_count: children.length, children };
+}
+
+const CAFE_URL = "/docs/caf%C3%A9";
+const MENU_URL = CAFE_URL + "/menu";
+
+function cafeTree(withIndex = false): TreeResponse {
+  const children = [pageNode(PAGE_ID, "café/menu.md", "menu", MENU_URL)];
+  if (withIndex) children.push(pageNode(INDEX_ID, "café/index.md", "Café Home", CAFE_URL + "/index"));
+  const data = tree([]);
+  data.roots[0].tree.children = [{ ...folderNode("café", CAFE_URL, children), title: "café" }];
+  return data;
+}
+
+function renderCafeMenu() {
+  stubNotFound();
+  return renderAt(MENU_URL, cafeTree(), (qc) => {
+    qc.setQueryData(pageByPathQuery("docs/café/menu").queryKey, pageResponse(PAGE_ID, MENU_URL, "menu"));
+    qc.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, htmlResponse(PAGE_ID, "menu"));
+  });
 }
 
 function htmlResponse(id: string, title: string, root = "docs"): PageHtmlResponse {
@@ -119,7 +143,101 @@ function renderAt(initialPath: string, treeData: TreeResponse, prime: (qc: Query
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("contentKey", () => {
+  const { contentKey } = treeHelpers as typeof treeHelpers & { contentKey: (url: string) => string };
+
+  it("matches decomposed and composed Unicode", () => {
+    expect(contentKey("/docs/cafe\u0301")).toBe(contentKey(CAFE_URL));
+  });
+
+  it("matches a URL with or without a trailing slash", () => {
+    expect(contentKey(CAFE_URL + "/")).toBe(contentKey(CAFE_URL));
+  });
+
+  it("accepts a malformed percent escape without throwing", () => {
+    expect(() => contentKey("/docs/%E0%A4%A")).not.toThrow();
+  });
+
+  it("gives an encoded slash and its double-encoded spelling different folder lookup keys", () => {
+    const data = tree([]);
+    const keptRaw = folderNode("/", "/docs/%2F");
+    const literalPercent = folderNode("%2F", "/docs/%252F");
+    data.roots[0].tree.children = [keptRaw, literalPercent];
+    expect(treeHelpers.folderByUrl(data.roots, "/docs/%2F")?.folder).toBe(keptRaw);
+    expect(treeHelpers.folderByUrl(data.roots, "/docs/%252F")?.folder).toBe(literalPercent);
+  });
+});
+
 describe("folder landing views (ADR-0003)", () => {
+  it("shows and expands the café folder at its encoded URL after a by-path 404", async () => {
+    stubNotFound();
+    const { view } = renderAt(CAFE_URL, cafeTree());
+    await waitFor(() => {
+      expect({
+        listing: view.container.querySelector("[data-pb-folder]") !== null,
+        notFound: view.container.querySelector("[data-pb-not-found]") !== null,
+        currentRow: view.container.querySelector("[data-pb-sidebar] [aria-current]")?.textContent,
+        expanded: view.container.querySelector("[data-pb-sidebar] [data-pb-folder-toggle]")?.getAttribute("aria-expanded"),
+      }).toEqual({ listing: true, notFound: false, currentRow: "café", expanded: "true" });
+    });
+  });
+
+  it("redirects the café index page to its folder URL", async () => {
+    stubNotFound();
+    const indexUrl = CAFE_URL + "/index";
+    const { history, view } = renderAt(indexUrl, cafeTree(true), (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/café/index").queryKey, pageResponse(INDEX_ID, indexUrl, "Café Home"));
+      qc.setQueryData(pageHtmlQuery(INDEX_ID, "docs").queryKey, htmlResponse(INDEX_ID, "Café Home"));
+      qc.setQueryData(pageQuery(INDEX_ID, "docs").queryKey, pageResponse(INDEX_ID, null, "Café Home"));
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Café Home"));
+    await waitFor(() => expect(history.location.pathname).toBe(CAFE_URL));
+  });
+
+  it("marks menu current and expands its café folder in the sidebar", async () => {
+    const { view } = renderCafeMenu();
+    await waitFor(() => {
+      expect({
+        currentRow: view.container.querySelector("[data-pb-sidebar] [aria-current]")?.textContent,
+        expanded: view.container.querySelector("[data-pb-sidebar] [data-pb-folder-toggle]")?.getAttribute("aria-expanded"),
+      }).toEqual({ currentRow: "menu", expanded: "true" });
+    });
+  });
+
+  it("enables New on the canonical café menu page", async () => {
+    const { view } = renderCafeMenu();
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("menu"));
+    await waitFor(() => {
+      const action = view.container.querySelector("[data-pb-new-page]");
+      expect({ tag: action?.tagName, disabled: action?.hasAttribute("disabled") }).toEqual({ tag: "A", disabled: false });
+    });
+  });
+
+  it.each([
+    { name: "%41", url: "/docs/%2541", otherFolders: [folderNode("A", "/docs/A")] },
+    { name: "100%", url: "/docs/100%25", otherFolders: [] },
+  ])("shows the $name folder when its URL contains an encoded percent", async ({ name, url, otherFolders }) => {
+    stubNotFound();
+    const data = tree([]);
+    data.roots[0].tree.children = [...otherFolders, folderNode(name, url)];
+    const { history, view } = renderAt(url, data);
+    await waitFor(() => expect(view.container.querySelector("[data-pb-folder] h1")?.textContent).toBe(name));
+    expect(history.location.pathname).toBe(url);
+  });
+
+  it("keeps an encoded slash from opening or highlighting a page across segments", async () => {
+    stubNotFound();
+    const data = tree([]);
+    data.roots[0].tree.children = [pageNode(PAGE_ID, "a/b.md", "b", "/docs/a/b")];
+    const { view } = renderAt("/docs/a%2Fb", data, (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/a/b").queryKey, pageResponse(PAGE_ID, "/docs/a/b", "b"));
+      qc.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, htmlResponse(PAGE_ID, "b"));
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-not-found]")).not.toBeNull());
+    expect(view.container.querySelector("[data-pb-sidebar] [data-pb-nav-item] a")?.getAttribute("href")).toBe("/docs/a/b");
+    expect(view.container.querySelector("[data-pb-sidebar] [aria-current]")).toBeNull();
+  });
+
   it("counts only direct children in the header and preserves diagram navigation", async () => {
     stubNotFound();
     const data = tree([

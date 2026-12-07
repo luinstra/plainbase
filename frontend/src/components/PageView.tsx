@@ -13,6 +13,7 @@ import { focusDiscussionElement } from "../lib/discussionFocus";
 import { useDiscussionSelection } from "../lib/useDiscussionSelection";
 import { parsePermalink, permalinkOf } from "../lib/permalink";
 import {
+  contentKey,
   folderByUrl,
   folderForLanding,
   folderTitle,
@@ -54,21 +55,23 @@ export function DocsPage({ path }: { path: string }) {
   // bar still shows it — during a click-navigation the outgoing page briefly observes the
   // incoming pathname, and an unguarded compare would snap the URL straight back.
   const resolvedFor = `/${encodeTreePath(path)}`;
+  const resolvedKey = contentKey(resolvedFor);
+  const atResolvedAddress = contentKey(pathname) === resolvedKey;
   const resolved = page.data;
   // A folder's landing page (index/README) has ONE canonical home: the folder URL. Reaching it at
   // its own bare-page URL redirects to the folder (the lookup needs the tree, kept warm by the
   // Sidebar). Otherwise the canonical target is the page's own `url` (alias → canonical).
   const landingEntry = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id) : null;
   useEffect(() => {
-    if (!resolved || pathname !== resolvedFor) return;
+    if (!resolved || !atResolvedAddress) return;
     if (landingEntry) {
-      if (landingEntry.folder.url && landingEntry.folder.url !== resolvedFor) {
+      if (landingEntry.folder.url && contentKey(landingEntry.folder.url) !== resolvedKey) {
         router.history.replace(landingEntry.folder.url + window.location.search + window.location.hash);
       }
       return;
     }
     const canonicalUrl = resolved.url;
-    if (canonicalUrl && canonicalUrl !== resolvedFor) {
+    if (canonicalUrl && contentKey(canonicalUrl) !== resolvedKey) {
       // The alias response IS the canonical page — seed its by-path key so the
       // post-replace render hits cache instead of refetching the same page.
       const canonicalPath = byPathKeyForUrl(canonicalUrl);
@@ -77,9 +80,9 @@ export function DocsPage({ path }: { path: string }) {
       }
       router.history.replace(canonicalUrl + window.location.search + window.location.hash);
     }
-  }, [resolved, landingEntry, pathname, resolvedFor, router, queryClient]);
+  }, [resolved, landingEntry, atResolvedAddress, resolvedKey, router, queryClient]);
 
-  const folderAtAddress = pathname === resolvedFor && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
+  const folderAtAddress = atResolvedAddress && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
   const confirmedFolder = page.error instanceof ApiError && page.error.isNotFound && folderAtAddress;
   useEffect(() => {
     // Remember only committed folder resolutions; a discarded render must not authorize retention.
@@ -111,11 +114,10 @@ export function DocsPage({ path }: { path: string }) {
 
 /**
  * The `/$` 404 fallthrough (ADR-0003) and root landing body: by-path said no page owns
- * this location, but a folder might. The location is matched VERBATIM against the tree entries'
- * folder `url`s (the server stays the single URL authority; nothing is slugified here) and
- * nothing else: a location no entry owns is not-found here, the same answer the server gives
- * a tail whose first segment names no root. A README-preference child renders at the folder
- * URL; otherwise the generated listing. On the splat route by-path ran FIRST, so a page owning
+ * this location, but a folder might. The shared content key compares the pathname with the
+ * server-issued folder URLs. A location no entry owns is not-found here, the same answer the
+ * server gives a tail whose first segment names no root. A README-preference child renders at
+ * the folder URL; otherwise the generated listing. On the splat route by-path ran FIRST, so a page owning
  * the URL always shadows the folder view (the page-shadows-folder ordering, consistent with
  * ADR-0002).
  */

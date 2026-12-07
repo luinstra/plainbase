@@ -5,7 +5,7 @@ import { ApiError } from "../api/client";
 import { byPathKeyForUrl, pageByPathQuery, pageQuery, treeQuery } from "../api/queries";
 import { parseDiagramPath } from "../lib/diagramPath";
 import { parsePermalink, permalinkSplat } from "../lib/permalink";
-import { entryFor, folderByUrl, folderForLanding, primaryEntry, rootAcceptsWrites, rootOfLocation } from "../lib/tree";
+import { contentKey, entryFor, folderByUrl, folderForLanding, primaryEntry, rootAcceptsWrites, rootOfLocation } from "../lib/tree";
 import { NewPageDialog } from "./NewPageDialog";
 
 interface CreationEntry { sourceHref: string; root: string; folder: string; sessionKey: string }
@@ -58,7 +58,7 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const needsPage = !diagram && !rootHome && (splat !== null || addressedRoot !== null && location.pathname !== "/new" && !location.pathname.startsWith("/discussions"));
   const landing = page.data ? folderForLanding(roots, page.data.root, page.data.id) : null;
   const canonical = location.search.mode === "edit" ? page.data?.url : landing?.folder.url ?? page.data?.url;
-  const ready = !needsPage || (page.isSuccess && (!canonical || canonical === location.pathname))
+  const ready = !needsPage || (page.isSuccess && (!canonical || contentKey(canonical) === contentKey(location.pathname)))
     || (page.isError && page.error instanceof ApiError && page.error.isNotFound && folderEntry !== null);
   const root = addressedRoot ?? page.data?.root ?? primaryEntry(roots)?.root;
   const folder = folderEntry?.folder.path ?? (diagram ? parentFolder(diagram.path) : page.data ? parentFolder(page.data.path) : "");

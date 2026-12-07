@@ -501,6 +501,17 @@ describe("routing flows", () => {
     await waitFor(() => expect(history.location.pathname).toBe(canonical));
   });
 
+  it("replaces a non-ASCII alias with the canonical page URL", async () => {
+    const canonical = "/docs/caf%C3%A9/menu";
+    const { history, view } = renderAt("/docs/ancien-caf%C3%A9", (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/ancien-café").queryKey, pageResponse(WINNER_ID, canonical, "menu"));
+      qc.setQueryData(pageByPathQuery("docs/café/menu").queryKey, pageResponse(WINNER_ID, canonical, "menu"));
+      qc.setQueryData(pageHtmlQuery(WINNER_ID, "docs").queryKey, htmlResponse(WINNER_ID, canonical, "menu"));
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("menu"));
+    await waitFor(() => expect(history.location.pathname).toBe(canonical));
+  });
+
   it("seeds the canonical by-path cache from the alias response — no refetch after the replace", async () => {
     const fetchSpy = vi.fn(async () => new Response("{}", { status: 500 }));
     vi.stubGlobal("fetch", fetchSpy);
