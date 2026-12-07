@@ -25,7 +25,7 @@ use plainbase_domain::repository::{
 };
 use plainbase_domain::root::{
     AbsenceProof, AcceptedSource, BindingRef, RootName, RootRegistry, RootStoreEntry, RootStores,
-    RootedPageId, RootedPath,
+    RootedPageId, RootedPath, UnavailableCause,
 };
 use plainbase_domain::service::{
     AbsenceClassifier, ApplyOutcome, CitationFactory, Create, CreateIntent, CreateOutcome, Edit,
@@ -615,6 +615,110 @@ fn hidden_proposals_disclose_nothing_and_remain_pending_until_the_target_is_re_i
             assert!(visible.proposals.get(&ANONYMOUS, created)?.is_some());
             assert_eq!(status(&harness, created)?, Some(ProposalStatus::Pending));
             drop((visible, hidden));
+            harness.close()
+        },
+    )
+}
+
+#[test]
+fn a_live_folder_url_shadows_an_alias_and_an_uncontested_alias_still_answers() -> TestResult {
+    with_temp_tree(
+        |root| {
+            write_page(root, "bar.md", "# Bar\n")?;
+            Ok(write_page(root, "foo/index.md", "# Foo Index\n")?)
+        },
+        |root| {
+            let harness = IndexHarness::new(root)?;
+            harness.builder.rebuild()?;
+            let docs = RootName::PRIMARY;
+            let snapshot = harness.builder.current();
+            let bar = snapshot
+                .by_url_path()
+                .get(&RootedPath {
+                    root: docs.clone(),
+                    path: TreePath::require("bar")?,
+                })
+                .ok_or("expected the indexed bar page")?
+                .rooted();
+            let gone = TreePath::require("gone")?;
+            let foo = TreePath::require("foo")?;
+            for path in [&gone, &foo] {
+                harness.registry.register(
+                    &RootedPath {
+                        root: docs.clone(),
+                        path: path.clone(),
+                    },
+                    &bar,
+                )?;
+            }
+            let context = Facades::new(&harness, all_policies(&harness));
+            let resolve = |path: &TreePath| -> TestResult<_> {
+                Ok((
+                    context
+                        .read
+                        .resolve_root_content_redirect(&ANONYMOUS, &docs, path)?,
+                    context
+                        .read
+                        .page_by_url_path(&ANONYMOUS, &docs, path)?
+                        .map(|payload| payload.page.rooted()),
+                ))
+            };
+            assert_eq!(resolve(&gone)?, (Some("/docs/bar".into()), Some(bar)));
+            assert_eq!(resolve(&foo)?, (None, None));
+            drop(context);
+            harness.close()
+        },
+    )
+}
+
+#[test]
+fn folder_alias_shadowing_does_not_check_an_unavailable_target_root() -> TestResult {
+    with_temp_tree(
+        |root| Ok(write_page(root, "foo/index.md", "# Foo Index\n")?),
+        |root| {
+            let archive = local_root("archive", &root.join("archive"), true)?;
+            let target = RootedPageId {
+                root: archive.name.clone(),
+                id: PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?,
+            };
+            let registry = Arc::new(RootRegistry::of(vec![
+                local_root("docs", root, true)?,
+                archive,
+            ])?);
+            let harness = IndexHarness::with_options(
+                root,
+                IndexHarnessOptions {
+                    root_registry: Some(registry),
+                    ..IndexHarnessOptions::default()
+                },
+            )?;
+            harness.builder.rebuild()?;
+            let target_path = RootedPath {
+                root: target.root.clone(),
+                path: TreePath::require("bar.md")?,
+            };
+            assert_eq!(
+                harness
+                    .id_map
+                    .bind(&target_path, target.id, true, &Supersession::none())?,
+                BindOutcome::Bound
+            );
+            assert!(harness.resolver.binds_live(&target.root, target.id)?);
+            assert!(harness.builder.current().page_at(&target).is_none());
+            harness
+                .availability
+                .mark_unavailable(&target.root, UnavailableCause::MissingAtBoot);
+            let alias = RootedPath {
+                root: RootName::PRIMARY,
+                path: TreePath::require("foo")?,
+            };
+            harness.registry.register(&alias, &target)?;
+            let context = Facades::new(&harness, all_policies(&harness));
+            let outcome = context
+                .read
+                .page_by_url_path(&ANONYMOUS, &alias.root, &alias.path);
+            assert!(matches!(outcome, Ok(None)), "{outcome:?}");
+            drop(context);
             harness.close()
         },
     )

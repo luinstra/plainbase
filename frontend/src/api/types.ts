@@ -16,7 +16,10 @@ export interface TreeFolder {
   /** The `_folder.yaml` plaintext summary on the landing card — null when absent/blank (provisional, Chunk-3). */
   description: string | null;
   path: string;
-  /** The folder's server-issued root URL (percent-encoded, ready to use), or null for a collision-loser subtree. */
+  /**
+   * The folder's server-issued root URL (percent-encoded, ready to use).
+   * Null for a collision-loser subtree or a folder whose URL a page owns.
+   */
   url: string | null;
   /** Count of DIRECT child pages only (not recursive) — drives the `path/ · N pages` meta (provisional, Chunk-3). */
   page_count: number;

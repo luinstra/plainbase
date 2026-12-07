@@ -16,11 +16,11 @@ use plainbase_domain::root::{
     UnavailableCause,
 };
 use plainbase_domain::service::{
-    AbsenceClassifier, AmbiguousPageId, AssetReadOutcome, CurrentIndex, IdResolution, IndexBuilder,
-    LinkChecker, LinkReport, Outcome as SearchOutcome, PageHtmlPayload, PagePayload,
-    PageRootResolver, PageService, PermalinkResolution, PolicyService, ReadFacade, Retired,
-    RootLossClassifier, RootStatus, RootUnavailable, RootedResource, SearchService, ServiceError,
-    UrlAliasRegistry,
+    AbsenceClassifier, AmbiguousPageId, AssetReadOutcome, CanonicalUrlBuilder, CurrentIndex,
+    IdResolution, IndexBuilder, LinkChecker, LinkReport, Outcome as SearchOutcome, PageHtmlPayload,
+    PagePayload, PageRootResolver, PageService, PermalinkResolution, PolicyService, ReadFacade,
+    Retired, RootLossClassifier, RootStatus, RootUnavailable, RootedResource, SearchService,
+    ServiceError, UrlAliasRegistry,
 };
 
 use crate::tree_json_cache::TreeJsonCache;
@@ -334,6 +334,7 @@ impl ReadFacade for GuardedReadFacade {
                 path: path.clone(),
             };
             if let Some(target) = self.ports.alias_registry.find(&rooted)
+                && !CanonicalUrlBuilder::is_live_folder_url(&snapshot, &rooted)
                 && self.ports.registry.by_name(&target.root).is_some()
                 && self.ports.resolver.binds_live(&target.root, target.id)?
             {
@@ -623,14 +624,16 @@ impl ReadFacade for GuardedReadFacade {
             root: root.clone(),
             path: path.clone(),
         };
-        let target = self.ports.alias_registry.find(&rooted);
-        // A live canonical path takes precedence over an alias at the same address.
+        // A live canonical page or folder takes precedence over an alias at the same address.
         if snapshot.by_url_path().contains_key(&rooted) {
             return Ok(None);
         }
-        let Some(target) = target else {
+        let Some(target) = self.ports.alias_registry.find(&rooted) else {
             return Ok(None);
         };
+        if CanonicalUrlBuilder::is_live_folder_url(&snapshot, &rooted) {
+            return Ok(None);
+        }
         if let Some(page) = snapshot
             .page_at(&target)
             .filter(|page| self.allows_page(page))

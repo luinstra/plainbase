@@ -15,7 +15,12 @@ export function creationUrlPreview(target: RootTree | null, folder: string, titl
   const folders = new Map([["", target.tree], ...foldersByPath(target.tree)]);
   let ancestor = folder;
   while (!folders.has(ancestor) && ancestor) ancestor = ancestor.slice(0, Math.max(0, ancestor.lastIndexOf("/")));
-  const base = folders.get(ancestor)?.url;
+  const knownFolder = folders.get(ancestor);
+  // A canonical child URL supplies the prefix when a page owns the folder landing URL.
+  const childUrl = knownFolder?.url === null
+    ? knownFolder.children.find((node) => node.type !== "diagram" && node.url !== null)?.url
+    : null;
+  const base = knownFolder?.url ?? childUrl?.slice(0, childUrl.lastIndexOf("/"));
   if (!base) return null;
   const tail = folder.slice(ancestor.length).replace(/^\//, "");
   const segments = tail ? tail.split("/").map((segment) => encodePathSegment(approxSlug(segment, "folder"))) : [];

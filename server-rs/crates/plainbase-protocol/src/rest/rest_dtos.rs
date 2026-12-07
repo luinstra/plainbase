@@ -92,7 +92,7 @@ pub struct Folder {
     /// Plaintext summary from `_folder.yaml`, present-null when missing or blank.
     pub description: Option<String>,
     pub path: String,
-    /// The folder URL prefix, present-null for a collision-loser subtree.
+    /// The folder URL prefix, present-null for a collision-loser subtree or a folder whose URL a page owns.
     pub url: Option<String>,
     /// Direct child pages only, never recursive descendants.
     pub page_count: i32,

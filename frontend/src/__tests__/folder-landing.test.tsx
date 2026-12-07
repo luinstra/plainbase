@@ -4,6 +4,7 @@ import { fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageHtmlResponse, PageResponse, TreeFolder, TreePage, TreeResponse } from "../api/types";
+import { permalinkOf } from "../lib/permalink";
 import * as treeHelpers from "../lib/tree";
 import { createAppRouter } from "../router";
 import { primePageDiscussionLists, emptyDiscussionList } from "./pageDiscussionFixture";
@@ -56,7 +57,7 @@ function tree(guidesChildren: TreeFolder["children"]): TreeResponse {
   };
 }
 
-function folderNode(name: string, url: string, children: TreeFolder["children"] = []): TreeFolder {
+function folderNode(name: string, url: string | null, children: TreeFolder["children"] = []): TreeFolder {
   return { type: "folder", name, title: null, description: null, path: name, url, page_count: children.length, children };
 }
 
@@ -236,6 +237,35 @@ describe("folder landing views (ADR-0003)", () => {
     await waitFor(() => expect(view.container.querySelector("[data-pb-not-found]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-sidebar] [data-pb-nav-item] a")?.getAttribute("href")).toBe("/docs/a/b");
     expect(view.container.querySelector("[data-pb-sidebar] [aria-current]")).toBeNull();
+  });
+
+  it.each([
+    { name: "redirects an alias to the index URL of a page-shadowed folder",
+      address: "/docs/old-foo", indexUrl: "/docs/foo/index", expected: "/docs/foo/index" },
+    { name: "keeps the index visible at its own URL in a page-shadowed folder",
+      address: "/docs/foo/index", indexUrl: "/docs/foo/index", expected: "/docs/foo/index" },
+    { name: "redirects an alias to the index permalink when both URLs are null",
+      address: "/docs/old-foo", indexUrl: null, expected: permalinkOf("docs", INDEX_ID) },
+  ])("$name", async ({ address, indexUrl, expected }) => {
+    stubNotFound();
+    const landing = pageNode(INDEX_ID, "foo/index.md", "Foo Index", indexUrl);
+    const data = tree([]);
+    data.roots[0].tree.children = [
+      pageNode(PAGE_ID, "foo.md", "Foo", "/docs/foo"),
+      folderNode("foo", null, [landing]),
+    ];
+    const response = { ...pageResponse(landing.id, landing.url, landing.title), path: landing.path, slug: landing.slug };
+    const html = { ...htmlResponse(landing.id, landing.title), path: landing.path, slug: landing.slug, url: landing.url };
+    const { history, view } = renderAt(address, data, (qc) => {
+      qc.setQueryData(pageByPathQuery(address.slice(1)).queryKey, response);
+      qc.setQueryData(pageQuery(landing.id, "docs").queryKey, response);
+      qc.setQueryData(pageHtmlQuery(landing.id, "docs").queryKey, html);
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain(landing.title));
+    await waitFor(() => {
+      expect(history.location.pathname).toBe(expected);
+      expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain(landing.title);
+    });
   });
 
   it("counts only direct children in the header and preserves diagram navigation", async () => {

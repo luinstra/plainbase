@@ -58,20 +58,18 @@ export function DocsPage({ path }: { path: string }) {
   const resolvedKey = contentKey(resolvedFor);
   const atResolvedAddress = contentKey(pathname) === resolvedKey;
   const resolved = page.data;
-  // A folder's landing page (index/README) has ONE canonical home: the folder URL. Reaching it at
-  // its own bare-page URL redirects to the folder (the lookup needs the tree, kept warm by the
-  // Sidebar). Otherwise the canonical target is the page's own `url` (alias → canonical).
-  const landingEntry = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id) : null;
+  // Prefer the folder URL for its index or README, when that folder has its own address.
+  const folderUrl = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id)?.folder.url : null;
   useEffect(() => {
     if (!resolved || !atResolvedAddress) return;
-    if (landingEntry) {
-      if (landingEntry.folder.url && contentKey(landingEntry.folder.url) !== resolvedKey) {
-        router.history.replace(landingEntry.folder.url + window.location.search + window.location.hash);
+    if (folderUrl) {
+      if (contentKey(folderUrl) !== resolvedKey) {
+        router.history.replace(folderUrl + window.location.search + window.location.hash);
       }
       return;
     }
-    const canonicalUrl = resolved.url;
-    if (canonicalUrl && contentKey(canonicalUrl) !== resolvedKey) {
+    const canonicalUrl = resolved.url ?? permalinkOf(resolved.root, resolved.id);
+    if (contentKey(canonicalUrl) !== resolvedKey) {
       // The alias response IS the canonical page — seed its by-path key so the
       // post-replace render hits cache instead of refetching the same page.
       const canonicalPath = byPathKeyForUrl(canonicalUrl);
@@ -80,7 +78,7 @@ export function DocsPage({ path }: { path: string }) {
       }
       router.history.replace(canonicalUrl + window.location.search + window.location.hash);
     }
-  }, [resolved, landingEntry, atResolvedAddress, resolvedKey, router, queryClient]);
+  }, [resolved, folderUrl, atResolvedAddress, resolvedKey, router, queryClient]);
 
   const folderAtAddress = atResolvedAddress && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
   const confirmedFolder = page.error instanceof ApiError && page.error.isNotFound && folderAtAddress;
@@ -102,12 +100,12 @@ export function DocsPage({ path }: { path: string }) {
     if (page.error instanceof ApiError && page.error.isNotFound) return <FolderLanding />;
     return <PageError error={page.error} root={rootEntryOfUrl(tree.data?.roots ?? [], pathname)?.root} />;
   }
-  // A landing page renders AS its folder (the index content replaces the generated listing); the effect canonicalizes the URL.
+  // A landing page with a folder URL renders as the folder, with its content replacing the listing.
   // The by-path response IS the page's PageResponse (frontmatter included) — hand it to the Rail
   // directly so it reads already-loaded metadata with no redundant /api/v1/pages/:id fetch.
   return <>
     {<RetainedReadNotice key={`path:${resolvedFor}`} error={page.isRefetchError ? page.error : null} subject="page" fetching={page.isFetching} retry={() => void page.refetch()} />}
-    {landingEntry?.folder.url ? <FolderLanding url={landingEntry.folder.url} /> :
+    {folderUrl ? <FolderLanding url={folderUrl} /> :
       <PageContent key={JSON.stringify([page.data.root, page.data.id])} id={page.data.id} root={page.data.root} page={page.data} />}
   </>;
 }

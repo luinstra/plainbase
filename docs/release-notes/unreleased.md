@@ -63,3 +63,5 @@
   pages created later at those URLs.
 - Object-store mirror scans now stay incomplete when a file cannot be inspected, preventing
   the index from retiring pages based on a partial walk.
+- Folder indexes keep their own address when a page owns the folder URL, and live folder URLs take
+  precedence over aliases.

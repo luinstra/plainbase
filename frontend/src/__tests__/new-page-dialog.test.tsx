@@ -274,4 +274,15 @@ describe("creation URL preview", () => {
     expect(creationUrlPreview(tree.roots[0], "raw folder", "ignored", true)).toBe("/docs/handbook");
     expect(creationUrlPreview(tree.roots[0], "collision", "Hello", false)).toBeNull();
   });
+
+  it("keeps the child URL preview in a page-shadowed folder", () => {
+    const root = structuredClone(tree.roots[0]);
+    root.tree.children.push(
+      { type: "page", id: "foo", path: "foo.md", slug: "foo", title: "Foo", url: "/docs/foo", status: "active", updated: null },
+      { type: "folder", name: "foo", title: null, description: null, path: "foo", url: null, page_count: 1, children: [
+        { type: "page", id: "index", path: "foo/index.md", slug: "index", title: "Foo Index", url: "/docs/foo/index", status: "active", updated: null },
+      ] },
+    );
+    expect(creationUrlPreview(root, "foo", "New", false)).toBe("/docs/foo/new");
+  });
 });

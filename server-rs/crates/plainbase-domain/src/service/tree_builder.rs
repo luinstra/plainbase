@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 
 use indexmap::IndexMap;
@@ -17,8 +17,8 @@ use crate::service::CanonicalUrlBuilder;
 ///
 /// Page nodes carry [`Page::url`]: the canonical path URL, `None` for a slug-collision loser (the UI
 /// links those via `/p/{root}/{id}`). Folder nodes carry [`Folder::url`]: the folder's `/{root}` URL
-/// prefix, where the SPA renders the folder landing view (ADR-0003); `None` for a collision-loser
-/// subtree.
+/// prefix, where the SPA renders the folder landing view (ADR-0003). The URL is `None` for a
+/// collision-loser subtree or a folder whose URL a page owns.
 /// Folder [`Folder::title`] is the configured folder label, else the `_folder.yaml` title, else `None` (the UI
 /// falls back to [`Folder::name`]); the root folder is the synthetic node with empty name and `None` path.
 ///
@@ -42,8 +42,8 @@ pub struct Folder {
     pub description: Option<String>,
     /// The folder's content path; `None` only for the synthetic root node.
     pub path: Option<TreePath>,
-    /// The folder's `/{root}` URL prefix on the wire (encoded like page urls); `None` for a collision-loser
-    /// subtree.
+    /// The folder's `/{root}` URL prefix on the wire (encoded like page URLs). The URL is `None`
+    /// for a collision-loser subtree or a folder whose URL a page owns.
     pub url: Option<String>,
     /// Count of DIRECT child pages only (not recursive); drives the landing card's `path/ · N pages` meta.
     pub page_count: i32,
@@ -110,6 +110,11 @@ impl TreeBuilder {
             ),
             folders_by_parent: group_by(&section.folders, |it| parent_segments(&it.path)),
             folder_urls: CanonicalUrlBuilder::folder_url_paths(&section.folders),
+            page_url_paths: section
+                .pages
+                .iter()
+                .filter_map(|page| page.url_path.as_ref())
+                .collect(),
             folder_labels,
         };
         let children = lookups.children_of(None);
@@ -133,6 +138,7 @@ struct Lookups<'a> {
     diagrams_by_parent: HashMap<&'a [String], Vec<&'a TreePath>>,
     folders_by_parent: HashMap<&'a [String], Vec<&'a ContentFolder>>,
     folder_urls: IndexMap<TreePath, Option<TreePath>>,
+    page_url_paths: HashSet<&'a TreePath>,
     folder_labels: &'a IndexMap<String, String>,
 }
 
@@ -155,7 +161,9 @@ impl Lookups<'_> {
                 let url_path = self
                     .folder_urls
                     .get(&folder.path)
-                    .unwrap_or_else(|| super::support::missing_key(&folder.path));
+                    .unwrap_or_else(|| super::support::missing_key(&folder.path))
+                    .as_ref()
+                    .filter(|path| !self.page_url_paths.contains(path));
                 Some(Sortable {
                     order: folder.meta.as_ref().and_then(|it| it.order),
                     sort_title: configured_title
@@ -167,7 +175,7 @@ impl Lookups<'_> {
                         title: configured_title.or(meta_title).cloned(),
                         description: folder.meta.as_ref().and_then(|it| it.description.clone()),
                         path: Some(folder.path.clone()),
-                        url: url_path.as_ref().map(|it| {
+                        url: url_path.map(|it| {
                             format!(
                                 "/{}/{}",
                                 self.root.value(),
@@ -879,6 +887,29 @@ mod tests {
         let loser_folders = folders_of(loser);
         assert_eq!(loser_folders.len(), 1);
         assert_eq!(loser_folders[0].url, None);
+    }
+
+    #[test]
+    fn a_page_url_shadows_the_folder_url_and_keeps_the_index_addressable() {
+        let index = built(
+            vec![
+                source("foo.md", "Foo", Frontmatter::empty()),
+                source("foo/index.md", "Foo Index", Frontmatter::empty()),
+            ],
+            vec![folder("foo", None)],
+            &[],
+        );
+        let root = tree(&index);
+        let folder = child_folder(&root, "foo");
+        assert_eq!(
+            page_named(&root, "foo.md").url.as_deref(),
+            Some("/docs/foo")
+        );
+        assert_eq!(
+            page_named(folder, "index.md").url.as_deref(),
+            Some("/docs/foo/index")
+        );
+        assert_eq!(folder.url, None);
     }
 
     #[test]

@@ -5,10 +5,11 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use crate::compat;
-use crate::content::{ContentFolder, RawByteOrder, TreePath};
+use crate::content::{ContentFolder, DiagramAsset, RawByteOrder, TreePath};
 use crate::model::PathSlugCollision;
+use crate::page::PageIndex;
 use crate::render::HeadingSlugger;
-use crate::root::RootName;
+use crate::root::{RootName, RootedPath};
 
 /// Canonical-URL construction (frozen).
 ///
@@ -156,6 +157,28 @@ impl CanonicalUrlBuilder {
                 (folder.path.clone(), url_path)
             })
             .collect()
+    }
+
+    /// Whether a folder with a page or browser-addressable diagram beneath it owns this URL.
+    pub fn is_live_folder_url(snapshot: &PageIndex, path: &RootedPath) -> bool {
+        let section = snapshot.section(&path.root);
+        let urls = Self::folder_url_paths(&section.folders);
+        let Some((folder, _)) = urls
+            .iter()
+            .find(|(_, url)| url.as_ref() == Some(&path.path))
+        else {
+            return false;
+        };
+        let prefix = folder.segments();
+        let under_folder = |candidate: &TreePath| {
+            let segments = candidate.segments();
+            segments.len() > prefix.len() && segments.starts_with(prefix)
+        };
+        section.pages.iter().any(|page| under_folder(&page.path))
+            || section
+                .assets
+                .iter()
+                .any(|asset| under_folder(asset) && DiagramAsset::is_browser_addressable(asset))
     }
 
     /// Converts a `redirect_from` frontmatter value (a file-path string like `/old/deployment.md`) to its
