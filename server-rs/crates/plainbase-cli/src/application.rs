@@ -588,6 +588,9 @@ pub fn serve_route_parts(
         recovery.ok_or("route construction did not collect the serving services")?;
     // Recovery needs the rebuilt index and precedes the first live write.
     (control.initial_rebuild)(&builder)?;
+    if config.public && builder.current().pages().is_empty() {
+        return Err("public mode cannot serve an empty index".into());
+    }
     writes.reconcile_dirty_pages()?;
     proposals.reconcile_applying()?;
     plainbase_sys::release_free_memory();
@@ -1822,11 +1825,15 @@ mod rust_only {
 
     fn capture_startup(
         port: i32,
+        public: bool,
         control: ServerRunControl,
     ) -> Result<(RunOutcome, Vec<String>), BoxError> {
         let fixture = tempfile::tempdir()?;
         let content = fixture.path().join("docs");
-        // A missing root still serves. It keeps this log witness independent of native watchers.
+        // The ordinary startup witnesses use a missing root to avoid native watchers.
+        if public {
+            std::fs::create_dir(&content)?;
+        }
         let mut config = PlainbaseConfig::new(
             content,
             fixture.path().join("data"),
@@ -1835,6 +1842,7 @@ mod rust_only {
         );
         config.auth.mode = AuthMode::Off;
         config.git.enabled = Some(false);
+        config.public = public;
         let output = crate::cli::system_command_output("plain")?;
         let capture = super::log_capture::LogCapture::new(tracing::Level::INFO, None);
         let outcome = tracing::subscriber::with_default(capture.clone(), || {
@@ -1871,6 +1879,7 @@ mod rust_only {
         let record_bound = Arc::clone(&bound);
         let (success, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(move |latch| {
                     let _ = stop.set(latch);
@@ -1902,6 +1911,7 @@ mod rust_only {
         let occupied = TcpListener::bind("127.0.0.1:0")?;
         let (failure, lines) = capture_startup(
             i32::from(occupied.local_addr()?.port()),
+            false,
             ServerRunControl::default(),
         )?;
         assert!(matches!(failure.primary,
@@ -1919,6 +1929,7 @@ mod rust_only {
     {
         let (failure, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 initial_rebuild: Box::new(|_| Err("first rebuild failed".into())),
                 ..ServerRunControl::default()
@@ -1932,6 +1943,7 @@ mod rust_only {
 
         let (stopped, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(|latch| {
                     latch.request(StopCause::StdinClosed);
@@ -1946,12 +1958,44 @@ mod rust_only {
     }
 
     #[test]
+    fn public_mode_refuses_an_empty_index_before_startup() -> Result<(), BoxError> {
+        let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let stop_at_ready = Arc::clone(&latch);
+        let (outcome, lines) = capture_startup(
+            0,
+            true,
+            ServerRunControl {
+                arm: Some(Box::new(move |stop| {
+                    latch.set(stop).expect("one latch per run");
+                })),
+                on_ready: Some(Box::new(move |_, _| {
+                    stop_at_ready
+                        .get()
+                        .ok_or("ready before arm")?
+                        .request(StopCause::StdinClosed);
+                    Ok(())
+                })),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert!(
+            matches!(&outcome.primary,
+                Some((RunFailureSource::Boot, LifecycleFailure::Error(error)))
+                if error.to_string().contains("empty index"))
+                && lines.is_empty(),
+            "expected an empty index boot failure without startup lines, got {outcome:?} and {lines:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn stop_at_start_seam_leaves_http_unbound_without_startup_lines() -> Result<(), BoxError> {
         let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
         let armed = Arc::clone(&latch);
         let stop_at_start = Arc::clone(&latch);
         let (stopped, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(move |stop| {
                     armed.set(stop).expect("one latch per run");
