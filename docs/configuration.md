@@ -23,6 +23,7 @@ stderr in `json` mode, independent of the operational log level.
 ## Env-wins-over-file, restart-only
 
 Environment variables keep their existing names and take precedence over corresponding file settings.
+Either source can enable [public mode](#public-read-only-mode). `false` cannot override `true`.
 A set-but-blank `PLAINBASE_AUTH_MODE` selects `off`, including when the file selects another mode.
 Unset it to use the file's mode. Supply `PLAINBASE_PROXY_SECRET` via the service environment.
 Plainbase loads configuration once on startup.
@@ -104,6 +105,7 @@ Plainbase checks this placement before startup.
 | `PLAINBASE_PORT` | `port` | `8080` |
 | `PLAINBASE_MAX_WRITE_BODY_BYTES` | `maxWriteBodyBytes` | 1 MiB |
 | `PLAINBASE_MAX_ASSET_BYTES` | `maxAssetBytes` | 10 MiB |
+| `PLAINBASE_PUBLIC` | `public` | `false` |
 | `PLAINBASE_AUTH_MODE` | `auth.mode` | `off` |
 | `PLAINBASE_TRUSTED_PROXY` | `auth.trustedProxy` | `[]` (comma-separated numeric CIDRs in env) |
 | `PLAINBASE_PROXY_SECRET` | `auth.proxySecret` | none (required in `proxy` mode) |
@@ -557,6 +559,30 @@ then restart the server.
   refuses to start at all. See
   [`deploy/reverse-proxy-sso.md`](deploy/reverse-proxy-sso.md) for a worked deployment (Caddy +
   oauth2-proxy).
+
+## Public read-only mode
+
+Set `PLAINBASE_PUBLIC=1` in the environment or `public = true` in `DATA_DIR/plainbase.toml`.
+Restart Plainbase to apply it.
+Public mode sets `editable = false`, `discussionsEnabled = false`, and `history = "off"` for every
+root, including the automatically configured `docs` root. Page reads carry no Git commit. For each
+forced root field, configuration provenance records the effective value and keeps the original
+source (`plainbase.toml` or `roots.toml` for a supplied field, or the default for an omitted field).
+
+Public mode requires `auth.mode=off` and local storage. Configuration loading refuses `builtin`
+or `proxy` authentication, object storage, and `git.enabled=true`. `serve` refuses to bind if the
+initial index contains no pages. `plainbase root add` and `plainbase root remove` refuse to change
+managed roots.
+
+Plainbase serves page reads, the tree, search, and the reader UI and its assets. Write, discussion,
+MCP, history, preview, and admin routes return HTTP 404. All requests are anonymous. Plainbase
+ignores credentials, including cookies and bearer tokens.
+
+A non-loopback bind still requires trusted-proxy CIDRs (`PLAINBASE_TRUSTED_PROXY`) or
+`PLAINBASE_INSECURE_HTTP=1`. Configure rate limiting at the reverse proxy.
+
+Before deploying, run `plainbase adopt --write-ids` to save page IDs in the Markdown files so
+permalinks survive a fresh `DATA_DIR`.
 
 ## Discussions support and authorship
 
