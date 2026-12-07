@@ -308,10 +308,14 @@ describe("folder landing views (ADR-0003)", () => {
     expect((view.getByLabelText("Folder") as HTMLSelectElement).value).toBe(JSON.stringify(["folder", folder]));
   });
 
-  it("shows a disabled, explained create action for a read-only root", async () => {
+  it("explains the disabled create action on a read-only root when another root is editable", async () => {
     stubNotFound();
     const data = tree([]);
     data.roots[0].editable = false;
+    data.roots.push({
+      root: "extra", primary: false, available: true, editable: true,
+      tree: { ...data.roots[0].tree, url: "/extra", children: [] },
+    });
     const { view } = renderAt("/docs/guides", data);
     await waitFor(() => expect(view.container.querySelector("[data-pb-folder]")).not.toBeNull());
     const listing = within(view.container.querySelector("[data-pb-folder]") as HTMLElement);
@@ -320,6 +324,16 @@ describe("folder landing views (ADR-0003)", () => {
     expect((action as HTMLButtonElement).disabled).toBe(true);
     const description = document.getElementById(action.getAttribute("aria-describedby") ?? "");
     expect(description?.textContent).toBe("This space is read-only.");
+  });
+
+  it("hides the folder create action when every root is read-only", async () => {
+    stubNotFound();
+    const data = tree([]);
+    data.roots[0].editable = false;
+    const { view } = renderAt("/docs/guides", data);
+    await waitFor(() => expect(view.container.querySelector("[data-pb-folder]")).not.toBeNull());
+    const listing = within(view.container.querySelector("[data-pb-folder]") as HTMLElement);
+    expect(listing.queryByText("New page here")).toBeNull();
   });
 
   it("renders a README child's content at the folder URL — address bar unchanged, fetched by id", async () => {
@@ -784,6 +798,15 @@ describe("folder landing views (ADR-0003)", () => {
     const { view } = renderAt("/docs/nope", tree([]));
     await waitFor(() => expect(view.container.querySelector("[data-pb-not-found]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-folder]")).toBeNull();
+  });
+
+  it("hides the discussions link on an unknown root when all discussions are disabled", async () => {
+    stubNotFound();
+    const data = tree([]);
+    data.roots[0].discussionsEnabled = false;
+    const { view } = renderAt("/nope/x", data);
+    await waitFor(() => expect(view.container.querySelector("[data-pb-not-found]")).not.toBeNull());
+    expect(view.queryByRole("link", { name: "Browse discussions" })).toBeNull();
   });
 
   it("cross-root SAME relative folder path: the entry-returning lookup picks the right root's folder", async () => {

@@ -190,6 +190,14 @@ describe("the chrome New action", () => {
     expect(action.getAttribute("title")).toBe("This root is read-only");
   });
 
+  it("hides New when every root is read-only", async () => {
+    const view = renderShell(true, {
+      roots: tree.roots.map((root) => ({ ...root, editable: false })),
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-header]")).not.toBeNull());
+    expect(view.container.querySelector("[data-pb-new-page]")).toBeNull();
+  });
+
   it("carries the root of a ROOTED PERMALINK too - a collision loser has no /docs address to read it from", async () => {
     // Root URL ownership is not the only way a reader stands in a root: a path-space collision
     // loser is reachable ONLY at `/p/{root}/{id}`, so reading the location as "no root" sends that reader's

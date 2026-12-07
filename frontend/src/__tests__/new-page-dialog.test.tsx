@@ -19,15 +19,15 @@ const record: PageResponse = { id: "01900000-0000-7000-8000-000000000001", root:
   content_hash: "sha256:" + "0".repeat(64), commit: null, id_materialized: true,
   citation: { page_id: "01900000-0000-7000-8000-000000000001", heading_id: null, path: "raw folder/current.md", content_hash: "sha256:" + "0".repeat(64), commit: null, uri: "plainbase://current" } };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-function mount(at = "/docs", options: { tree?: TreeResponse; delayed?: Promise<Response>; create?: Promise<Response> } = {}) {
+function mount(at = "/docs", options: { tree?: TreeResponse; initialTree?: Promise<Response>; delayed?: Promise<Response>; create?: Promise<Response> } = {}) {
   const seeded = options.tree ?? tree;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(treeQuery.queryKey, seeded);
+  if (!options.initialTree) client.setQueryData(treeQuery.queryKey, seeded);
   client.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "off" });
   client.setQueryData(pageByPathQuery("docs/handbook/current").queryKey, record);
   const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url === "/api/v1/tree") return json(seeded);
+    if (url === "/api/v1/tree") return options.initialTree ?? json(seeded);
     if (url === "/api/v1/pages/by-path/docs/alias") return options.delayed ?? json(record);
     if (init?.method === "POST" && url === "/api/v1/pages") return options.create ?? json({ error: { code: "page_exists", message: "Exists", path: "taken.md" } }, 409);
     if (url.includes("/pages/by-path/docs/handbook/current")) return json(record);
@@ -225,6 +225,16 @@ describe("new page modal navigation", () => {
     expect((view.getByLabelText("Folder") as HTMLInputElement).value).toBe(JSON.stringify(["folder", "raw folder"]));
   });
 
+  it("does not restore a new page marker for a read-only root", async () => {
+    const seeded = structuredClone(tree);
+    seeded.roots[0].editable = false;
+    const { view, history, router } = mount("/docs", { tree: seeded });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-folder]")).not.toBeNull());
+    act(() => history.push("/docs", { pbNewPage: { sourceHref: "/docs", root: "docs", folder: "raw folder", sessionKey: "stored" } }));
+    await waitFor(() => expect(router.state.location.state.pbNewPage?.sessionKey).toBe("stored"));
+    expect(view.queryByRole("dialog")).toBeNull();
+  });
+
   it("preserves another navigation blocker after a successful create and prevents a second write", async () => {
     const { view, history, fetchSpy } = mount("/docs", { create: Promise.resolve(json({ id: record.id, url: "/docs/new", content_hash: record.content_hash, commit: null }, 201)) });
     await open(view);
@@ -255,14 +265,36 @@ describe("new page modal navigation", () => {
     expect(editor.state.selection.main.head).toBe(7);
   });
 
-  it.each(["unknown", "readonly", "unavailable"])("keeps %s direct creation disabled without switching roots", async (kind) => {
+  it.each([
+    { url: "/new?root=docs", form: "dialog" },
+    { url: record.url + "?mode=edit", form: "[data-pb-editor]" },
+  ])("waits for the initial tree before opening $url", async ({ url, form }) => {
+    let resolveTree!: (response: Response) => void;
+    const initialTree = new Promise<Response>((resolve) => { resolveTree = resolve; });
+    const { view, fetchSpy } = mount(url, { initialTree });
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([input]) => input === "/api/v1/tree")).toBe(true));
+    expect(view.container.querySelector(form)).toBeNull();
+
+    await act(async () => resolveTree(json(tree)));
+    await waitFor(() => expect(view.container.querySelector(form)).not.toBeNull());
+  });
+
+  it.each(["unknown", "unavailable"])("keeps %s direct creation disabled without switching roots", async (kind) => {
     const seeded = structuredClone(tree);
-    if (kind === "readonly") seeded.roots[0].editable = false;
     if (kind === "unavailable") seeded.roots[0].available = false;
     const { view, fetchSpy } = mount(`/new?root=${kind === "unknown" ? "missing" : "docs"}`, { tree: seeded });
     await waitFor(() => expect(view.getByRole("dialog")).toBeTruthy());
     fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "No write" } });
     expect(view.getByRole("button", { name: "Create page" }).hasAttribute("disabled")).toBe(true);
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("does not open direct creation for a read-only root", async () => {
+    const seeded = structuredClone(tree);
+    seeded.roots[0].editable = false;
+    const { view, fetchSpy } = mount("/new?root=docs", { tree: seeded });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-folder]")).not.toBeNull());
+    expect(view.queryByRole("dialog")).toBeNull();
     expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
   });
 });

@@ -167,6 +167,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
   const entry = tree.data ? entryFor(tree.data.roots, root) : null;
   const title = folderTitle(folder) || (entry ? rootLabel(entry) : root);
   const readOnlyId = useId();
+  const showCreate = !tree.data || tree.data.roots.some((entry) => entry.editable);
   const canCreate = rootAcceptsWrites(tree.data?.roots, root);
   const folderCount = folder.children.filter((child) => child.type === "folder").length;
   const pageCount = folder.children.filter((child) => child.type === "page").length;
@@ -190,7 +191,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
               <h1 className="text-3xl font-bold text-ink">{title}</h1>
               <p className="pb-folder-counts" data-pb-folder-counts>{counts.join(" · ")}</p>
             </div>
-            {canCreate ? (
+            {showCreate && (canCreate ? (
               <NewPageLink className="pb-folder-create" root={root} folder={folder.path}>New page here</NewPageLink>
             ) : (
               <>
@@ -199,7 +200,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
                 </button>
                 <span id={readOnlyId} className="sr-only">This space is read-only.</span>
               </>
-            )}
+            ))}
           </header>
           <FolderListingGroups root={root} folder={folder} />
         </div>
@@ -786,7 +787,8 @@ function PageError({ error, root, discussionWorkspace = true }: { error: Error; 
 
 function DiscussionEscape({ root }: { root?: string | null }) {
   const tree = useQuery(treeQuery);
-  if (rootDiscussionsDisabled(tree.data?.roots, root ?? null)) return null;
+  const roots = tree.data?.roots;
+  if (root ? rootDiscussionsDisabled(roots, root) : roots?.every((entry) => entry.discussionsEnabled === false)) return null;
   return <p className="mt-4 text-center text-sm">{root ?
     <Link to="/discussions/$root" params={{ root }} className="text-link hover:underline">Discussions in {root}</Link> :
     <Link to="/discussions" className="text-link hover:underline">Browse discussions</Link>}</p>;

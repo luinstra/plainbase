@@ -24,13 +24,13 @@ import { DiscussionsIndex } from "./components/DiscussionsIndex";
 import { DiscussionThread } from "./components/DiscussionThread";
 import { ApiError } from "./api/client";
 import { sessionQuery, treeQuery } from "./api/queries";
-import { entryFor, primaryEntry } from "./lib/tree";
+import { entryFor, primaryEntry, rootEntryOfUrl } from "./lib/tree";
 
 /**
  * SPA/in-app route table after the shell has loaded (a full HTTP GET / may redirect before React mounts):
  *
  *   /          → anonymous builtin and proxy stay at IndexHome; eligible loaded sessions follow the server-issued primary url
- *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` mounts the
+ *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` requests the
  *                editor, `?mode=history` is the W7 history seam; absent = the clean read view.
  *   /new       → new-page creation (no path exists pre-create — the server mints it)
  *   /p/$       → permalink route, BOTH forms: the rooted `/p/{root}/{id}` the server emits
@@ -132,7 +132,9 @@ function DocsSplat() {
   const normalizedPathname = pathname.endsWith("/") && pathname !== "/" ? pathname.slice(0, -1) : pathname;
   const landing = tree.data?.roots.find((entry) => entry.tree.url === normalizedPathname);
   if (landing?.tree.url) return <FolderLanding url={landing.tree.url} />;
-  if (mode === "edit" && path) return <EditorPage path={path} property={property} />;
+  if (mode === "edit" && path && !tree.isPending && rootEntryOfUrl(tree.data?.roots ?? [], pathname)?.editable !== false) {
+    return <EditorPage path={path} property={property} />;
+  }
   if (mode === "history" && path) return <History path={path} />;
   return <DocsPage path={path} />;
 }

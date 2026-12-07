@@ -66,7 +66,9 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const direct = location.pathname === "/new";
   const directRoot = typeof location.search.root === "string" && location.search.root ? location.search.root : primaryEntry(roots)?.root;
   const directFolder = typeof location.search.folder === "string" ? location.search.folder : "";
-  const isOpen = direct || marker !== null;
+  const openedRoot = marker?.root ?? directRoot;
+  const isOpen = !tree.isPending && (direct || marker !== null)
+    && (!openedRoot || entryFor(roots, openedRoot)?.editable !== false);
   const opener = useRef<{ element: HTMLElement; href: string } | null>(null);
   const opening = useRef(false);
   const leaveGuard = useRef<(() => boolean) | null>(null);
@@ -104,7 +106,7 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   return <Creation.Provider value={{ isOpen, ready, root, folder, open, registerLeaveGuard }}>
     {children}
     {isOpen && <NewPageDialog key={marker?.sessionKey ?? location.state.__TSR_key ?? "direct"}
-      root={marker?.root ?? directRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}
+      root={openedRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}
       canLeave={() => leaveGuard.current?.() ?? true} />}
   </Creation.Provider>;
 }

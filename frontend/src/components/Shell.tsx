@@ -81,6 +81,7 @@ function ShellContent() {
   const tree = useQuery(treeQuery);
   const roots = tree.data?.roots;
   const target = roots ? (creation.root ? entryFor(roots, creation.root) : primaryEntry(roots)) : null;
+  const showNewPage = !roots || roots.some((entry) => entry.editable);
   const canCreate = target ? rootAcceptsWrites(roots, target.root) && creation.ready : false;
 
   const onClick = (event: MouseEvent) => {
@@ -114,7 +115,7 @@ function ShellContent() {
             </Link>
           )}
           <div ref={setPageActions} className="contents" />
-          {canCreate ? (
+          {showNewPage && (canCreate ? (
             <NewPageLink
               root={creation.root}
               folder={creation.folder}
@@ -135,7 +136,7 @@ function ShellContent() {
             >
               <NewPageLabel />
             </button>
-          )}
+          ))}
           <span className="h-5 border-l border-edge" aria-hidden="true" />
           <ThemeToggle />
         </div>

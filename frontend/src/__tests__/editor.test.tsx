@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pageByPathQuery, treeQuery } from "../api/queries";
+import { pageByPathQuery, pageHtmlQuery, treeQuery } from "../api/queries";
 import type { PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
 
@@ -119,6 +119,23 @@ describe("W6 editor", () => {
 
     await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("# Deploy Guide");
+  });
+
+  it("reads a page from a read-only root even with mode=edit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
+    const url = "/handbook/guides/deploy-guide";
+    const page = { ...pageResponse(url), root: "handbook" };
+    const { view } = renderEditorAt(url + "?mode=edit", (qc) => {
+      const docs = emptyTree.roots[0];
+      qc.setQueryData(treeQuery.queryKey, { roots: [
+        docs, { ...docs, root: "handbook", primary: false, editable: false, tree: { ...docs.tree, url: "/handbook" } },
+      ] });
+      qc.setQueryData(pageByPathQuery("handbook/guides/deploy-guide").queryKey, page);
+      qc.setQueryData(pageHtmlQuery(page.id, page.root).queryKey, { ...page, html: "<h1>Deploy Guide</h1>", headings: [] });
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor], .pb-prose h1")).not.toBeNull());
+    expect(view.container.querySelector("[data-pb-editor]")).toBeNull();
+    expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
   });
 
   it("renders the stable editor selectors", async () => {
