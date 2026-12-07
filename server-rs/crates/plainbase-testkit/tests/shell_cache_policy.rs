@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use http::{StatusCode, header};
+use http::{HeaderValue, StatusCode, header};
 use plainbase_config::AuthMode;
 use regex::Regex;
 
@@ -25,7 +25,7 @@ pub fn shell_cases() -> [&'static str; 13] {
     )))
 }
 
-pub fn redirect_cases() -> [&'static str; 3] {
+pub fn redirect_cases() -> [&'static str; 2] {
     fixture_lines(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/fixtures/shell-cache-policy/redirects.tsv"
@@ -135,6 +135,29 @@ fn path_redirects_without_cache_control() -> Result<(), BoxError> {
         )?;
     }
     Ok(())
+}
+
+#[test]
+fn an_alias_redirect_is_not_stored_by_browsers() -> Result<(), BoxError> {
+    rest_test(
+        Path::new(DEMO_DOCS),
+        |_| Ok(()),
+        TestRouteOptions::default(),
+        rest_module_client,
+        async |client, _| {
+            let response = get(&client, "/docs/old/deployment").await?;
+            assert_eq!(response.status(), StatusCode::MOVED_PERMANENTLY);
+            assert_eq!(
+                response.headers()[header::LOCATION],
+                "/docs/guides/deploy-guide"
+            );
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL),
+                Some(&HeaderValue::from_static("no-store"))
+            );
+            Ok(())
+        },
+    )
 }
 
 #[test]

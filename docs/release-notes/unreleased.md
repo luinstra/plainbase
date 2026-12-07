@@ -59,3 +59,5 @@
 ## Fixed
 
 - Reader links with non-ASCII names now open folder landings, highlight the sidebar, redirect aliases, and enable New on editable pages.
+- Permanent redirects from old page URLs now send `Cache-Control: no-store`, so browsers can reach
+  pages created later at those URLs.
