@@ -8,8 +8,8 @@ use plainbase_domain::service::{ApiTokenService, PolicyService};
 use plainbase_security::ProxyCsrf;
 
 use crate::{
-    AuthServices, PrincipalExtraction, PrincipalExtractionError, PrincipalRequest,
-    extract_principal,
+    AuthServices, PrincipalExtraction, PrincipalExtractionError, PrincipalRequest, Resolved,
+    extract_anonymous_principal, extract_principal,
 };
 
 /// Normalized security inputs and the principal source for the guarded routes.
@@ -70,6 +70,11 @@ impl SecurityAssembly {
         headers: &HeaderMap,
         socket_peer: &str,
     ) -> Result<PrincipalExtraction, PrincipalExtractionError> {
+        if self.public {
+            return Ok(PrincipalExtraction::Resolved(Resolved::without_source(
+                extract_anonymous_principal(),
+            )));
+        }
         extract_principal(
             PrincipalRequest {
                 headers,
