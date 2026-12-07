@@ -19,6 +19,7 @@ pub struct SecurityAssembly {
     pub auth: AuthServices,
     pub proxy_csrf: ProxyCsrf,
     mode: AuthMode,
+    public: bool,
     trusted_proxy_cidrs: Vec<String>,
     proxy_secret: Option<String>,
     proxy_identity_header: String,
@@ -28,11 +29,17 @@ impl fmt::Debug for SecurityAssembly {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SecurityAssembly")
             .field("mode", &self.mode)
+            .field("public", &self.public)
             .finish_non_exhaustive()
     }
 }
 
 impl SecurityAssembly {
+    #[must_use]
+    pub(crate) fn public(&self) -> bool {
+        self.public
+    }
+
     pub fn trusted_proxy_cidrs(&self) -> &[String] {
         &self.trusted_proxy_cidrs
     }
@@ -86,6 +93,7 @@ pub fn security_assembly(
     auth: AuthServices,
     proxy_csrf: ProxyCsrf,
 ) -> SecurityAssembly {
+    let public = config.public;
     let config = &config.auth;
     SecurityAssembly {
         policy,
@@ -93,6 +101,7 @@ pub fn security_assembly(
         auth,
         proxy_csrf,
         mode: config.mode,
+        public,
         trusted_proxy_cidrs: config.trusted_proxy_cidrs.clone(),
         proxy_secret: config.proxy_secret.clone(),
         proxy_identity_header: config.proxy_identity_header.clone(),

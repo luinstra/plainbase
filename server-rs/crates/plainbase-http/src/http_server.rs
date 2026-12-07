@@ -51,8 +51,8 @@ use crate::routes::{
     page_write_routes, permalink_route, preview_route, principal_or_refuse_to_shell,
     proposal_routes, respond_error, respond_redirect_preserving_query, root_content_routes,
     search_route, session_routes, setup_routes, spa_shell_routes, theme_routes, tree_route,
-    with_admin_route_matching, with_create_route_matching, with_discussion_route_matching,
-    with_page_route_matching, with_proposal_history_route_matching,
+    validate_links_route, with_admin_route_matching, with_create_route_matching,
+    with_discussion_route_matching, with_page_route_matching, with_proposal_history_route_matching,
     with_remaining_api_route_matching,
 };
 use crate::{
@@ -1013,12 +1013,15 @@ enum AuthSurface {
     All,
     Builtin,
     Enforced,
+    Public,
 }
 
 impl AuthSurface {
     #[must_use]
-    fn mounts(self, auth_mode: AuthMode) -> bool {
+    fn mounts(self, auth_mode: AuthMode, public: bool) -> bool {
         match self {
+            Self::Public => true,
+            _ if public => false,
             Self::All => true,
             Self::Builtin => auth_mode == AuthMode::Builtin,
             Self::Enforced => auth_mode != AuthMode::Off,
@@ -1042,9 +1045,35 @@ enum Registration {
     Health,
     Rest(AuthSurface, fn() -> Router<RouteState>),
     Pages,
+    PageWrites,
     Discussions,
     Mcp,
     Browser(BrowserMount),
+}
+
+impl Registration {
+    fn mounts(&self, auth_mode: AuthMode, public: bool) -> bool {
+        match self {
+            Self::Rest(surface, _) => surface.mounts(auth_mode, public),
+            _ => {
+                !public
+                    || matches!(
+                        self,
+                        Self::Health
+                            | Self::Pages
+                            | Self::Browser(
+                                BrowserMount::Assets
+                                    | BrowserMount::Permalink
+                                    | BrowserMount::Browse
+                                    | BrowserMount::Theme
+                                    | BrowserMount::Bundle
+                                    | BrowserMount::RootContent
+                                    | BrowserMount::PrimaryRedirect
+                            )
+                    )
+            }
+        }
+    }
 }
 
 const REGISTRATIONS: &[Registration] = &[
@@ -1056,16 +1085,18 @@ const REGISTRATIONS: &[Registration] = &[
     Registration::Rest(AuthSurface::Enforced, session_routes),
     Registration::Rest(AuthSurface::Enforced, admin_token_routes),
     Registration::Pages,
+    Registration::PageWrites,
+    Registration::Rest(AuthSurface::All, validate_links_route),
     Registration::Rest(AuthSurface::All, page_create_routes),
     Registration::Rest(AuthSurface::All, proposal_routes),
     Registration::Discussions,
     Registration::Mcp,
     Registration::Rest(AuthSurface::All, history_routes),
     Registration::Rest(AuthSurface::All, preview_route),
-    Registration::Rest(AuthSurface::All, tree_route),
-    Registration::Rest(AuthSurface::All, search_route),
+    Registration::Rest(AuthSurface::Public, tree_route),
+    Registration::Rest(AuthSurface::Public, search_route),
     Registration::Rest(AuthSurface::All, admin_route),
-    Registration::Rest(AuthSurface::All, api_fallback_route),
+    Registration::Rest(AuthSurface::Public, api_fallback_route),
     Registration::Browser(BrowserMount::Assets),
     Registration::Browser(BrowserMount::Permalink),
     Registration::Browser(BrowserMount::Browse),
@@ -1089,18 +1120,15 @@ impl BrowserMount {
     }
 }
 
-/// The constant top-level routes mounted for this auth mode. Configured roots are parameters.
-pub fn mounted_top_level_segments(auth_mode: AuthMode) -> BTreeSet<&'static str> {
+/// The constant top-level routes mounted for this deployment. Configured roots are parameters.
+pub fn mounted_top_level_segments(auth_mode: AuthMode, public: bool) -> BTreeSet<&'static str> {
     let mut segments = BTreeSet::new();
-    for registration in REGISTRATIONS {
+    for registration in REGISTRATIONS.iter().filter(|r| r.mounts(auth_mode, public)) {
         match registration {
             Registration::Health => {
                 segments.insert(ServerTopLevel::HEALTHZ);
             }
-            Registration::Rest(surface, _) if surface.mounts(auth_mode) => {
-                segments.insert(ServerTopLevel::API);
-            }
-            Registration::Pages => {
+            Registration::Rest(..) | Registration::Pages => {
                 segments.insert(ServerTopLevel::API);
             }
             Registration::Browser(BrowserMount::Bundle) => {
@@ -1191,22 +1219,25 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
     } else {
         AuthMode::Off
     };
+    let public = state.inputs().public();
     let mut build_mcp_handler = Some(build_mcp_handler);
     let browser = state.clone();
     let mut routes: Router = Router::<RouteState>::new().with_state(state.clone());
-    for registration in REGISTRATIONS {
+    for registration in REGISTRATIONS.iter().filter(|r| r.mounts(auth_mode, public)) {
         match registration {
             Registration::Health => {
                 let instance_id = managed.as_deref().map(ManagedHttpPolicy::instance_id);
                 routes = routes.merge(health_route(instance_id).with_state(state.clone()));
             }
-            Registration::Rest(surface, mount) if surface.mounts(auth_mode) => {
+            Registration::Rest(_, mount) => {
                 routes = routes.merge(mount().with_state(state.clone()));
             }
             Registration::Pages => {
+                routes = routes.merge(page_routes().with_state(state.clone()));
+            }
+            Registration::PageWrites => {
                 let writes: Router = page_write_routes().with_state(state.clone());
                 routes = routes
-                    .merge(page_routes().with_state(state.clone()))
                     .merge(writes.clone())
                     // Axum selects the literal path before the ID parameter, even for PUT.
                     .route(
@@ -1229,7 +1260,8 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
             _ => {}
         }
     }
-    let routes = routes.fallback(move |request| dispatch_browser(browser, frontend, request));
+    let routes = routes
+        .fallback(move |request| dispatch_browser(browser, frontend, auth_mode, public, request));
     Ok(HttpModule {
         routes,
         state,
@@ -1242,6 +1274,8 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
 async fn dispatch_browser(
     state: RouteState,
     frontend: EmbeddedFrontend,
+    auth_mode: AuthMode,
+    public: bool,
     request: Request,
 ) -> Response {
     let path = request.uri().path();
@@ -1251,7 +1285,7 @@ async fn dispatch_browser(
         .and_then(|segment| decode_query_component(segment, false).ok());
     let get = request.method() == Method::GET;
     let mut content_fallback = false;
-    for registration in REGISTRATIONS {
+    for registration in REGISTRATIONS.iter().filter(|r| r.mounts(auth_mode, public)) {
         let Registration::Browser(mount) = registration else {
             continue;
         };

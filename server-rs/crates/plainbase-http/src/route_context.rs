@@ -33,6 +33,7 @@ pub struct RouteInputs {
     trusted_proxy_cidrs: Vec<String>,
     builtin_auth_enabled: bool,
     proxy_auth_enabled: bool,
+    public: bool,
 }
 
 impl RouteInputs {
@@ -53,6 +54,7 @@ impl RouteInputs {
             trusted_proxy_cidrs: security.trusted_proxy_cidrs().to_vec(),
             builtin_auth_enabled: security.builtin_auth_enabled(),
             proxy_auth_enabled: security.proxy_auth_enabled(),
+            public: security.public(),
         }
     }
 
@@ -78,6 +80,11 @@ impl RouteInputs {
     #[must_use]
     pub fn proxy_auth_enabled(&self) -> bool {
         self.proxy_auth_enabled
+    }
+
+    #[must_use]
+    pub(crate) fn public(&self) -> bool {
+        self.public
     }
 }
 

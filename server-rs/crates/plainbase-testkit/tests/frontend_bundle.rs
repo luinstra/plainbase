@@ -125,14 +125,22 @@ fn every_live_top_level_route_segment_is_reserved() {
 #[test]
 fn every_mounted_constant_top_level_route_segment_matches_the_declared_inventory_in_every_auth_mode()
  {
-    let expected: BTreeSet<_> = ServerTopLevel::SEGMENTS
+    let public_segments: BTreeSet<_> = ServerTopLevel::SEGMENTS
         .iter()
         .copied()
         .chain(declared_bundle_entries())
-        .chain(SpaTopLevel::SEGMENTS.iter().copied())
         .collect();
-    for mode in [AuthMode::Builtin, AuthMode::Proxy, AuthMode::Off] {
-        let segments = mounted_top_level_segments_for_auth_mode(mode);
+    for (mode, public) in [
+        (AuthMode::Builtin, false),
+        (AuthMode::Proxy, false),
+        (AuthMode::Off, false),
+        (AuthMode::Off, true),
+    ] {
+        let mut expected = public_segments.clone();
+        if !public {
+            expected.extend(SpaTopLevel::SEGMENTS);
+        }
+        let segments = mounted_top_level_segments_for_auth_mode(mode, public);
         let unreserved: Vec<_> = segments
             .iter()
             .filter_map(|name| RootName::of(name))
@@ -145,7 +153,7 @@ fn every_mounted_constant_top_level_route_segment_matches_the_declared_inventory
                 "{mode:?}: {entry:?}"
             );
         }
-        assert_eq!(segments, expected, "{mode:?}");
+        assert_eq!(segments, expected, "{mode:?}, public={public}");
         assert!(
             unreserved.is_empty(),
             "{mode:?} has unreserved mounts: {unreserved:?}"

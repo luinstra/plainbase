@@ -28,12 +28,12 @@ guarded	policies: index.policies.clone(),
 security	pub struct SecurityAssembly { pub policy: Arc<PolicyService>, pub tokens: Arc<ApiTokenService>, pub auth: AuthServices, pub proxy_csrf: ProxyCsrf,
 security	pub fn security_assembly( config: &PlainbaseConfig, policy: Arc<PolicyService>, tokens: Arc<ApiTokenService>, auth: AuthServices, proxy_csrf: ProxyCsrf, ) -> SecurityAssembly {
 security	let config = &config.auth;
-security	SecurityAssembly { policy, tokens, auth, proxy_csrf, mode: config.mode, trusted_proxy_cidrs: config.trusted_proxy_cidrs.clone(), proxy_secret: config.proxy_secret.clone(), proxy_identity_header: config.proxy_identity_header.clone(), }
+security	SecurityAssembly { policy, tokens, auth, proxy_csrf, mode: config.mode, public, trusted_proxy_cidrs: config.trusted_proxy_cidrs.clone(), proxy_secret: config.proxy_secret.clone(), proxy_identity_header: config.proxy_identity_header.clone(), }
 security	pub fn extract( &self, headers: &HeaderMap, socket_peer: &str, ) -> Result<PrincipalExtraction, PrincipalExtractionError> {
 security	extract_principal( PrincipalRequest {
 security	}, &self.tokens, Some(&self.auth.session), )
 security	impl fmt::Debug for SecurityAssembly {
-security	f.debug_struct("SecurityAssembly") .field("mode", &self.mode) .finish_non_exhaustive()
+security	f.debug_struct("SecurityAssembly") .field("mode", &self.mode) .field("public", &self.public) .finish_non_exhaustive()
 route	pub limbo: Arc<RootLimbo>,
 route	pub(super) fn new( registry: Arc<RootRegistry>, availability: Arc<RootAvailability>, convergence: Arc<RootConvergence>, limbo: Arc<RootLimbo>, security: &SecurityAssembly, transport: TransportSettings, ) -> Self {
 route	Self { registry, availability, convergence, limbo, transport,
