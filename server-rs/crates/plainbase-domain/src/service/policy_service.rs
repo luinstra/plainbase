@@ -33,6 +33,13 @@ const AGENT_ISSUER: &str = "agent";
 /// A per-root topology predicate, wired from the root registry.
 type RootPredicate = Box<dyn Fn(&RootName) -> bool + Send + Sync>;
 
+#[derive(Debug, PartialEq, Eq)]
+enum PolicyMode {
+    Open,
+    Enforced,
+    ReadOnly,
+}
+
 /// The authorization choke point. Pure domain: it depends on the role, token and audit repository PORTS, an injectable
 /// [`Clock`] and an [`IdProvider`] (all domain ports), never a framework type. The guarded facades call `check_*`
 /// FIRST, then delegate with the minted grant; the [`AccessDenied`] to HTTP-status mapping is the FACADE's concern,
@@ -45,10 +52,10 @@ type RootPredicate = Box<dyn Fn(&RootName) -> bool + Send + Sync>;
 ///  - **Compile-time floor:** mutating checks mint typed grants required by their writers. `PolicyService` is the only
 ///    production mint site.
 ///
-/// Audit is PRE-EFFECT and MUTATING-only: `check_edit`, `check_create`, `check_manage`, `check_approve` and
-/// `check_discussion` write ONE `audit_log` row (allowed AND denied) BEFORE returning the grant or the denial;
-/// [`PolicyService::check_read`] does NOT audit (per-request read volume). The filesystem effect and the audit row
-/// cannot be one transaction, so the guaranteed row is the DECISION.
+/// In open and enforced modes, audit is PRE-EFFECT and MUTATING-only: `check_edit`, `check_create`, `check_manage`,
+/// `check_approve` and `check_discussion` write ONE `audit_log` row (allowed AND denied) BEFORE returning the grant
+/// or denial. The filesystem effect and the audit row cannot be one transaction, so the guaranteed row is the
+/// DECISION. [`PolicyService::check_read`] does not audit.
 ///
 /// **Rooted resource strings.** The WRITE gates take a [`RootedResource`] and audit through its ONE formatting rule
 /// (`{root}:{resource}`, or the bare resource when no registered root owns the target). `check_read`, `check_approve`
@@ -58,18 +65,17 @@ type RootPredicate = Box<dyn Fn(&RootName) -> bool + Send + Sync>;
 /// policy is global and does not audit; the rooted context that a decision has to be recorded against arrives through
 /// the WRITE gates.
 ///
-/// Mode-aware (`enforced`): under `auth.mode = off` (loopback-dev, the "open behavior") the matrix is NOT consulted for
-/// humans or `Anonymous`: a grant is minted and a mutating decision is audited as `allowed`. Discussion checks still
-/// require a live agent token and discussion mode capability. Under `builtin` or `proxy` the role x action matrix
-/// decides. This is a CONFIG decision, not a claim: non-escalation holds (an OFF deployment is the operator's explicit
-/// choice, never a header or frontmatter input).
+/// Under `auth.mode = off` (loopback-dev), the open policy skips the role matrix. Discussion checks for agents
+/// still require a live token and discussion mode capability. Under `builtin` or `proxy`, the enforced policy
+/// consults the matrix. Public mode allows content reads and denies mutations without writing audit rows.
+/// The operator's configuration selects the mode.
 pub struct PolicyService {
     roles: Arc<dyn RoleRepository + Send + Sync>,
     api_tokens: Arc<dyn ApiTokenRepository>,
     audit: Arc<dyn AuditRepository>,
     id_provider: Arc<dyn IdProvider>,
     clock: Arc<dyn Clock>,
-    enforced: bool,
+    mode: PolicyMode,
     editable_of: RootPredicate,
     object_backend_of: RootPredicate,
     discussions_enabled_of: RootPredicate,
@@ -78,7 +84,7 @@ pub struct PolicyService {
 impl std::fmt::Debug for PolicyService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PolicyService")
-            .field("enforced", &self.enforced)
+            .field("mode", &self.mode)
             .finish_non_exhaustive()
     }
 }
@@ -103,7 +109,11 @@ impl PolicyService {
             audit,
             id_provider,
             clock,
-            enforced,
+            mode: if enforced {
+                PolicyMode::Enforced
+            } else {
+                PolicyMode::Open
+            },
             editable_of: Box::new(|_| true),
             object_backend_of: Box::new(|_| false),
             discussions_enabled_of: Box::new(discussions_enabled_of),
@@ -131,6 +141,14 @@ impl PolicyService {
     ) -> Self {
         Self {
             object_backend_of: Box::new(object_backend_of),
+            ..self
+        }
+    }
+
+    /// Allow content reads and refuse mutations without auditing public requests.
+    pub fn with_read_only(self) -> Self {
+        Self {
+            mode: PolicyMode::ReadOnly,
             ..self
         }
     }
@@ -216,7 +234,7 @@ impl PolicyService {
     }
 
     /// The discussion gate: authorizes `operation` and mints a [`DiscussionGrant`] carrying the identity facts its
-    /// ownership check relied on. Records exactly one decision row, allowed or denied.
+    /// ownership check relied on. Records one decision row in open and enforced modes.
     pub fn check_discussion(
         &self,
         principal: &Principal,
@@ -225,12 +243,16 @@ impl PolicyService {
         resource: &RootedResource,
     ) -> Result<DiscussionGrant, ServiceError> {
         let action = operation.audit_action();
+        let audited = resource.audit();
+        if self.mode == PolicyMode::ReadOnly {
+            return Err(self.denied(principal, action, &audited, DenyReason::Policy));
+        }
+        let enforced = self.mode == PolicyMode::Enforced;
         let write_class = if operation == DiscussionAction::Purge {
             WriteClass::DiscussionPurge
         } else {
             WriteClass::Discussion
         };
-        let audited = resource.audit();
         let is_agent = matches!(principal, Principal::Agent(_));
         let mode = self.agent_mode_for(principal)?;
         let role = if is_agent {
@@ -238,7 +260,7 @@ impl PolicyService {
         } else {
             self.role_for(principal)?
         };
-        if (self.enforced && role.is_none()) || (is_agent && mode.is_none()) {
+        if (enforced && role.is_none()) || (is_agent && mode.is_none()) {
             return Err(self.denied(principal, action, &audited, DenyReason::Policy));
         }
         let topology =
@@ -249,10 +271,10 @@ impl PolicyService {
         if is_agent && !agent_can_discuss(mode, operation) {
             return Err(self.denied(principal, action, &audited, DenyReason::Policy));
         }
-        if self.enforced && !permits(role, action) {
+        if enforced && !permits(role, action) {
             return Err(self.denied(principal, action, &audited, DenyReason::Policy));
         }
-        let bypass = !self.enforced && *principal == Principal::Anonymous;
+        let bypass = !enforced && *principal == Principal::Anonymous;
         let ownership = ownership_for(operation, role, bypass);
         let relied_on = self.discussion_relied_on(principal, action, &audited, ownership, facts)?;
         self.audit
@@ -378,13 +400,10 @@ impl PolicyService {
         }
     }
 
-    /// Record a DENIED `action` decision row for `principal` and `resource`, then fail with [`AccessDenied`]: the
-    /// mint-free deny for a FACADE-level gate that refuses a request WITHOUT consulting the role x action matrix (the
-    /// general facade-level deny primitive). Audit stays in this ONE choke point: the denial records exactly one denied
-    /// row, like a matrix deny, and never mints a grant the caller would then refuse.
+    /// Refuse a facade-level check without consulting the role matrix or minting a grant. In open and enforced
+    /// modes, the denial records one audit row for `principal` and `resource`, like a matrix denial.
     ///
-    /// Returns the failure for the caller to raise: `Denied` once the row is written, or `Internal` when the row could
-    /// not be written.
+    /// Returns `Denied`, or `Internal` when a required audit row could not be written.
     // The guarded proposal facade propagates this failure from its editable check during approval.
     // The proposal route maps the denial to 403 `root_not_editable`; the caller must return it, not drop it.
     #[must_use]
@@ -409,15 +428,15 @@ impl PolicyService {
         (self.editable_of)(root)
     }
 
-    /// The shared mutating gate: record the ONE pre-effect decision row, then mint the grant or fail with
-    /// [`AccessDenied`]. Exactly one `audit_log` row per call, allowed or denied: the invariant the agent decide-first
-    /// path and the proposal degrade both depend on.
+    /// The shared mutating gate refuses read-only requests before consulting roles or root topology.
+    /// In open and enforced modes it records the pre-effect decision row, then mints the grant or fails with
+    /// [`AccessDenied`]. The agent decide-first path and proposal degrade depend on this row.
     ///
-    /// The three arms evaluate in THIS order, and the order is the decision (ADR-0011):
+    /// Open and enforced policy evaluate in this order (ADR-0011):
     ///  1. **AUTHN/ROLE** (enforced modes only): an Anonymous caller, or one with no subject-role or token row, denies
     ///     with [`DenyReason::Policy`]. Authn precedes topology, so a root's `editable` bit can never leak to an
     ///     unauthenticated prober and anonymous semantics do not change.
-    ///  2. **EDITABLE** (EVERY mode, `off` included): `editable = false` is TOPOLOGY, not authorization - gating it
+    ///  2. **EDITABLE** (open and enforced): `editable = false` is TOPOLOGY, not authorization - gating it
     ///     behind `enforced` would leave the flag unexercised in the loopback-dev default and in CI, which runs
     ///     auth-off. A `None` root SKIPS this arm (no registered root owns the target, so there is no topology to
     ///     consult - and every unrooted arm 404s before it can write).
@@ -434,8 +453,12 @@ impl PolicyService {
         mint: impl FnOnce(&GrantMint) -> G,
     ) -> Result<G, ServiceError> {
         let audited = resource.audit();
+        if self.mode == PolicyMode::ReadOnly {
+            return Err(self.denied(principal, action, &audited, DenyReason::Policy));
+        }
+        let enforced = self.mode == PolicyMode::Enforced;
         let role = self.role_for(principal)?;
-        if self.enforced && role.is_none() {
+        if enforced && role.is_none() {
             return Err(self.denied(principal, action, &audited, DenyReason::Policy));
         }
         if let Some(write_class) = write_class
@@ -445,7 +468,7 @@ impl PolicyService {
         {
             return Err(self.denied(principal, action, &audited, DenyReason::RootNotEditable));
         }
-        if self.enforced && !permits(role, action) {
+        if enforced && !permits(role, action) {
             return Err(self.denied(principal, action, &audited, DenyReason::Policy));
         }
         self.audit
@@ -453,8 +476,8 @@ impl PolicyService {
         Ok(mint(&GrantMint { _private: () }))
     }
 
-    /// Record the DENIED decision row, then fail: the ONE deny path, so every deny audits exactly once. A row that
-    /// cannot be written is the failure instead, replacing the `AccessDenied`.
+    /// Public refusals use the policy reason and skip audit so public traffic cannot grow the audit log.
+    /// In other modes a failed audit write takes precedence over the denial.
     #[must_use]
     fn denied(
         &self,
@@ -463,10 +486,15 @@ impl PolicyService {
         resource: &str,
         reason: DenyReason,
     ) -> ServiceError {
-        let row = self.decision_row(principal, action, resource, false);
-        if let Err(failure) = self.audit.record(row) {
-            return failure.into();
-        }
+        let reason = if self.mode == PolicyMode::ReadOnly {
+            DenyReason::Policy
+        } else {
+            let row = self.decision_row(principal, action, resource, false);
+            if let Err(failure) = self.audit.record(row) {
+                return failure.into();
+            }
+            reason
+        };
         // HTTP maps mutating denials to 401 or 403, checking reason before principal; MCP returns a denied result.
         AccessDenied {
             action,
@@ -477,9 +505,12 @@ impl PolicyService {
         .into()
     }
 
-    /// OFF (loopback-dev) opens everything; enforced modes consult the role x action matrix.
     fn allows(&self, principal: &Principal, action: Action) -> Result<bool, StoreError> {
-        Ok(!self.enforced || permits(self.role_for(principal)?, action))
+        Ok(match self.mode {
+            PolicyMode::Open => true,
+            PolicyMode::Enforced => permits(self.role_for(principal)?, action),
+            PolicyMode::ReadOnly => action == Action::Read,
+        })
     }
 
     /// The role of `principal` from the DB or token row ONLY (the non-escalation guarantee), or `None` (default deny):
@@ -691,7 +722,7 @@ impl DenyReason {
     }
 }
 
-/// A denied authorization decision, raised by `PolicyService` AFTER the denied audit row is written. The guarded
+/// A denied authorization decision, raised by `PolicyService` after any required audit write. The guarded
 /// facade's edge maps it to 401 (`Principal::Anonymous`, no credential) or 403 (an authenticated but unauthorized
 /// principal), keeping `PolicyService` transport-free. Failing (rather than returning a nullable grant) means a caller
 /// cannot accidentally ignore a deny and still get a grant: there is no grant on this path.
@@ -1465,6 +1496,86 @@ mod tests {
         DiscussionAction::Reattach,
         DiscussionAction::Purge,
     ];
+
+    #[test]
+    fn read_only_policy_denies_mutations_without_audit_rows() {
+        let world = World::new();
+        let policy = world.policy(&serial_ids(), false).with_read_only();
+        world.grant("admin", Role::Admin);
+        let admin = human("admin");
+        let agent = world.agent("pb_COMMIT", AgentMode::Commit, 0);
+        let anonymous = Principal::Anonymous;
+        let resource = discussion("page");
+        let mut audit_count = 0;
+        let mut observe = |call, result| {
+            let rows = world.recent(-1);
+            let new_count = rows.len() - audit_count;
+            audit_count = rows.len();
+            let decisions = rows
+                .into_iter()
+                .take(new_count)
+                .map(|row| row.decision)
+                .collect::<Vec<_>>();
+            (call, result, decisions)
+        };
+        let observed = [
+            observe(
+                "check_edit",
+                policy
+                    .check_edit(&agent, WriteClass::PageEdit, &resource)
+                    .map(|_| ()),
+            ),
+            observe(
+                "check_create",
+                policy
+                    .check_create(&anonymous, WriteClass::PageCreate, &resource)
+                    .map(|_| ()),
+            ),
+            observe("check_manage", policy.check_manage(&admin).map(|_| ())),
+            observe(
+                "check_approve",
+                policy.check_approve(&admin, "proposal").map(|_| ()),
+            ),
+            observe(
+                "check_discussion",
+                policy
+                    .check_discussion(
+                        &agent,
+                        DiscussionAction::Start,
+                        &DiscussionFacts::Missing,
+                        &resource,
+                    )
+                    .map(|_| ()),
+            ),
+            observe(
+                "deny",
+                Err(policy.deny(
+                    &admin,
+                    Action::Edit,
+                    &resource.audit(),
+                    DenyReason::RootNotEditable,
+                )),
+            ),
+        ];
+        assert!(
+            observed.iter().all(|(_, result, rows)| matches!(
+                result,
+                Err(ServiceError::Denied(AccessDenied {
+                    reason: DenyReason::Policy,
+                    ..
+                }))
+            ) && rows.is_empty()),
+            "{observed:#?}"
+        );
+    }
+
+    #[test]
+    fn read_only_policy_allows_anonymous_reads_without_audit_rows() {
+        let world = World::new();
+        let policy = world.policy(&serial_ids(), false).with_read_only();
+        policy.check_read(&Principal::Anonymous, "page").unwrap();
+        assert!(world.recent(-1).is_empty());
+    }
 
     // Role matrix. It runs enforced, over the unrooted arm, so it is about roles alone.
 
