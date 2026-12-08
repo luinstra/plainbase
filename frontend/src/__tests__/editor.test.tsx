@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, treeQuery } from "../api/queries";
 import type { PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
+import { primePageDiscussionLists } from "./pageDiscussionFixture";
 
 const emptyTree: TreeResponse = { roots: [{ root: "docs", available: true, editable: true, primary: true, tree: { type: "folder", name: "", title: null, description: null, path: "", url: "/docs", page_count: 0, children: [] } }] };
 
@@ -136,6 +137,28 @@ describe("W6 editor", () => {
     await waitFor(() => expect(view.container.querySelector("[data-pb-editor], .pb-prose h1")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-editor]")).toBeNull();
     expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
+  });
+
+  it("mounts the editor when a tree refresh makes the root editable", async () => {
+    const readOnly = { roots: [{ ...emptyTree.roots[0], editable: false }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(input === "/api/v1/tree" ? emptyTree : { html: "", headings: [] })));
+    const path = "docs/guides/deploy-guide";
+    const page = pageResponse(`/${path}`);
+    const { view, queryClient } = renderEditorAt(`/${path}?mode=edit`, (qc) => {
+      qc.setQueryData(treeQuery.queryKey, readOnly);
+      qc.setQueryData(pageByPathQuery(path).queryKey, page);
+      qc.setQueryData(pageHtmlQuery(page.id, page.root).queryKey, { ...page, html: "<h1>Deploy Guide</h1>", headings: [] });
+      primePageDiscussionLists(qc);
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toBe("Deploy Guide"));
+    expect(view.container.querySelector("[data-pb-editor]")).toBeNull();
+    expect(view.container.querySelector("[data-pb-new-page]")).toBeNull();
+
+    await act(async () => { await queryClient.refetchQueries({ queryKey: treeQuery.queryKey }); });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-new-page]")).not.toBeNull());
+
+    expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull();
   });
 
   it("keeps the editor and its draft when a tree refresh makes the root read-only", async () => {
