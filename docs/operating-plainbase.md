@@ -601,7 +601,8 @@ Root-dependent API, agent, asset, and write surfaces answer 503 until the path i
 is restarted. Browser navigation is the deliberate exception: it serves the SPA shell with 200 so the
 client can render its own outage UI. A missing `docs` path is not the same failure as a config declaring the reserved root name
 `main`: the latter refuses during config loading, before a path is checked. Offline commands have their
-own fail-closed path checks; `serve` uses the unavailable-root behavior above.
+own fail-closed path checks; `serve` uses the unavailable-root behavior above. Public mode refuses to bind
+when the resulting index has no pages.
 
 Everything else in this section applies to **all** configured roots.
 

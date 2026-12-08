@@ -379,7 +379,7 @@ Validation and startup behavior (config faults are actionable `serve:` refusals;
 - `docs`'s path is checked at startup. If it is missing or not **readable and searchable** (`r-x`),
   `serve` marks `docs` unavailable and starts with 503 responses for that root until the path is restored
   and the server is restarted. The same rule applies to `CONTENT_DIR` when there is no `[roots]` table:
-  it is the `docs` root;
+  it is the `docs` root. Public mode refuses to bind instead when the resulting index has no pages;
 - a missing/unreadable extra path is a startup **warning**, never a boot error - the root serves 503
   until it is restored AND the server is restarted;
 - `history = "auto"` on an extra root is refused (see above);
@@ -507,7 +507,8 @@ Rules:
 ## When a root is not there
 
 The primary root is `docs`, but a missing or unreadable root is not a server-boot refusal. `serve` marks
-the root unavailable, logs the following warning, and starts. Root-dependent API, agent, asset, and write
+the root unavailable, logs the following warning, and starts, except that public mode refuses to bind
+when the resulting index has no pages. Root-dependent API, agent, asset, and write
 surfaces answer 503 until the path is restored and the server is restarted. Browser navigation is the
 deliberate exception: it serves the SPA shell with 200 so the client can render its own outage UI:
 
@@ -549,8 +550,8 @@ then restart the server.
 
 ## `auth.mode` - the three modes
 
-- **`off`** - no login, no auth. Loopback-dev only, and despite being the "no auth" mode it is
-  still subject to the fail-closed bind guard. A
+- **`off`** - no login, no auth. Loopback-dev only for writable installs, and despite being the
+  "no auth" mode it is still subject to the fail-closed bind guard. A
   non-loopback `off` bind is refused unless a trusted proxy or `PLAINBASE_INSECURE_HTTP` override
   is present, because `off` is the **most dangerous** mode if it ever reached a public interface.
 - **`builtin`** - password login; Plainbase manages its own users and sessions.
