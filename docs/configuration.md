@@ -511,8 +511,8 @@ Rules:
 
 The primary root is `docs`, but a missing or unreadable root is not a server-boot refusal. `serve` marks
 the root unavailable, logs the following warning, and starts, except that public mode refuses to bind
-when the resulting index has no pages. Root-dependent API, agent, asset, and write
-surfaces answer 503 until the path is restored and the server is restarted. Browser navigation is the
+when the resulting index has no pages. Mounted root-dependent API, agent, asset, and write
+surfaces (public mode mounts no agent or write routes) answer 503 until the path is restored and the server is restarted. Browser navigation is the
 deliberate exception: it serves the SPA shell with 200 so the client can render its own outage UI:
 
 ```

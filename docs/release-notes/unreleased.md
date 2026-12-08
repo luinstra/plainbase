@@ -1,5 +1,15 @@
 # Unreleased
 
+## Before upgrading
+
+- **Object-store restore boots refuse more mirror states** (see Fixed): a listed file that is
+  missing, is not a regular file or is reached through a link, two listed keys that name one file,
+  or any symbolic link in the mirror. Remove the cause and restart. If it persists, stop Plainbase
+  and, with a complete local `.git`, remove `DATA_DIR/restore-pending`, which drops the pending
+  recovery commit.
+- **Object-store mirror writes and deletes refuse keys under a symlinked mirror directory** (see
+  Changed). Replace links in `DATA_DIR/mirror` with real directories.
+
 ## Added
 
 - **Public read-only mode.** Set `PLAINBASE_PUBLIC=1` or `public = true` to serve pages, search,
