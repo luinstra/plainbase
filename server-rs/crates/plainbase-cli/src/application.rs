@@ -591,10 +591,13 @@ pub fn serve_route_parts(
     if config.public && builder.current().pages().is_empty() {
         return Err("public mode cannot serve an empty index".into());
     }
-    writes.reconcile_dirty_pages()?;
-    proposals.reconcile_applying()?;
+    if !config.public {
+        // Leave write-side recovery state for a writable boot.
+        writes.reconcile_dirty_pages()?;
+        proposals.reconcile_applying()?;
+    }
     plainbase_sys::release_free_memory();
-    // Boot signals still take the crash-safe boot path through the rebuild and both reconciles.
+    // Boot signals still take the crash-safe boot path through the rebuild and any recovery.
     if let Some(arm) = &control.arm {
         arm(Arc::clone(&latch));
     }
@@ -1985,6 +1988,79 @@ mod rust_only {
                 && lines.is_empty(),
             "expected an empty index boot failure without startup lines, got {outcome:?} and {lines:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn public_mode_preserves_dirty_page_recovery_state() -> Result<(), BoxError> {
+        use plainbase_domain::content::TreePath;
+        use plainbase_domain::repository::{DirtyPageRepository, Stage};
+        use plainbase_domain::root::RootedPageId;
+        use plainbase_domain::service::CitationFactory;
+        use plainbase_store::app_db::SqliteDirtyPageRepository;
+
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        let data = fixture.path().join("data");
+        fs::create_dir(&content)?;
+        fs::create_dir(&data)?;
+        let bytes = b"# Interrupted save\n";
+        fs::write(content.join("page.md"), bytes)?;
+        let mut config = PlainbaseConfig::new(content, data, "127.0.0.1".into(), 0);
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        config.public = true;
+
+        let path = RootedPath {
+            root: RootName::PRIMARY,
+            path: TreePath::require("page.md")?,
+        };
+        let page = RootedPageId {
+            root: RootName::PRIMARY,
+            id: PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?,
+        };
+        let db_path = config.app_database_path();
+        let db = Arc::new(DatabaseFactory::create_driver(&db_path)?);
+        SqliteIdMapRepository::new(Arc::clone(&db)).bind(
+            &path,
+            page.id,
+            true,
+            &Supersession::none(),
+        )?;
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db));
+        dirty.mark(
+            page.id,
+            &path,
+            &CitationFactory.content_hash(bytes),
+            Stage::Writing,
+        )?;
+        let expected = dirty.get(&page)?.expect("seeded dirty row");
+        db.close()?;
+
+        let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let stop_at_ready = Arc::clone(&latch);
+        let outcome = run_server(
+            &config,
+            &crate::cli::system_command_output("plain")?,
+            &ServerOpeners::default(),
+            ServerRunControl {
+                arm: Some(Box::new(move |stop| {
+                    latch.set(stop).expect("one latch per run");
+                })),
+                on_ready: Some(Box::new(move |_, _| {
+                    stop_at_ready
+                        .get()
+                        .ok_or("ready before arm")?
+                        .request(StopCause::StdinClosed);
+                    Ok(())
+                })),
+                ..ServerRunControl::default()
+            },
+        );
+        assert_eq!(exit_code(&outcome), 0, "{outcome:?}");
+        let db = DatabaseFactory::create_driver(&db_path)?;
+        let dirty = SqliteDirtyPageRepository::new(Arc::new(db));
+        assert_eq!(dirty.get(&page)?, Some(expected));
         Ok(())
     }
 
