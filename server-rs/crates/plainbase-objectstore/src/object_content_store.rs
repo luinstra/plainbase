@@ -1411,7 +1411,19 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
         // and sidecars even if their state entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
-        candidates.extend(self.mirror_files().paths(|| self.scan())?);
+        let orphan_paths = if strict {
+            self.authoritative_mirror_paths().map_err(|error| match error {
+                RootStoreError::IncompleteScan => {
+                    ObjectHydrateError::Strict(ObjectStoreException::new(
+                        "strict hydrate (restore path): the orphan sweep requires a complete mirror scan",
+                    ))
+                }
+                error => ObjectHydrateError::MirrorWalk(error),
+            })?
+        } else {
+            self.mirror_files().paths(|| self.scan())?
+        };
+        candidates.extend(orphan_paths);
         for path in candidates {
             // The write-ahead mark precedes the bucket write, so a live dirty mark protects a
             // file whose durable write may not be visible to this LIST yet.

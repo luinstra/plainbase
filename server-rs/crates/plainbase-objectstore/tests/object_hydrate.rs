@@ -3,6 +3,8 @@ pub mod support;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -432,6 +434,34 @@ fn strict_hydrate_a_delete_phase_failure_bucket_absent_mirror_file_that_cannot_b
         Some("\"stale-etag\"")
     );
     assert!(target.join(".hidden").is_file());
+}
+
+#[test]
+fn strict_hydrate_refuses_an_incomplete_orphan_walk_that_warm_hydrate_tolerates() {
+    let hybrid = HybridFixture::default();
+    let blocked = hybrid.mirror_root.join("blocked");
+    let orphan = blocked.join("orphan.md");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(&orphan, b"orphan").unwrap();
+    let original = fs::metadata(&blocked).unwrap().permissions();
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o444)).unwrap();
+    let access = orphan.symlink_metadata();
+    if access.is_ok() {
+        fs::set_permissions(&blocked, original).unwrap();
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+    let scan = hybrid.mirror.scan();
+    let warm = hybrid.hydrate(false);
+    let strict = hybrid.hydrate(true);
+    fs::set_permissions(&blocked, original).unwrap();
+
+    assert_eq!(access.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    assert!(!scan.unwrap().complete);
+    warm.expect("warm hydrate can skip unreadable orphan candidates");
+    assert!(orphan.is_file());
+    let error = strict.expect_err("strict hydrate accepted an incomplete orphan walk");
+    assert!(matches!(error, ObjectHydrateError::Strict(_)), "{error:?}");
 }
 
 #[test]
