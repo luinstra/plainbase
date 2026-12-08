@@ -4,9 +4,13 @@
 
 - **Object-store restore boots refuse more mirror states** (see Fixed): a listed file that is
   missing, is not a regular file or is reached through a link, two listed keys that name one file,
-  or any symbolic link in the mirror. Remove the cause and restart. If it persists, stop Plainbase
-  and, with a complete local `.git`, remove `DATA_DIR/restore-pending`, which drops the pending
-  recovery commit.
+  or any symbolic link in the mirror. Remove the cause and restart. For two keys that name one file,
+  such as `Guide.md` and `guide.md` on a case-insensitive volume, rename or remove one key in the
+  bucket, or keep `DATA_DIR` on a case-sensitive volume. If it persists, stop Plainbase and, with a
+  complete local `.git`, remove `DATA_DIR/restore-pending`, which drops the pending recovery commit.
+- **Object-store restore boots also abort when the orphan sweep's mirror walk is incomplete**, for
+  example on an unreadable mirror directory or file. Fix the permissions under `DATA_DIR/mirror`
+  and restart.
 - **Object-store mirror writes and deletes refuse keys under a symlinked mirror directory** (see
   Changed). Replace links in `DATA_DIR/mirror` with real directories.
 

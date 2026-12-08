@@ -17,7 +17,7 @@ pub struct GitPlumbing;
 
 impl GitPlumbing {
     /// Seeds a temp index from `read-tree <base_sha>`, or `read-tree --empty` when `base_sha` is `None`
-    /// (unborn HEAD).
+    /// (an empty index: for an unborn HEAD, or to build a tree from scratch).
     pub fn seed_index(
         exec: &GitExecutor,
         index_env: &[(&str, &str)],

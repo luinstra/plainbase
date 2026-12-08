@@ -66,7 +66,8 @@ exactly this additive diff (recorded in `ForeverApiGoldenSuite`'s policy block).
 **Amendment (2026-12-07).** After a `by-path` 404, the SPA matches folder URLs through the shared content key.
 
 **Amendment (2026-12-07, URL precedence).** A folder whose URL a page owns also gets a `null` URL.
-Its index or README renders only at its own canonical page URL. The folder address serves the page
+Its index or README renders only at its own canonical page URL, or, when it also loses a page-slug
+collision and its `url` is `null`, at its `/p/{root}/{id}` permalink. The folder address serves the page
 that owns it. A live folder URL shadows an alias, like a live canonical path. In an enforced install
 with a path policy, an alias shadowed by a folder the reader cannot see answers 404 on the by-path
 read.
