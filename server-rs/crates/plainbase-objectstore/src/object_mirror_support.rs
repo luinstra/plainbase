@@ -218,16 +218,25 @@ impl<'a> ObjectMirrorFiles<'a> {
         let scanned = scan()?;
         // Delete callers visit this set in order. Keep first occurrence, with files before sidecars.
         let mut paths: IndexSet<_> = scanned.files.into_iter().map(|file| file.path).collect();
-        for folder in scanned
-            .folders
-            .into_iter()
-            .filter(|folder| folder.meta.is_some())
-        {
-            let sidecar = folder
-                .path
-                .resolve_child(FOLDER_META_NAME)
-                .map_err(|error| RootStoreError::Other(Box::new(error)))?;
-            paths.insert(sidecar);
+        for folder in scanned.folders {
+            let raw_folder = self.mirror.resolve_repo_relative_path(&folder.path);
+            if !self
+                .mirror
+                .allows_folder_metadata(&folder.path, &self.root.join(&raw_folder))
+            {
+                continue;
+            }
+            // An undecodable sidecar still has bytes to preserve in Git.
+            if self
+                .holds_raw(&format!("{raw_folder}/{FOLDER_META_NAME}"))
+                .map_err(|error| RootStoreError::Other(Box::new(error)))?
+            {
+                let sidecar = folder
+                    .path
+                    .resolve_child(FOLDER_META_NAME)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?;
+                paths.insert(sidecar);
+            }
         }
         Ok(paths)
     }

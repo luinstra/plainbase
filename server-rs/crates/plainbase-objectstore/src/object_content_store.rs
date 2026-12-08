@@ -2422,6 +2422,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mirror_authority_includes_an_undecodable_sidecar_and_excludes_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let (_temp, store) = mirror_store();
+        let folder = store.shared.mirror_root.join("cafe\u{301}");
+        let linked = store.shared.mirror_root.join("linked");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&linked).unwrap();
+        let sidecar = folder.join("_folder.yaml");
+        fs::write(&sidecar, [0xff]).unwrap();
+        symlink(&sidecar, linked.join("_folder.yaml")).unwrap();
+        publish_list(&store, None);
+
+        let scanned = store.scan().unwrap();
+        assert!(scanned.complete);
+        assert_eq!(scanned.folders.len(), 2);
+        assert!(scanned.folders.iter().all(|folder| folder.meta.is_none()));
+        let paths = store.authoritative_mirror_paths().unwrap();
+        assert_eq!(
+            paths.into_iter().collect::<Vec<_>>(),
+            [TreePath::require("café/_folder.yaml").unwrap()]
+        );
+    }
+
+    #[test]
     fn a_bound_blank_mirror_uses_the_live_listing_and_a_lost_root_keeps_its_io_error() {
         let (_temp, store) = mirror_store();
         let path = TreePath::require("deploy.md").unwrap();
