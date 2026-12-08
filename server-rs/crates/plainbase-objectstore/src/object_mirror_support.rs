@@ -297,6 +297,30 @@ impl<'a> ObjectMirrorFiles<'a> {
         Ok(paths)
     }
 
+    /// The first link directly inside the mirror root or a folder `scanned` entered. That walk
+    /// skips every such link, and any of them could hide content from it.
+    pub fn first_skipped_link(&self, scanned: &ScanResult) -> io::Result<Option<String>> {
+        let folders = scanned
+            .folders
+            .iter()
+            .map(|folder| self.mirror.resolve_repo_relative_path(&folder.path));
+        for relative in std::iter::once(String::new()).chain(folders) {
+            for entry in fs::read_dir(self.root.join(&relative))? {
+                let entry = entry?;
+                if entry.file_type()?.is_symlink() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    return Ok(Some(if relative.is_empty() {
+                        name.into_owned()
+                    } else {
+                        format!("{relative}/{name}")
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Deletes the retained raw file and its empty parents, refusing a key under a linked directory.
     /// False means the caller must keep state.
     #[must_use = "the mirror can still serve the file when deletion fails"]

@@ -713,6 +713,46 @@ fn reconcile_keeps_a_dirty_marked_file_the_bucket_does_not_list() {
     );
 }
 
+// The walk skips links, so it cannot see a dirty file behind a linked mirror directory. Git
+// would then commit that file's deletion, so the reconcile refuses instead.
+#[test]
+fn reconcile_refuses_a_mirror_link_that_could_hide_a_dirty_file() {
+    use std::os::unix::fs::symlink;
+
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let draft = path("linked/draft.md");
+    provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    )
+    .commit(&draft, b"draft", None, None)
+    .unwrap();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    let tip = oracle.resolve("HEAD").unwrap();
+    let outside = hybrid.temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("draft.md"), b"draft v2").unwrap();
+    symlink(&outside, hybrid.mirror_root.join("linked")).unwrap();
+    hybrid.dirty_paths.lock().unwrap().insert(draft);
+    hybrid.hydrate(true).unwrap();
+
+    let error = bundle_dr
+        .reconcile_boot_commit(&restored)
+        .expect_err("reconcile accepted a mirror holding a link");
+    assert!(
+        matches!(
+            error,
+            GitBundleDrError::Store(RootStoreError::IncompleteScan)
+        ),
+        "{error:?}"
+    );
+    assert_eq!(oracle.resolve("HEAD").as_deref(), Some(tip.as_str()));
+    assert!(bundle_dr.sentinel_present());
+}
+
 // Git names are bytes. A tip name that is not UTF-8 must not pass for the listed key its lossy
 // decoding spells, or the restore commit keeps an entry the bucket does not list.
 #[test]
