@@ -324,7 +324,8 @@ impl<'a> ObjectMirrorFiles<'a> {
             return;
         };
         for dir in dir.ancestors() {
-            // Delete a parent link itself if it points to an empty directory.
+            // The delete guard refuses linked parents, so a link reaches this loop only if swapped in
+            // after that check; it is then removed itself when it points to an empty directory.
             // Parent pruning is best effort and stops before the mirror root.
             if dir == self.root
                 || !dir.starts_with(self.root)

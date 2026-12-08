@@ -1695,6 +1695,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 files.push((path, raw));
             }
         }
+        // Strict hydrate left every listed key held without a link, and the walk never follows
+        // one, so this is a backstop for a link swapped in after the walk.
         let mirror_files = self.mirror_files();
         if let Some((_, raw)) = files
             .iter()
