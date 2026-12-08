@@ -1,7 +1,6 @@
 //! Disaster recovery for object-mode history: ships the mirror's `.git` to the bucket as a bundle and restores it.
 
 use std::any::Any;
-use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
@@ -763,9 +762,10 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             .to_owned();
         let _index = ScratchFile(index_path);
         let index_env = [("GIT_INDEX_FILE", index_value.as_str())];
-        GitPlumbing::seed_index(exec, &index_env, Some(tip))?;
-        let tip_files = self.list_tip_files(tip)?;
-        let mut staged = Vec::new();
+        // The new tree is exactly the AUTHORITY (the bucket listing after strict hydrate, plus dirty-protected files),
+        // never the tip minus raw disk absence. An empty index drops every other tip entry by its exact bytes, and has
+        // no tip file or folder that a listed folder or file of the same name would conflict with.
+        GitPlumbing::seed_index(exec, &index_env, None)?;
         for (path, raw) in self.ports.object_store.reconcile_files()? {
             let target = self.ports.mirror_root.join(&raw);
             let resolved = (self.ports.repo_path)(&path)?;
@@ -775,21 +775,8 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             } else {
                 raw
             };
-            staged.push((repo_relative_path, target));
-        }
-        let authoritative_repo_paths: HashSet<_> =
-            staged.iter().map(|(path, _)| path.as_str()).collect();
-        // The remove set is keyed off the AUTHORITY (the bucket listing after strict hydrate), never raw disk absence:
-        // a tip file absent from the authority is force-removed from the index. Removing first lets a listed folder
-        // replace a tip file of the same name, or the reverse, which an add alone refuses.
-        for tip_file in &tip_files {
-            if !authoritative_repo_paths.contains(tip_file.as_str()) {
-                GitPlumbing::remove_from_index(exec, &index_env, tip_file)?;
-            }
-        }
-        for (repo_relative_path, target) in &staged {
-            let bytes = fs::read(target)?;
-            GitPlumbing::stage_blob(exec, &index_env, repo_relative_path, &bytes)?;
+            let bytes = fs::read(&target)?;
+            GitPlumbing::stage_blob(exec, &index_env, &repo_relative_path, &bytes)?;
         }
         let new_tree = GitPlumbing::write_tree(exec, &index_env)?;
         let base_tree = format!("{tip}^{{tree}}");
@@ -843,21 +830,6 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
                 result.stderr
             );
         }
-    }
-
-    /// `git ls-tree -r --name-only -z <tip>`, NUL-parsed, so a name with an embedded newline stays one name.
-    fn list_tip_files(&self, tip: &str) -> Result<Vec<String>, GitError> {
-        let result = self.run_or_throw(
-            &["ls-tree", "-r", "--name-only", "-z", tip],
-            "ls-tree",
-            None,
-        )?;
-        Ok(result
-            .stdout_text()
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect())
     }
 
     fn current_branch_ref(&self) -> Option<String> {

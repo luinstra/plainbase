@@ -400,7 +400,7 @@ fn on_commit_async_returns_within_a_bound_while_repo_write_is_held() {
     bundle_dr.close().unwrap();
 }
 
-// The reconcile's remove set is the authority, never what is missing on disk. A tip file the
+// The reconcile's tree is the authority, never what is present on disk. A tip file the
 // mirror still holds on disk, but that the authority leaves out (the bucket listing skips dot-prefixed keys), is
 // removed from the new tip, and the file itself is left alone.
 #[test]
@@ -711,6 +711,87 @@ fn reconcile_keeps_a_dirty_marked_file_the_bucket_does_not_list() {
         oracle.blob_bytes(&head, "draft.md").as_deref(),
         Some(b"draft v2".as_slice())
     );
+}
+
+// Git names are bytes. A tip name that is not UTF-8 must not pass for the listed key its lossy
+// decoding spells, or the restore commit keeps an entry the bucket does not list.
+#[test]
+fn reconcile_drops_a_non_utf8_tip_name_whose_lossy_spelling_is_listed() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let root = hybrid.mirror_root.clone();
+    let exec = GitExecutor::new(&root, &harness.git_home_dir);
+    provider_for(exec.clone(), &hybrid, &harness.git_home_dir)
+        .commit(&path("keep.md"), b"keep me", None, None)
+        .unwrap();
+    hybrid.seed_existing(&path("keep.md"), b"keep me").unwrap();
+    // Plumbing takes the raw name even where a filesystem would refuse it.
+    let index = harness.git_home_dir.join("odd-name-index");
+    let git = |args: &[&OsStr]| {
+        let output = raw_git_command(&root, args)
+            .env("GIT_INDEX_FILE", &index)
+            .output()
+            .expect("git can be started");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let blob = git(&[OsStr::new("rev-parse"), OsStr::new("HEAD:keep.md")]);
+    git(&[OsStr::new("read-tree"), OsStr::new("HEAD")]);
+    let cacheinfo = [format!("100644,{blob},a").as_bytes(), b"\xff.md"].concat();
+    git(&[
+        OsStr::new("update-index"),
+        OsStr::new("--add"),
+        OsStr::new("--cacheinfo"),
+        OsStr::from_bytes(&cacheinfo),
+    ]);
+    let tree = git(&[OsStr::new("write-tree")]);
+    let commit = git(&[
+        OsStr::new("-c"),
+        OsStr::new("user.name=Test"),
+        OsStr::new("-c"),
+        OsStr::new("user.email=test@example.com"),
+        OsStr::new("commit-tree"),
+        OsStr::new(&tree),
+        OsStr::new("-p"),
+        OsStr::new("HEAD"),
+        OsStr::new("-m"),
+        OsStr::new("odd name"),
+    ]);
+    git(&[
+        OsStr::new("update-ref"),
+        OsStr::new("HEAD"),
+        OsStr::new(&commit),
+    ]);
+    fs::write(&harness.sentinel_path, b"").unwrap();
+    let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);
+    let restored = bundle_dr.restore().unwrap();
+    assert!(restored.is_restored());
+    hybrid.fake.seed("a\u{FFFD}.md", b"listed");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    reconcile_head(&hybrid);
+    let listing = raw_git_command(
+        &root,
+        &[
+            OsStr::new("ls-tree"),
+            OsStr::new("-r"),
+            OsStr::new("-z"),
+            OsStr::new("--name-only"),
+            OsStr::new("HEAD"),
+        ],
+    )
+    .output()
+    .expect("git can be started");
+    assert!(listing.status.success(), "{listing:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&listing.stdout),
+        "a\u{FFFD}.md\0keep.md\0"
+    );
+    assert_eq!(listing.stdout, b"a\xef\xbf\xbd.md\0keep.md\0");
 }
 
 #[test]
