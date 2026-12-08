@@ -5,7 +5,7 @@ import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { beginAuthTransition, endAuthTransition, clearCsrfToken } from "../api/csrf";
 import { pageByPathQuery, sessionQuery, treeQuery } from "../api/queries";
-import type { PageResponse, TreeResponse } from "../api/types";
+import type { PageResponse, TreeDiagram, TreePage, TreeResponse } from "../api/types";
 import { creationUrlPreview } from "../components/NewPageDialog";
 import { createAppRouter } from "../router";
 
@@ -344,14 +344,20 @@ describe("creation URL preview", () => {
     expect(creationUrlPreview(tree.roots[0], "collision", "Hello", false)).toBeNull();
   });
 
-  it("keeps the child URL preview in a page-shadowed folder", () => {
+  const child: TreePage = { type: "page", id: "child", path: "foo/child.md", slug: "child", title: "Child", url: "/docs/foo/child", status: "active", updated: null };
+  const diagram: TreeDiagram = { type: "diagram", path: "foo/diagram.mmd", title: "Diagram",
+    url: "/browse/docs/foo/diagram.mmd", source_url: "/assets/docs/foo/diagram.mmd" };
+  it.each([
+    { name: "uses the canonical child prefix", children: [child], section: false, expected: "/docs/foo/new" },
+    { name: "keeps the index segment", children: [child], section: true, expected: "/docs/foo/index" },
+    { name: "approximates the prefix with only a diagram", children: [diagram], section: false, expected: "/docs/foo/new" },
+  ])("$name in a page-shadowed folder", ({ children, section, expected }) => {
     const root = structuredClone(tree.roots[0]);
     root.tree.children.push(
       { type: "page", id: "foo", path: "foo.md", slug: "foo", title: "Foo", url: "/docs/foo", status: "active", updated: null },
-      { type: "folder", name: "foo", title: null, description: null, path: "foo", url: null, page_count: 1, children: [
-        { type: "page", id: "index", path: "foo/index.md", slug: "index", title: "Foo Index", url: "/docs/foo/index", status: "active", updated: null },
-      ] },
+      { type: "folder", name: "foo", title: null, description: null, path: "foo", url: null,
+        page_count: children.filter((node) => node.type === "page").length, children },
     );
-    expect(creationUrlPreview(root, "foo", "New", false)).toBe("/docs/foo/new");
+    expect(creationUrlPreview(root, "foo", "New", section)).toBe(expected);
   });
 });

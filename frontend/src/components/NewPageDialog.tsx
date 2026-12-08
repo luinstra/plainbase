@@ -9,7 +9,7 @@ import { approxSlug } from "../lib/slugPreview";
 import { breadcrumbTrail } from "../lib/breadcrumbs";
 import { entryFor, foldersByPath, rootAcceptsWrites, rootLabel } from "../lib/tree";
 
-/** Known folder addresses can differ from their file paths; only the unknown tail is approximate. */
+/** Prefer server-issued folder prefixes and approximate segments the tree cannot supply. */
 export function creationUrlPreview(target: RootTree | null, folder: string, titleOrSlug: string, section: boolean): string | null {
   if (!target) return null;
   const folders = new Map([["", target.tree], ...foldersByPath(target.tree)]);
@@ -20,11 +20,20 @@ export function creationUrlPreview(target: RootTree | null, folder: string, titl
   const childUrl = knownFolder?.url === null
     ? knownFolder.children.find((node) => node.type !== "diagram" && node.url !== null)?.url
     : null;
-  const base = knownFolder?.url ?? childUrl?.slice(0, childUrl.lastIndexOf("/"));
+  let base = knownFolder?.url ?? childUrl?.slice(0, childUrl.lastIndexOf("/"));
+  if (!base && knownFolder?.url === null) {
+    const parentPath = ancestor.slice(0, Math.max(0, ancestor.lastIndexOf("/")));
+    const parent = folders.get(parentPath);
+    if (parent?.url) {
+      const prefix = `${parent.url}/${encodePathSegment(approxSlug(knownFolder.name, "folder"))}`;
+      if (parent.children.some((node) => node.type === "page" && node.url === prefix)) base = prefix;
+    }
+  }
   if (!base) return null;
   const tail = folder.slice(ancestor.length).replace(/^\//, "");
   const segments = tail ? tail.split("/").map((segment) => encodePathSegment(approxSlug(segment, "folder"))) : [];
   if (!section) segments.push(encodePathSegment(approxSlug(titleOrSlug)));
+  else if (!tail && knownFolder?.url === null) segments.push("index");
   return [base, ...segments].join("/");
 }
 
