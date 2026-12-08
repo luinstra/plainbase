@@ -2487,16 +2487,39 @@ pub(crate) mod tests {
         assert!(store.scan().unwrap().complete);
     }
 
-    #[test]
-    fn reconcile_files_refuse_a_listed_file_behind_a_symlinked_parent() {
+    /// Lists `linked/note.md` at its recorded ETag, with `linked` a link to an outside directory
+    /// holding that file.
+    fn publish_a_listed_file_behind_a_symlinked_parent(
+        temp: &tempfile::TempDir,
+        store: &ObjectContentStore<S3ObjectClient>,
+    ) {
         use std::os::unix::fs::symlink;
 
-        let (temp, store) = mirror_store();
         let outside = temp.path().join("outside");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("note.md"), b"body").unwrap();
         symlink(&outside, store.shared.mirror_root.join("linked")).unwrap();
-        publish_raw_files(&store, &["linked/note.md"]);
+        let path = TreePath::require("linked/note.md").unwrap();
+        store.shared.state.record_confirmed(path, "current".into());
+        publish_list(store, &[("linked/note.md", "current")]);
+    }
+
+    #[test]
+    fn a_listed_file_behind_a_symlinked_parent_is_not_held() {
+        let (temp, store) = mirror_store();
+        publish_a_listed_file_behind_a_symlinked_parent(&temp, &store);
+
+        // The walk skips the link, so a complete scan would supply absence evidence for a listed page.
+        let scanned = store.scan().unwrap();
+        assert!(scanned.files.is_empty());
+        assert!(!scanned.complete);
+        assert!(!store.mirror_has_raw("linked/note.md").unwrap());
+    }
+
+    #[test]
+    fn reconcile_files_refuse_a_listed_file_behind_a_symlinked_parent() {
+        let (temp, store) = mirror_store();
+        publish_a_listed_file_behind_a_symlinked_parent(&temp, &store);
 
         let result = store.reconcile_files();
         assert!(

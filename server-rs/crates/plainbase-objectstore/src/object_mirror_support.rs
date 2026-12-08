@@ -204,8 +204,9 @@ impl<'a> ObjectMirrorFiles<'a> {
         result
     }
 
-    /// Checks for a regular file at the raw location, without following a final symlink.
-    /// Directories and symlinks do not hold mirror bytes.
+    /// Checks for a regular file at the raw location, reached without following any link.
+    /// Directories and symlinks do not hold mirror bytes, and the scan never serves a file
+    /// behind a linked parent, so counting one as held would let a scan claim completeness.
     /// Pass the raw spelling of a key accepted by [`Self::eligible_tree_path`].
     #[must_use = "raw mirror presence must be checked before trusting the recorded bytes"]
     pub fn holds_raw(&self, raw_relative: &str) -> Result<bool, GlobPathError> {
@@ -214,11 +215,7 @@ impl<'a> ObjectMirrorFiles<'a> {
                 path: raw_relative.to_owned(),
             });
         }
-        Ok(self
-            .root
-            .join(raw_relative)
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file()))
+        Ok(self.holds_unlinked_raw(raw_relative))
     }
 
     /// Checks for a regular file at the raw location with no link below the mirror root.
@@ -300,10 +297,19 @@ impl<'a> ObjectMirrorFiles<'a> {
         Ok(paths)
     }
 
-    /// Deletes the retained raw file and its empty parents. False means the caller must keep state.
+    /// Deletes the retained raw file and its empty parents, refusing a key under a linked directory.
+    /// False means the caller must keep state.
     #[must_use = "the mirror can still serve the file when deletion fails"]
     pub fn delete(&self, path: &TreePath) -> bool {
-        let target = self.mirror.on_disk_target(path);
+        // One resolution feeds both the link check and the unlink, so they see the same components.
+        let raw_relative = self.mirror.resolve_repo_relative_path(path);
+        if self.has_linked_parent(&raw_relative) {
+            tracing::warn!(
+                "refusing mirror delete of a key under a symlinked directory: '{raw_relative}'"
+            );
+            return false;
+        }
+        let target = self.root.join(&raw_relative);
         tracing::info!("deleting mirror file absent from the bucket: {path}");
         if let Err(failure) = delete_if_exists(&target) {
             tracing::warn!("mirror delete of '{path}' failed ({failure}); keeping state");
@@ -1129,7 +1135,13 @@ mod tests {
             let outside = files.root.parent().unwrap().join("outside");
             fs::create_dir(&outside).unwrap();
             symlink(&outside, files.root.join("linked")).unwrap();
-            for key in ["linked/new.md", "linked/deeper/new.md"] {
+            fs::create_dir(files.root.join("real")).unwrap();
+            symlink(&outside, files.root.join("real/linked")).unwrap();
+            for key in [
+                "linked/new.md",
+                "linked/deeper/new.md",
+                "real/linked/new.md",
+            ] {
                 let error = files.write_raw(key, b"escaped", true).unwrap_err();
                 assert_eq!(
                     error.to_string(),
@@ -1331,7 +1343,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_prunes_a_directory_symlink_only_when_its_referent_is_empty() {
+    fn delete_refuses_a_key_under_a_directory_symlink_inside_the_mirror() {
         with_mirror(&RealFileAtomics, |files| {
             let referent = files.root.join("referent");
             let link = files.root.join("link");
@@ -1340,17 +1352,33 @@ mod tests {
             fs::write(referent.join("last.md"), b"last").unwrap();
             symlink(&referent, &link).unwrap();
 
-            assert!(files.delete(&TreePath::of("link/first.md").unwrap()));
-            assert!(
-                link.is_symlink(),
-                "parent link must survive while its referent contains a file"
-            );
-            assert!(files.delete(&TreePath::of("link/last.md").unwrap()));
+            assert!(!files.delete(&TreePath::of("link/first.md").unwrap()));
+            assert!(link.is_symlink());
+            assert_eq!(fs::read(referent.join("first.md")).unwrap(), b"first");
+            assert_eq!(fs::read(referent.join("last.md")).unwrap(), b"last");
+        });
+    }
+
+    #[test]
+    fn delete_refuses_a_key_under_a_link_to_outside_the_mirror() {
+        with_mirror(&RealFileAtomics, |files| {
+            let outside = files.root.parent().unwrap().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("note.md"), b"outside").unwrap();
+            let link = files.root.join("linked");
+            symlink(&outside, &link).unwrap();
+
+            let warnings = Warnings::default();
+            let mut deleted = None;
+            warnings
+                .capture(|| deleted = Some(files.delete(&TreePath::of("linked/note.md").unwrap())));
+            assert_eq!(deleted, Some(false));
             assert_eq!(
-                link.symlink_metadata().unwrap_err().kind(),
-                io::ErrorKind::NotFound
+                *warnings.0.lock().unwrap(),
+                ["refusing mirror delete of a key under a symlinked directory: 'linked/note.md'"]
             );
-            assert!(referent.is_dir());
+            assert_eq!(fs::read(outside.join("note.md")).unwrap(), b"outside");
+            assert!(link.is_symlink());
         });
     }
 
