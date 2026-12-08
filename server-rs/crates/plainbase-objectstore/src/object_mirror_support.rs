@@ -138,6 +138,17 @@ impl<'a> ObjectMirrorFiles<'a> {
             ))
             .into());
         }
+        // The lexical check above cannot see a linked directory, which would carry the write
+        // outside the mirror. Missing components are fine: create_dir_all makes real ones.
+        if self.has_linked_parent(raw_relative) {
+            tracing::warn!(
+                "refusing mirror write of a key under a symlinked directory: '{raw_relative}'"
+            );
+            return Err(ObjectStoreException::new(format!(
+                "mirror key '{raw_relative}' resolves through a symlinked directory"
+            ))
+            .into());
+        }
         let target = self.root.join(raw_relative);
         let parent = target.parent().ok_or_else(|| {
             io::Error::new(
@@ -224,6 +235,18 @@ impl<'a> ObjectMirrorFiles<'a> {
             }
         }
         regular
+    }
+
+    fn has_linked_parent(&self, raw_relative: &str) -> bool {
+        let Some((parents, _)) = raw_relative.rsplit_once('/') else {
+            return false;
+        };
+        let mut dir = self.root.to_path_buf();
+        parents.split('/').any(|segment| {
+            dir.push(segment);
+            dir.symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        })
     }
 
     /// Enumerates held bucket-managed files, including metadata sidecars, in scan order.
@@ -1097,6 +1120,23 @@ mod tests {
                 b"replacement"
             );
             assert_eq!(fs::read(stored).unwrap(), b"raw content");
+        });
+    }
+
+    #[test]
+    fn raw_write_refuses_a_symlinked_parent_below_the_mirror_root() {
+        with_mirror(&RealFileAtomics, |files| {
+            let outside = files.root.parent().unwrap().join("outside");
+            fs::create_dir(&outside).unwrap();
+            symlink(&outside, files.root.join("linked")).unwrap();
+            for key in ["linked/new.md", "linked/deeper/new.md"] {
+                let error = files.write_raw(key, b"escaped", true).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("mirror key '{key}' resolves through a symlinked directory")
+                );
+            }
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
         });
     }
 
