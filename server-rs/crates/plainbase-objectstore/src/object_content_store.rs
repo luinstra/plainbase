@@ -1272,7 +1272,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Visit recorded keys first, then eligible orphaned mirror files and sidecars in
         // scan order. The mirror walk excludes hidden and ignored paths.
         let mut candidates: IndexSet<_> = before.keys().cloned().collect();
-        candidates.extend(self.authoritative_mirror_paths()?);
+        candidates.extend(self.mirror_files().paths(|| self.scan())?);
         let is_dirty = self.shared.is_dirty.as_ref();
         for path in candidates {
             if listed.contains_key(&path) {
@@ -1411,7 +1411,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
         // and sidecars even if their state entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
-        candidates.extend(self.authoritative_mirror_paths()?);
+        candidates.extend(self.mirror_files().paths(|| self.scan())?);
         for path in candidates {
             // The write-ahead mark precedes the bucket write, so a live dirty mark protects a
             // file whose durable write may not be visible to this LIST yet.
@@ -1653,10 +1653,16 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.mirror_files().holds_raw(raw_relative)
     }
 
-    /// Enumerates the mirror, including folder sidecars. Git reconciles against these paths only after strict hydration, so
-    /// its remove set follows the bucket view, never raw disk absence.
+    /// Enumerates the hydrated mirror, including folder sidecars, for Git reconciliation.
+    /// Git uses missing paths to infer deletions, so this requires a complete scan.
     pub fn authoritative_mirror_paths(&self) -> Result<IndexSet<TreePath>, RootStoreError> {
-        self.mirror_files().paths(|| self.scan())
+        self.mirror_files().paths(|| {
+            let scanned = self.scan()?;
+            if !scanned.complete {
+                return Err(RootStoreError::IncompleteScan);
+            }
+            Ok(scanned)
+        })
     }
 
     /// Streams a history bundle to the target. Only a missing bundle returns false.
@@ -2397,6 +2403,10 @@ pub(crate) mod tests {
             Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
         }
         assert!(!store.scan().unwrap().complete);
+        let error = store
+            .authoritative_mirror_paths()
+            .expect_err("incomplete mirror walk supplied authoritative paths");
+        assert!(matches!(error, RootStoreError::IncompleteScan), "{error:?}");
     }
 
     #[test]

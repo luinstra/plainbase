@@ -27,10 +27,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use plainbase_domain::service::Alarm;
+use plainbase_domain::service::{Alarm, RootStoreError};
 use plainbase_git::{
-    GitBundleDr, GitBundleDrPorts, GitExecutor, GitRepoLocks, SHIP_MAX_LATENCY_MILLIS,
-    ShipDispatcher, ShipJob, ShipRejected, ShipThread,
+    GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks,
+    SHIP_MAX_LATENCY_MILLIS, ShipDispatcher, ShipJob, ShipRejected, ShipThread,
 };
 use plainbase_testkit::ManualAlarm;
 use tracing::Level;
@@ -439,6 +439,44 @@ fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() 
     assert_eq!(head.message, b"reconcile: bucket state at boot\n");
     assert_eq!(oracle.tree_paths(&head), ["keep.md"]);
     assert_eq!(fs::read(&hidden).unwrap(), b"hidden");
+}
+
+#[test]
+fn reconcile_refuses_an_incomplete_mirror_and_keeps_the_restore_pending() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    let provider = provider_for(exec.clone(), &hybrid, &harness.git_home_dir);
+    for (name, bytes) in [("keep.md", b"keep"), ("lost.md", b"lost")] {
+        let page = path(name);
+        provider.commit(&page, bytes, None, None).unwrap();
+        hybrid.seed_existing(&page, bytes).unwrap();
+    }
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    let tip = oracle.resolve("HEAD").unwrap();
+    fs::write(&harness.sentinel_path, b"").unwrap();
+    let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);
+    let restored = bundle_dr.restore().unwrap();
+    assert!(restored.is_restored());
+    hybrid.hydrate(true).unwrap();
+    assert!(hybrid.store.scan().unwrap().complete);
+    fs::remove_file(hybrid.mirror_root.join("lost.md")).unwrap();
+    assert!(!hybrid.store.scan().unwrap().complete);
+
+    let error = bundle_dr
+        .reconcile_boot_commit(&restored)
+        .expect_err("reconcile accepted an incomplete mirror");
+    assert!(
+        matches!(
+            error,
+            GitBundleDrError::Store(RootStoreError::IncompleteScan)
+        ),
+        "{error:?}"
+    );
+
+    assert_eq!(oracle.resolve("HEAD").as_deref(), Some(tip.as_str()));
+    assert!(bundle_dr.sentinel_present());
+    assert!(hybrid.fake.file_put_timeouts().is_empty());
 }
 
 // A `bundle create` killed mid-run leaves git's lock file beside the tmp bundle, which makes

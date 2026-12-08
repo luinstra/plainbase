@@ -828,6 +828,7 @@ impl From<RootStoreError> for ServiceError {
             RootStoreError::Unavailable(unavailable) => Self::RootUnavailable(unavailable),
             RootStoreError::Io(cause) => Self::Internal(Box::new(cause)),
             RootStoreError::Other(cause) => Self::Internal(cause),
+            cause @ RootStoreError::IncompleteScan => Self::Internal(Box::new(cause)),
         }
     }
 }
@@ -879,13 +880,15 @@ impl From<RowReadError> for ServiceError {
 
 /// A failed call against a root-backed file store (the content store, the discussion store, the discussion index's
 /// publish). `Io` holds the I/O failures the root-loss classifier re-probes. A store that has already classified
-/// itself as gone returns `Unavailable`; anything else is `Other`.
+/// itself as gone returns `Unavailable`.
 #[derive(Debug, thiserror::Error)]
 pub enum RootStoreError {
     #[error(transparent)]
     Unavailable(#[from] RootUnavailable),
     #[error(transparent)]
     Io(std::io::Error),
+    #[error("mirror scan is incomplete")]
+    IncompleteScan,
     #[error(transparent)]
     Other(Box<dyn Error + Send + Sync>),
 }
