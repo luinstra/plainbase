@@ -574,10 +574,12 @@ or `proxy` authentication, object storage, and `git.enabled=true`. `serve` refus
 initial index contains no pages. `plainbase root add` and `plainbase root remove` refuse to change
 managed roots.
 
-Plainbase serves page reads, the tree, search, and the reader UI and its assets. Page and asset
+Plainbase serves page reads, the tree, search, the reader UI and its assets, health checks (`/healthz`),
+permalinks (`/p/`), browse routes (`/browse/`), and theme assets (`/_plainbase/`). Page and asset
 writes, `/new`, `validate-links`, proposals (`/api/v1/changes`) and review (`/review`), discussions,
 MCP, history, preview, admin, authentication, session and setup routes return HTTP 404. All
 requests are anonymous. Plainbase ignores credentials, including cookies and bearer tokens.
+A public boot leaves interrupted-save and applying-proposal recovery for the next writable boot.
 
 A non-loopback bind still requires trusted-proxy CIDRs (`PLAINBASE_TRUSTED_PROXY`) or
 `PLAINBASE_INSECURE_HTTP=1`. Configure rate limiting at the reverse proxy.

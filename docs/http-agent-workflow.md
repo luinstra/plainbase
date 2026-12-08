@@ -2,9 +2,10 @@
 
 Run the examples in Bash (arrays require Bash). It needs `curl` and `jq`, not an MCP client. Use a
 trusted HTTPS URL, or loopback HTTP for local development, and keep the bearer in `PLAINBASE_TOKEN`.
-Tokens work in every Plainbase auth mode, but a `pb_` credential over insecure non-loopback
-HTTP is refused with `421`. See the [deployment setup](deploy/reverse-proxy-sso.md) for TLS
-termination and proxy mode.
+A `pb_` credential over insecure non-loopback HTTP is refused with `421`. See the
+[deployment setup](deploy/reverse-proxy-sso.md) for TLS termination and proxy mode.
+In [public read-only mode](configuration.md#public-read-only-mode), reads are anonymous, bearer
+tokens are ignored, and proposal endpoints return `404`.
 
 ## Builtin login, setup and reset requests
 

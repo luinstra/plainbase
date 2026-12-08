@@ -81,8 +81,8 @@ link repair and publication remained part of rebuilds. See the
 Startup proceeds in this order: configuration/filesystem gates; root availability/history preparation; the `DATA_DIR`
 lock; app database and resource construction; object hydration/history restore; discussion boot reconciliation and strict
 reparse; watcher setup; initial rebuild and
-snapshot publication; dirty-page and applying-proposal reconciliation; then the shutdown hook immediately before the
-server starts. The implementation and ordering comments are in [`Application.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/Application.kt)
+snapshot publication; dirty-page and applying-proposal reconciliation (both skipped in public mode); then the
+shutdown hook immediately before the server starts. The implementation and ordering comments are in [`Application.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/Application.kt)
 and [`GitBundleDr.kt`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/git/GitBundleDr.kt).
 
 Reads use one published snapshot per gated page read: [`GuardedReadFacade`](https://github.com/luinstra/plainbase/blob/4e2952448d7259ac38331ac48d7ffc8424ae20bd/server/src/main/kotlin/com/plainbase/frameworks/ktor/GuardedReadFacade.kt)

@@ -889,7 +889,8 @@ self-heals never accumulate unbounded debris.
 
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
-outright. Reconciling an incomplete mirror could remove that key from history. A persistent failure,
+outright. An incomplete mirror walk also aborts the boot, whether it occurs during the strict hydrate
+orphan sweep or when Git reconcile enumerates mirror paths. A persistent failure,
 such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
 `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
 pending reconcile commit. The bucket remains authoritative for current content.

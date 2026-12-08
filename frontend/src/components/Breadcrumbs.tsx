@@ -8,8 +8,8 @@ import { breadcrumbTrail } from "../lib/breadcrumbs";
  * verbatim); folder display titles and landing urls come from `root`'s tree entry - the
  * lookup is root-SCOPED (multi-root C3): identical relative paths in two roots must never
  * borrow each other's titles/urls. An ancestor crumb links to its folder landing view
- * (ADR-0003) - server-issued `url`s consumed verbatim; a folder without one
- * (collision-loser subtree, or tree not loaded yet) stays inert text. Every trail opens
+ * (ADR-0003) using its server-issued `url`. The crumb stays inert if the folder loses a URL
+ * collision, a page owns its address, or the tree has yet to load. Every trail opens
  * with the root crumb; on the root landing itself (path "") the trail collapses to just
  * the non-link current crumb.
  */

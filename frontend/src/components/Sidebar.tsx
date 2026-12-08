@@ -320,10 +320,9 @@ function DiagramItem({
 }
 
 /**
- * A folder row: the label links to the folder's landing view (ADR-0003) while a separate
- * disclosure button owns expand/collapse — split affordances, so navigating and toggling
- * never contest one click (`aria-expanded` lives on the button). A collision-loser folder
- * has no `url` and keeps an inert label.
+ * A folder label links to its landing view when it has a `url`. A separate disclosure
+ * button owns expand/collapse (`aria-expanded` lives on the button).
+ * Folders that lose a URL collision or whose address belongs to a page keep an inert label.
  *
  * It builds no href from [root] itself and still needs it: its child list is the ONLY path to a
  * nested page row, so a `FolderItem` that drops the root un-roots every page below the top level
@@ -346,10 +345,8 @@ function FolderItem({
 }) {
   const label = folderTitle(folder);
   const active = folder.url !== null && contentKey(folder.url) === contentKey(currentPathname);
-  // The rows actually rendered under this folder, computed ONCE: a `url`-folder surfaces its landing
-  // (index/README) THROUGH the label link above, so it's dropped from the child rows (one canonical path
-  // — matches the root). A loser folder has no url and an inert label, so its landing can only be reached
-  // as a child row: keep the full children there or the index page becomes unreachable from the tree.
+  // A folder with a URL surfaces its index or README through the label link.
+  // Folders without a URL keep all children so the index or README stays reachable in the tree.
   const visibleChildren = folder.url ? nonLandingChildren(folder) : folder.children;
   // An index-only folder (its sole child IS the landing, surfaced via the label) has nothing left to
   // disclose — gate BOTH the chevron and the child list on the VISIBLE count so it shows no expand affordance.
