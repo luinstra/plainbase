@@ -597,9 +597,9 @@ unavailable:
 root 'docs' is not available at /srv/docs: it will serve 503 until the path is restored and the server restarted (its pages, aliases and checkpoints are left untouched)
 ```
 
-Root-dependent API, agent, asset, and write surfaces answer 503 until the path is restored and the server
-is restarted. Browser navigation is the deliberate exception: it serves the SPA shell with 200 so the
-client can render its own outage UI. A missing `docs` path is not the same failure as a config declaring the reserved root name
+Mounted root-dependent API, agent, asset, and write surfaces answer 503 until the path is restored and the
+server is restarted (public mode mounts no agent or write routes, which answer 404). Browser navigation
+is the deliberate exception: it serves the SPA shell with 200 so the client can render its own outage UI. A missing `docs` path is not the same failure as a config declaring the reserved root name
 `main`: the latter refuses during config loading, before a path is checked. Offline commands have their
 own fail-closed path checks; `serve` uses the unavailable-root behavior above. Public mode refuses to bind
 when the resulting index has no pages.
@@ -609,7 +609,7 @@ Everything else in this section applies to **all** configured roots.
 A configured root that is missing at boot, or whose directory vanishes while the server runs, is marked
 **unavailable**. Two things matter operationally.
 
-**1. Root-dependent API, agent, asset, and write surfaces answer 503, never 404 - and that distinction is for your agents.**
+**1. Mounted root-dependent API, agent, asset, and write surfaces answer 503, never 404 - and that distinction is for your agents.** Public mode mounts no agent or write routes, which answer 404.
 
 | answer | what it means to an agent |
 |---|---|
