@@ -6,6 +6,7 @@ import { byPathKeyForUrl, pageByPathQuery, pageQuery, treeQuery } from "../api/q
 import { parseDiagramPath } from "../lib/diagramPath";
 import { parsePermalink, permalinkSplat } from "../lib/permalink";
 import { contentKey, entryFor, folderByUrl, folderForLanding, primaryEntry, rootAcceptsWrites, rootOfLocation } from "../lib/tree";
+import { useFormEntry } from "../lib/useFormEntry";
 import { NewPageDialog } from "./NewPageDialog";
 
 interface CreationEntry { sourceHref: string; root: string; folder: string; sessionKey: string }
@@ -67,8 +68,10 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const directRoot = typeof location.search.root === "string" && location.search.root ? location.search.root : primaryEntry(roots)?.root;
   const directFolder = typeof location.search.folder === "string" ? location.search.folder : "";
   const openedRoot = marker?.root ?? directRoot;
-  const isOpen = !tree.isPending && (direct || marker !== null)
-    && (!openedRoot || entryFor(roots, openedRoot)?.editable !== false);
+  const sessionKey = marker?.sessionKey ?? (direct ? location.state.__TSR_key ?? "direct" : null);
+  const isOpen = useFormEntry(sessionKey, sessionKey !== null && !tree.isPending
+    ? !openedRoot || entryFor(roots, openedRoot)?.editable !== false
+    : null) === true;
   const opener = useRef<{ element: HTMLElement; href: string } | null>(null);
   const opening = useRef(false);
   const leaveGuard = useRef<(() => boolean) | null>(null);
@@ -105,7 +108,7 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   }
   return <Creation.Provider value={{ isOpen, ready, root, folder, open, registerLeaveGuard }}>
     {children}
-    {isOpen && <NewPageDialog key={marker?.sessionKey ?? location.state.__TSR_key ?? "direct"}
+    {isOpen && <NewPageDialog key={sessionKey}
       root={openedRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}
       canLeave={() => leaveGuard.current?.() ?? true} />}
   </Creation.Provider>;

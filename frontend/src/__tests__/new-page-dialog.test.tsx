@@ -22,12 +22,19 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 function mount(at = "/docs", options: { tree?: TreeResponse; initialTree?: Promise<Response>; delayed?: Promise<Response>; create?: Promise<Response> } = {}) {
   const seeded = options.tree ?? tree;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Keep the failed tree visible until the test explicitly refetches it.
+  client.setQueryDefaults(treeQuery.queryKey, { retryOnMount: false });
   if (!options.initialTree) client.setQueryData(treeQuery.queryKey, seeded);
   client.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "off" });
   client.setQueryData(pageByPathQuery("docs/handbook/current").queryKey, record);
+  let initialTree = options.initialTree;
   const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url === "/api/v1/tree") return options.initialTree ?? json(seeded);
+    if (url === "/api/v1/tree") {
+      const response = initialTree ?? json(seeded);
+      initialTree = undefined;
+      return response;
+    }
     if (url === "/api/v1/pages/by-path/docs/alias") return options.delayed ?? json(record);
     if (init?.method === "POST" && url === "/api/v1/pages") return options.create ?? json({ error: { code: "page_exists", message: "Exists", path: "taken.md" } }, 409);
     if (url.includes("/pages/by-path/docs/handbook/current")) return json(record);
@@ -38,7 +45,7 @@ function mount(at = "/docs", options: { tree?: TreeResponse; initialTree?: Promi
   const history = createMemoryHistory({ initialEntries: [at] });
   const router = createAppRouter(client, history);
   const view = render(<QueryClientProvider client={client}><RouterProvider router={router} /></QueryClientProvider>);
-  return { view, history, router, fetchSpy };
+  return { view, history, router, fetchSpy, client };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -279,6 +286,18 @@ describe("new page modal navigation", () => {
     await waitFor(() => expect(view.container.querySelector(form)).not.toBeNull());
   });
 
+  it("does not request page HTML while edit mode waits for its initial tree", async () => {
+    let resolveTree!: (response: Response) => void;
+    const initialTree = new Promise<Response>((resolve) => { resolveTree = resolve; });
+    const { view, fetchSpy } = mount(record.url + "?mode=edit", { initialTree });
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([input]) => input === "/api/v1/tree")).toBe(true));
+
+    expect(fetchSpy.mock.calls.map(([input]) => String(input))).not.toContain(`/api/v1/pages/${record.id}/html?root=docs`);
+
+    await act(async () => resolveTree(json({ error: { code: "temporarily_unavailable", message: "Offline" } }, 503)));
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
+  });
+
   it.each(["unknown", "unavailable"])("keeps %s direct creation disabled without switching roots", async (kind) => {
     const seeded = structuredClone(tree);
     if (kind === "unavailable") seeded.roots[0].available = false;
@@ -296,6 +315,24 @@ describe("new page modal navigation", () => {
     await waitFor(() => expect(view.container.querySelector("[data-pb-folder]")).not.toBeNull());
     expect(view.queryByRole("dialog")).toBeNull();
     expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("keeps a direct creation draft when the failed tree refreshes with a read-only root", async () => {
+    const seeded = structuredClone(tree);
+    seeded.roots[0].editable = false;
+    const initialTree = Promise.resolve(json({ error: { code: "temporarily_unavailable", message: "Offline" } }, 503));
+    const { view, client } = mount("/new?root=docs", { tree: seeded, initialTree });
+    const title = await view.findByRole("textbox", { name: "Title" });
+    expect(view.getByText("Could not load spaces. Try again when the connection returns.")).toBeTruthy();
+    fireEvent.change(title, { target: { value: "Retained title" } });
+    expect(view.container.querySelector("[data-pb-new-page]")).not.toBeNull();
+
+    await act(async () => { await client.refetchQueries({ queryKey: treeQuery.queryKey }); });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-new-page]")).toBeNull());
+
+    expect(view.queryByRole("dialog", { name: "New page" })).not.toBeNull();
+    expect(view.container.querySelector<HTMLInputElement>("[data-pb-new-title]")?.value).toBe("Retained title");
+    expect(view.getByRole("button", { name: "Create page" }).hasAttribute("disabled")).toBe(true);
   });
 });
 

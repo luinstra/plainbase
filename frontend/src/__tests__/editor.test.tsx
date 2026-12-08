@@ -138,6 +138,26 @@ describe("W6 editor", () => {
     expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
   });
 
+  it("keeps the editor and its draft when a tree refresh makes the root read-only", async () => {
+    const readOnly = { roots: [{ ...emptyTree.roots[0], editable: false }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(input === "/api/v1/tree" ? readOnly : { html: "", headings: [] })));
+    const path = "docs/guides/deploy-guide";
+    const { view, queryClient } = renderEditorAt(`/${path}?mode=edit`, (qc) => {
+      qc.setQueryData(pageByPathQuery(path).queryKey, pageResponse(`/${path}`));
+    });
+    await appendToEditor(view, "Keep this draft.\n");
+    const editor = view.container.querySelector("[data-pb-editor]");
+    expect(editor).not.toBeNull();
+    expect(view.container.querySelector("[data-pb-new-page]")).not.toBeNull();
+
+    await act(async () => { await queryClient.refetchQueries({ queryKey: treeQuery.queryKey }); });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-new-page]")).toBeNull());
+
+    expect(view.container.querySelector("[data-pb-editor]")).toBe(editor);
+    expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("Keep this draft.");
+  });
+
   it("renders the stable editor selectors", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
     const { view } = renderEditorAt("/docs/guides/deploy-guide?mode=edit", (qc) => {

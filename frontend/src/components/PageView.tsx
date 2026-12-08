@@ -769,7 +769,7 @@ function DocFooter({
   );
 }
 
-function PagePending() {
+export function PagePending() {
   return (
     <p className="py-16 text-center text-faint" data-pb-loading>
       Loading…
