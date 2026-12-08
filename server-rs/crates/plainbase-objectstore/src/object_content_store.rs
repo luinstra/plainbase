@@ -1272,7 +1272,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Visit recorded keys first, then eligible orphaned mirror files and sidecars in
         // scan order. The mirror walk excludes hidden and ignored paths.
         let mut candidates: IndexSet<_> = before.keys().cloned().collect();
-        candidates.extend(self.mirror_files().paths(|| self.scan())?);
+        candidates.extend(self.mirror_files().paths(self.scan()?, false)?);
         let is_dirty = self.shared.is_dirty.as_ref();
         for path in candidates {
             if listed.contains_key(&path) {
@@ -1421,7 +1421,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 error => ObjectHydrateError::MirrorWalk(error),
             })?
         } else {
-            self.mirror_files().paths(|| self.scan())?
+            self.mirror_files().paths(self.scan()?, false)?
         };
         candidates.extend(orphan_paths);
         for path in candidates {
@@ -1668,13 +1668,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     /// Enumerates the hydrated mirror, including folder sidecars, for Git reconciliation.
     /// Git uses missing paths to infer deletions, so this requires a complete scan.
     pub fn authoritative_mirror_paths(&self) -> Result<IndexSet<TreePath>, RootStoreError> {
-        self.mirror_files().paths(|| {
-            let scanned = self.scan()?;
-            if !scanned.complete {
-                return Err(RootStoreError::IncompleteScan);
-            }
-            Ok(scanned)
-        })
+        self.mirror_files().paths(self.scan()?, true)
     }
 
     /// Streams a history bundle to the target. Only a missing bundle returns false.

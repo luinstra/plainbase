@@ -211,31 +211,51 @@ impl<'a> ObjectMirrorFiles<'a> {
     }
 
     /// Enumerates held bucket-managed files, including metadata sidecars, in scan order.
+    /// Strict callers need both the scan and sidecar discovery to be complete.
     pub fn paths(
         &self,
-        scan: impl FnOnce() -> Result<ScanResult, RootStoreError>,
+        scanned: ScanResult,
+        require_complete: bool,
     ) -> Result<IndexSet<TreePath>, RootStoreError> {
-        let scanned = scan()?;
+        if require_complete && !scanned.complete {
+            return Err(RootStoreError::IncompleteScan);
+        }
         // Delete callers visit this set in order. Keep first occurrence, with files before sidecars.
         let mut paths: IndexSet<_> = scanned.files.into_iter().map(|file| file.path).collect();
-        for folder in scanned.folders {
-            let raw_folder = self.mirror.resolve_repo_relative_path(&folder.path);
-            if !self
-                .mirror
-                .allows_folder_metadata(&folder.path, &self.root.join(&raw_folder))
-            {
-                continue;
-            }
-            // An undecodable sidecar still has bytes to preserve in Git.
-            if self
-                .holds_raw(&format!("{raw_folder}/{FOLDER_META_NAME}"))
-                .map_err(|error| RootStoreError::Other(Box::new(error)))?
-            {
-                let sidecar = folder
-                    .path
-                    .resolve_child(FOLDER_META_NAME)
-                    .map_err(|error| RootStoreError::Other(Box::new(error)))?;
-                paths.insert(sidecar);
+        let folders =
+            std::iter::once(None).chain(scanned.folders.iter().map(|folder| Some(&folder.path)));
+        for folder in folders {
+            let dir = if let Some(folder) = folder {
+                let dir = self
+                    .root
+                    .join(self.mirror.resolve_repo_relative_path(folder));
+                if !self.mirror.allows_folder_metadata(folder, &dir) {
+                    continue;
+                }
+                dir
+            } else {
+                // The root has no folder TreePath. Apply the same key policy as hydration.
+                if MirrorKeyFunnel::eligible(FOLDER_META_NAME, self.root, self.ignore_rules)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?
+                    .is_none()
+                {
+                    continue;
+                }
+                self.root.to_path_buf()
+            };
+            match has_folder_sidecar(&dir) {
+                Ok(true) => {
+                    let sidecar = TreePath::child_of(folder, FOLDER_META_NAME)
+                        .map_err(|error| RootStoreError::Other(Box::new(error)))?;
+                    paths.insert(sidecar);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(directory = %dir.display(), %error, "could not inspect folder sidecar");
+                    if require_complete {
+                        return Err(RootStoreError::IncompleteScan);
+                    }
+                }
             }
         }
         Ok(paths)
@@ -271,6 +291,21 @@ impl<'a> ObjectMirrorFiles<'a> {
             }
         }
     }
+}
+
+fn has_folder_sidecar(dir: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // A lookup by a synthesized name can match a differently cased file.
+        if entry.file_name() == FOLDER_META_NAME {
+            return match entry.path().symlink_metadata() {
+                Ok(metadata) => Ok(metadata.is_file()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
+    }
+    Ok(false)
 }
 
 /// Lists a complete generation for one configured bucket prefix and root binding.
@@ -1204,7 +1239,7 @@ mod tests {
                 .map(|file| file.path.value())
                 .chain(std::iter::once(sidecar))
                 .collect();
-            let paths = files.paths(|| Ok(scanned)).unwrap();
+            let paths = files.paths(scanned, false).unwrap();
             assert_eq!(paths.len(), 3);
             assert_eq!(
                 paths.iter().map(TreePath::value).collect::<Vec<_>>(),

@@ -5,6 +5,7 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -153,6 +154,80 @@ fn hydrates_delete_absent_phase_sweeps_an_orphaned_folder_yaml_sidecar_even_with
 
     assert!(!guides.join("_folder.yaml").exists());
     assert!(guides.join("intro.md").is_file());
+}
+
+#[test]
+fn mirror_authority_includes_a_hydrated_root_sidecar() {
+    let hybrid = HybridFixture::default();
+    let bytes = b"title: Root\n";
+    hybrid.fake.seed("_folder.yaml", bytes);
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(
+        fs::read(hybrid.mirror_root.join("_folder.yaml")).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        hybrid.store.authoritative_mirror_paths().unwrap(),
+        IndexSet::from([path("_folder.yaml")])
+    );
+}
+
+struct RestorePermissions<'a>(&'a Path, fs::Permissions);
+
+impl Drop for RestorePermissions<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, self.1.clone());
+    }
+}
+
+#[test]
+fn mirror_authority_rejects_an_uninspectable_sidecar() {
+    let hybrid = HybridFixture::default();
+    let folder = hybrid.mirror_root.join("blocked");
+    let sidecar = folder.join("_folder.yaml");
+    fs::create_dir(&folder).unwrap();
+    fs::write(&sidecar, b"title: Blocked\n").unwrap();
+
+    let restore = RestorePermissions(&folder, fs::metadata(&folder).unwrap().permissions());
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o444)).unwrap();
+    let Err(error) = sidecar.symlink_metadata() else {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    hybrid
+        .hydrate(false)
+        .expect("warm hydrate can skip an uninspectable sidecar");
+    let result = hybrid.store.authoritative_mirror_paths();
+    drop(restore);
+
+    assert!(sidecar.is_file());
+    assert!(
+        matches!(result, Err(RootStoreError::IncompleteScan)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn mirror_authority_does_not_invent_a_lowercase_sidecar() {
+    let hybrid = HybridFixture::default();
+    hybrid.hydrate(false).unwrap();
+
+    let upper = "guides/_FOLDER.YAML";
+    let bytes = b"title: Not a sidecar\n";
+    let file = hybrid.mirror_root.join(upper);
+    fs::create_dir(hybrid.mirror_root.join("guides")).unwrap();
+    fs::write(&file, bytes).unwrap();
+
+    assert_eq!(
+        hybrid.store.authoritative_mirror_paths().unwrap(),
+        IndexSet::from([path(upper)])
+    );
+    hybrid.fake.seed(upper, bytes);
+    hybrid.hydrate(false).unwrap();
+    assert_eq!(fs::read(file).unwrap(), bytes);
 }
 
 #[test]
@@ -443,25 +518,24 @@ fn strict_hydrate_refuses_an_incomplete_orphan_walk_that_warm_hydrate_tolerates(
     let orphan = blocked.join("orphan.md");
     fs::create_dir(&blocked).unwrap();
     fs::write(&orphan, b"orphan").unwrap();
-    let original = fs::metadata(&blocked).unwrap().permissions();
+    let restore = RestorePermissions(&blocked, fs::metadata(&blocked).unwrap().permissions());
     fs::set_permissions(&blocked, fs::Permissions::from_mode(0o444)).unwrap();
-    let access = orphan.symlink_metadata();
-    if access.is_ok() {
-        fs::set_permissions(&blocked, original).unwrap();
+    let Err(error) = orphan.symlink_metadata() else {
         eprintln!("skipping permission assertion: this user bypasses directory search permissions");
         return;
-    }
-    let scan = hybrid.mirror.scan();
-    let warm = hybrid.hydrate(false);
-    let strict = hybrid.hydrate(true);
-    fs::set_permissions(&blocked, original).unwrap();
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    assert!(!hybrid.mirror.scan().unwrap().complete);
+    hybrid
+        .hydrate(false)
+        .expect("warm hydrate can skip unreadable orphan candidates");
+    assert_eq!(
+        strict_refusal(&hybrid),
+        "strict hydrate (restore path): the orphan sweep requires a complete mirror scan"
+    );
+    drop(restore);
 
-    assert_eq!(access.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-    assert!(!scan.unwrap().complete);
-    warm.expect("warm hydrate can skip unreadable orphan candidates");
     assert!(orphan.is_file());
-    let error = strict.expect_err("strict hydrate accepted an incomplete orphan walk");
-    assert!(matches!(error, ObjectHydrateError::Strict(_)), "{error:?}");
 }
 
 #[test]

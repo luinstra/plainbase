@@ -74,8 +74,8 @@
   the index from retiring pages based on a partial walk.
 - Object-store restore boots abort before publishing a Git recovery commit if the mirror walk
   is incomplete during the orphan sweep or Git reconcile.
-- Git recovery commits preserve regular `_folder.yaml` files in the mirror even when their
-  contents are invalid UTF-8.
+- Git recovery commits preserve regular `_folder.yaml` files in the mirror, including at the
+  root and when their contents are invalid UTF-8.
 - Folder indexes keep their own address when a page owns the folder URL, and live folder URLs take
   precedence over aliases.
 - Discussion threads show the local purge label and action help when authentication is off and the
