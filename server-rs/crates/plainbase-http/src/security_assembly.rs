@@ -65,6 +65,7 @@ impl SecurityAssembly {
 
     /// Resolve against the same token and session graph the routes use. Keep extraction errors
     /// typed for the HTTP boundary, where the request context is available for logging.
+    /// Public mode resolves every request as `Anonymous` without reading headers.
     pub fn extract(
         &self,
         headers: &HeaderMap,

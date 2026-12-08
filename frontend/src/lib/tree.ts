@@ -328,10 +328,9 @@ export function nonLandingChildren(folder: TreeFolder): TreeNode[] {
 }
 
 /**
- * The entry whose folder's landing page (index/README) is the page `pageId` WITHIN [root], if any. A
- * landing page has one canonical home - the folder URL - so its own bare-page URL is redirected there;
- * this is the lookup that recognizes such a URL. Each entry's root folder is included (its landing
- * answers its server-issued root URL).
+ * The entry whose folder's landing page (index/README) is the page `pageId` within [root], if any.
+ * The bare-page URL redirects when the folder has a URL. If a page owns the folder address, the
+ * index or README keeps its own URL. The lookup includes the root folder.
  *
  * [root] is REQUIRED and is the caller's ALREADY-RESOLVED root (`PageResponse.root`), not a guess: a
  * page id can be held by more than one root (per-root identity), and two roots holding

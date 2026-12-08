@@ -95,7 +95,8 @@ docker compose up -d
 ```
 
 Open http://localhost:8080. This single-user setup publishes plaintext HTTP on host loopback with auth
-off. For a public or multi-user deployment, see [Reverse-proxy SSO](docs/deploy/reverse-proxy-sso.md).
+off. For a multi-user deployment, see [Reverse-proxy SSO](docs/deploy/reverse-proxy-sso.md).
+For anonymous publishing, see [Public read-only mode](docs/configuration.md#public-read-only-mode).
 
 The repository's Compose file serves the demo docs from `fixtures/demo-docs` and builds its image
 from a staged binary. On amd64, run the staging command from the checkout. Build the image only

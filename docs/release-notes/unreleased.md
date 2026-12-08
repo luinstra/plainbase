@@ -7,6 +7,9 @@
 
 ## Changed
 
+- **Read-only controls apply in every installation.** When every root is read-only, Plainbase hides
+  **New** and **New page here**. For a read-only root, `/new` opens no dialog and `?mode=edit` shows
+  the page in the reading view.
 - **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in

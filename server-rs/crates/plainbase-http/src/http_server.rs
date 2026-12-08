@@ -1010,9 +1010,11 @@ async fn serve_engine_connection<I: AsyncRead + AsyncWrite + Unpin>(
 
 #[derive(Clone, Copy)]
 enum AuthSurface {
+    /// Mounts in every auth mode outside public mode.
     All,
     Builtin,
     Enforced,
+    /// Mounts in every auth mode and in public mode.
     Public,
 }
 

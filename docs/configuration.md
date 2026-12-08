@@ -222,7 +222,7 @@ Per-root keys:
 |---|---|---|---|
 | `backend` | backend for a declared root (`"local"`) | `"local"` | `"local"` |
 | `path` | the directory the root serves (**required**, non-blank) | - | - |
-| `editable` | whether pages in this root can be edited/created. **Topology, not authorization**: it is enforced in EVERY auth mode, `off` included, and a write to a read-only root answers 403 `root_not_editable` | `true` | `false` |
+| `editable` | Whether the root accepts page edits and creation. Mounted write routes enforce this setting in every auth mode, including `off`, and return 403 `root_not_editable` when this setting blocks a write. In public mode those routes are unmounted and return 404. | `true` | `false` |
 | `history` | `off` \| `auto` \| `native` git history mode | `auto` (today's repo auto-detection) | `off` (Plainbase never commits into a repo it does not own) |
 | `discussionsEnabled` | discussion topology: false disables access and hides discussion UI for this root; preserves files and history | `true` | `true` |
 | `displayName` | optional human-facing label for the root; the root name remains the URL and identity | omitted | omitted |
@@ -574,9 +574,10 @@ or `proxy` authentication, object storage, and `git.enabled=true`. `serve` refus
 initial index contains no pages. `plainbase root add` and `plainbase root remove` refuse to change
 managed roots.
 
-Plainbase serves page reads, the tree, search, and the reader UI and its assets. Write, discussion,
-MCP, history, preview, and admin routes return HTTP 404. All requests are anonymous. Plainbase
-ignores credentials, including cookies and bearer tokens.
+Plainbase serves page reads, the tree, search, and the reader UI and its assets. Page and asset
+writes, `/new`, `validate-links`, proposals (`/api/v1/changes`) and review (`/review`), discussions,
+MCP, history, preview, admin, authentication, session and setup routes return HTTP 404. All
+requests are anonymous. Plainbase ignores credentials, including cookies and bearer tokens.
 
 A non-loopback bind still requires trusted-proxy CIDRs (`PLAINBASE_TRUSTED_PROXY`) or
 `PLAINBASE_INSECURE_HTTP=1`. Configure rate limiting at the reverse proxy.
