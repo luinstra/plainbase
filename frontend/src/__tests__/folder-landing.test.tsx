@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageHtmlResponse, PageResponse, TreeFolder, TreePage, TreeResponse } from "../api/types";
 import { permalinkOf } from "../lib/permalink";
-import * as treeHelpers from "../lib/tree";
+import { contentKey, folderByUrl } from "../lib/tree";
 import { createAppRouter } from "../router";
 import { primePageDiscussionLists, emptyDiscussionList } from "./pageDiscussionFixture";
 
@@ -145,8 +145,6 @@ function renderAt(initialPath: string, treeData: TreeResponse, prime: (qc: Query
 afterEach(() => vi.unstubAllGlobals());
 
 describe("contentKey", () => {
-  const { contentKey } = treeHelpers as typeof treeHelpers & { contentKey: (url: string) => string };
-
   it("matches decomposed and composed Unicode", () => {
     expect(contentKey("/docs/cafe\u0301")).toBe(contentKey(CAFE_URL));
   });
@@ -164,8 +162,8 @@ describe("contentKey", () => {
     const keptRaw = folderNode("/", "/docs/%2F");
     const literalPercent = folderNode("%2F", "/docs/%252F");
     data.roots[0].tree.children = [keptRaw, literalPercent];
-    expect(treeHelpers.folderByUrl(data.roots, "/docs/%2F")?.folder).toBe(keptRaw);
-    expect(treeHelpers.folderByUrl(data.roots, "/docs/%252F")?.folder).toBe(literalPercent);
+    expect(folderByUrl(data.roots, "/docs/%2F")?.folder).toBe(keptRaw);
+    expect(folderByUrl(data.roots, "/docs/%252F")?.folder).toBe(literalPercent);
   });
 });
 
