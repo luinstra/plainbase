@@ -1992,12 +1992,16 @@ mod rust_only {
     }
 
     #[test]
-    fn public_mode_preserves_dirty_page_recovery_state() -> Result<(), BoxError> {
+    fn public_mode_preserves_write_side_recovery_state() -> Result<(), BoxError> {
         use plainbase_domain::content::TreePath;
-        use plainbase_domain::repository::{DirtyPageRepository, Stage};
+        use plainbase_domain::page::ProposalId;
+        use plainbase_domain::repository::{
+            DirtyPageRepository, ProposalOperation, ProposalRepository, ProposalRow,
+            ProposalStatus, Stage,
+        };
         use plainbase_domain::root::RootedPageId;
         use plainbase_domain::service::CitationFactory;
-        use plainbase_store::app_db::SqliteDirtyPageRepository;
+        use plainbase_store::app_db::{SqliteDirtyPageRepository, SqliteProposalRepository};
 
         let fixture = tempfile::tempdir()?;
         let content = fixture.path().join("docs");
@@ -2035,6 +2039,29 @@ mod rust_only {
             Stage::Writing,
         )?;
         let expected = dirty.get(&page)?.expect("seeded dirty row");
+        let proposal_id = ProposalId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5b")?;
+        SqliteProposalRepository::new(Arc::clone(&db)).insert(ProposalRow {
+            id: proposal_id,
+            operation: ProposalOperation::Edit,
+            page_id: Some(page.id),
+            root: path.root.clone(),
+            base_hash: Some(CitationFactory.content_hash(b"# Before the apply\n")),
+            target_path: path.path.clone(),
+            proposed_content: bytes.to_vec(),
+            rationale: "Interrupted apply".into(),
+            diff_artifact: String::new(),
+            status: ProposalStatus::Applying,
+            author_issuer: "builtin".into(),
+            author_external_id: "author".into(),
+            author_label: "Author".into(),
+            approver_issuer: None,
+            approver_external_id: None,
+            decision_comment: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            decided_at: None,
+            applied_commit: None,
+            status_reason: None,
+        })?;
         db.close()?;
 
         let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
@@ -2058,9 +2085,13 @@ mod rust_only {
             },
         );
         assert_eq!(exit_code(&outcome), 0, "{outcome:?}");
-        let db = DatabaseFactory::create_driver(&db_path)?;
-        let dirty = SqliteDirtyPageRepository::new(Arc::new(db));
+        let db = Arc::new(DatabaseFactory::create_driver(&db_path)?);
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db));
         assert_eq!(dirty.get(&page)?, Some(expected));
+        let proposal = SqliteProposalRepository::new(db)
+            .find_by_id(proposal_id)?
+            .expect("seeded applying proposal");
+        assert_eq!(proposal.status, ProposalStatus::Applying);
         Ok(())
     }
 
