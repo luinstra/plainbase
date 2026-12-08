@@ -34,6 +34,8 @@ mkdir -p "$tmp/content"
 export CONTENT_DIR="$tmp/content"
 export PLAINBASE_HOST=127.0.0.1
 export PLAINBASE_PORT="$PORT"
+# Public mode refuses an empty index, so an inherited switch would abort every boot.
+unset PLAINBASE_PUBLIC
 
 # Millisecond clock portable across ubuntu-CI and macOS dev machines (macOS date has no %N and
 # macOS bash is 3.2, so no $EPOCHREALTIME).
