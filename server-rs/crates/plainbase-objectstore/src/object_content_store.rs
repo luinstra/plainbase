@@ -2556,6 +2556,31 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reconcile_files_refuse_listed_keys_hard_linked_to_one_file() {
+        let (_temp, store) = mirror_store();
+        store
+            .mirror_files()
+            .write_raw("a.md", b"body", false)
+            .unwrap();
+        let root = &store.shared.mirror_root;
+        fs::hard_link(root.join("a.md"), root.join("b.md")).unwrap();
+        publish_raw_files(&store, &["a.md", "b.md"]);
+
+        let warnings = crate::mirror_state::tests::Warnings::default();
+        let mut result = None;
+        warnings.capture(|| result = Some(store.reconcile_files()));
+        let result = result.unwrap();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            ["restore reconcile refused: 'a.md' and 'b.md' name the same file"]
+        );
+    }
+
+    #[test]
     fn reconcile_files_take_listed_files_split_across_nfc_twin_directories() {
         let (_temp, store) = mirror_store();
         let nfc = store.shared.mirror_root.join("caf\u{e9}");
