@@ -529,7 +529,8 @@ Everything below applies to **all** configured roots.
 A configured root that is missing at boot, or whose directory vanishes while the server runs, is marked
 **unavailable** and:
 
-- root-dependent API, agent, asset, and write surfaces answer **503 `root_unavailable`** with a `Retry-After`,
+- mounted root-dependent API, agent, asset, and write surfaces (public mode mounts no agent or write
+  routes) answer **503 `root_unavailable`** with a `Retry-After`,
   **never a 404**. Browser navigation is the deliberate exception: it serves the SPA shell with **200** so
   the client can render its outage UI. A 404 is a miss in the requested visible scope; a root pin narrows that
   scope, and hidden or excluded content can also be 404. Do not infer physical deletion or erase historical

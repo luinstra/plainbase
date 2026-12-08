@@ -894,7 +894,8 @@ owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SIN
 outright. An incomplete mirror walk during the strict hydrate orphan sweep also aborts the boot. Git's
 recovery commit follows the bucket listing, plus unlisted files an interrupted save still protects, and
 the restore refuses when one of those files is missing, is not a regular file, or is reached through a
-link. A persistent failure,
+link, or when two of them name one mirror file (for example `Guide.md` and `guide.md` on a
+case-insensitive volume). A persistent failure,
 such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
 `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
 pending reconcile commit. The bucket remains authoritative for current content.

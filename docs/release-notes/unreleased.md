@@ -76,7 +76,10 @@
   the index from retiring pages based on a partial walk.
 - Object-store restore boots abort if the orphan sweep's mirror walk is incomplete. Git's
   recovery commit follows the bucket listing, and the restore aborts when a listed file is
-  missing, is not a regular file, or is reached through a link.
+  missing, is not a regular file, or is reached through a link, or when two listed keys name one
+  mirror file, such as `Guide.md` and `guide.md` on a case-insensitive volume.
+- Object-store restore reconciles now replace a tip file with a listed folder of the same name,
+  or a folder with a listed file, instead of failing.
 - Git recovery commits include the bucket's `_folder.yaml` files, including at the root and
   when their contents are invalid UTF-8.
 - Folder indexes keep their own address when a page owns the folder URL, and live folder URLs take
