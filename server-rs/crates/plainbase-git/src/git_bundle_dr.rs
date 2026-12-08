@@ -505,7 +505,7 @@ pub enum GitBundleDrError {
     Git(#[from] GitError),
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Enumerating the hydrated mirror failed.
+    /// The object store could not vouch for the files the reconcile commit would stage.
     #[error(transparent)]
     Store(#[from] RootStoreError),
     /// The repo path resolver could not answer, such as object history whose callbacks are not armed yet.
@@ -765,7 +765,7 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         let index_env = [("GIT_INDEX_FILE", index_value.as_str())];
         GitPlumbing::seed_index(exec, &index_env, Some(tip))?;
         let tip_files = self.list_tip_files(tip)?;
-        let mut authoritative_repo_paths = HashSet::new();
+        let mut staged = Vec::new();
         for (path, raw) in self.ports.object_store.reconcile_files()? {
             let target = self.ports.mirror_root.join(&raw);
             let resolved = (self.ports.repo_path)(&path)?;
@@ -775,16 +775,21 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             } else {
                 raw
             };
-            let bytes = fs::read(&target)?;
-            GitPlumbing::stage_blob(exec, &index_env, &repo_relative_path, &bytes)?;
-            authoritative_repo_paths.insert(repo_relative_path);
+            staged.push((repo_relative_path, target));
         }
+        let authoritative_repo_paths: HashSet<_> =
+            staged.iter().map(|(path, _)| path.as_str()).collect();
         // The remove set is keyed off the AUTHORITY (the bucket listing after strict hydrate), never raw disk absence:
-        // a tip file absent from the authority is force-removed from the index.
+        // a tip file absent from the authority is force-removed from the index. Removing first lets a listed folder
+        // replace a tip file of the same name, or the reverse, which an add alone refuses.
         for tip_file in &tip_files {
-            if !authoritative_repo_paths.contains(tip_file) {
+            if !authoritative_repo_paths.contains(tip_file.as_str()) {
                 GitPlumbing::remove_from_index(exec, &index_env, tip_file)?;
             }
+        }
+        for (repo_relative_path, target) in &staged {
+            let bytes = fs::read(target)?;
+            GitPlumbing::stage_blob(exec, &index_env, repo_relative_path, &bytes)?;
         }
         let new_tree = GitPlumbing::write_tree(exec, &index_env)?;
         let base_tree = format!("{tip}^{{tree}}");

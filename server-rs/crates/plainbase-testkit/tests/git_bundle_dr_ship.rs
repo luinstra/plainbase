@@ -495,21 +495,27 @@ fn owe_reconcile(
     (bundle_dr, restored)
 }
 
-/// False, after saying so, where the filesystem folds NFC and NFD names into one entry.
-fn keeps_nfc_twins_apart(dir: &Path) -> bool {
+/// Whether the filesystem folds NFC and NFD names into one entry.
+fn folds_nfc_names(dir: &Path) -> bool {
     let probe = dir.join("nfc-probe");
     fs::create_dir(&probe).unwrap();
     fs::create_dir(probe.join("caf\u{e9}")).unwrap();
     match fs::create_dir(probe.join("cafe\u{301}")) {
-        Ok(()) => true,
+        Ok(()) => false,
         Err(error) => {
             assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
-            eprintln!(
-                "skipping NFC twin assertion: this filesystem folds NFC and NFD directory names"
-            );
-            false
+            true
         }
     }
+}
+
+/// False, after saying so, where the filesystem folds NFC and NFD names into one entry.
+fn keeps_nfc_twins_apart(dir: &Path) -> bool {
+    let folds = folds_nfc_names(dir);
+    if folds {
+        eprintln!("skipping NFC twin assertion: this filesystem folds NFC and NFD directory names");
+    }
+    !folds
 }
 
 fn reconcile_head(hybrid: &HybridFixture) -> (GitOracle, OracleCommit) {
@@ -565,6 +571,91 @@ fn a_stale_nfd_twin_never_supplies_the_bytes_of_a_listed_nfc_file() {
     assert_eq!(
         oracle.blob_bytes(&head, "caf\u{e9}/b.md").as_deref(),
         Some(b"fresh".as_slice())
+    );
+}
+
+// Where NFC and NFD name one file, the listed NFC key updates the tip's NFD entry instead of
+// adding a twin beside it.
+#[test]
+fn a_listed_nfc_key_updates_the_tip_entry_it_shares_a_file_with() {
+    let hybrid = HybridFixture::default();
+    if !folds_nfc_names(hybrid.temp.path()) {
+        eprintln!("skipping NFC alias assertion: this filesystem keeps NFC and NFD names apart");
+        return;
+    }
+    let harness = DataDirHarness::new();
+    let nfd = hybrid.mirror_root.join("cafe\u{301}");
+    fs::create_dir(&nfd).unwrap();
+    fs::write(nfd.join("b.md"), b"old").unwrap();
+    // The resolver takes on-disk spellings from the latest scan.
+    hybrid.mirror.scan().unwrap();
+    provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    )
+    .commit(&path("caf\u{e9}/b.md"), b"old", None, None)
+    .unwrap();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    assert_eq!(
+        oracle.tree_paths(&oracle.commit("HEAD")),
+        ["cafe\u{301}/b.md", "keep.md"]
+    );
+    hybrid.fake.seed("caf\u{e9}/b.md", b"new");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let (oracle, head) = reconcile_head(&hybrid);
+    assert_eq!(oracle.tree_paths(&head), ["cafe\u{301}/b.md", "keep.md"]);
+    assert_eq!(
+        oracle.blob_bytes(&head, "cafe\u{301}/b.md").as_deref(),
+        Some(b"new".as_slice())
+    );
+}
+
+/// Commits `tip` files Git-only, so the mirror starts without them as after a lost mirror, lists
+/// `listed` in the bucket and returns the reconcile commit's tree.
+fn reconcile_tree_after_lost_mirror(tip: &[&str], listed: &[&str]) -> Vec<String> {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let provider = provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    );
+    for name in tip {
+        provider.commit(&path(name), b"tip", None, None).unwrap();
+    }
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    for name in tip {
+        assert!(!hybrid.mirror_root.join(name).exists());
+    }
+    for name in listed {
+        hybrid.fake.seed(name, b"listed");
+    }
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let (oracle, head) = reconcile_head(&hybrid);
+    oracle.tree_paths(&head)
+}
+
+#[test]
+fn reconcile_replaces_a_tip_file_with_a_listed_folder_of_the_same_name() {
+    assert_eq!(
+        reconcile_tree_after_lost_mirror(&["img.png"], &["img.png/x.md"]),
+        ["img.png/x.md", "keep.md"]
+    );
+}
+
+#[test]
+fn reconcile_replaces_a_tip_folder_with_a_listed_file_of_the_same_name() {
+    assert_eq!(
+        reconcile_tree_after_lost_mirror(&["docs/x.md"], &["docs"]),
+        ["docs", "keep.md"]
     );
 }
 

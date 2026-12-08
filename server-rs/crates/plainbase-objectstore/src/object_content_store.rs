@@ -1,8 +1,10 @@
 //! Serves bucket content from a local mirror and keeps it in sync with the bucket.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -1436,7 +1438,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             if self.delete_mirror_file(&path) {
                 self.shared.state.invalidate(&path);
             } else if strict {
-                // A surviving stale file would masquerade as authoritative during reconciliation.
+                // The scan serves every mirror file, so a survivor would be served as if the bucket held it.
                 return Err(ObjectHydrateError::Strict(ObjectStoreException::new(
                     format!(
                         "strict hydrate (restore path): deleting bucket-absent mirror file '{path}' failed; \
@@ -1670,7 +1672,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
     /// The files Git's restore commit stages, as tree paths with the mirror-relative raw spelling
     /// to read: each key of the current listing, plus unlisted files a live dirty mark protects.
-    /// Refuses without a listing, or when one of those files is missing, not regular, or behind a link.
+    /// Refuses without a listing or a complete mirror walk, when one of those files is missing,
+    /// not regular, or behind a link, or when two of them name one file.
     pub fn reconcile_files(&self) -> Result<Vec<(TreePath, String)>, RootStoreError> {
         let current = self.shared.generation.load();
         let Some(current) = current.as_ref() else {
@@ -1681,8 +1684,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             .iter()
             .map(|(path, entry)| (path.clone(), entry.raw_relative.clone()))
             .collect();
-        // The orphan sweep keeps these because their bucket write may not be listed yet.
-        for path in self.mirror_files().paths(self.scan()?, false)? {
+        // The orphan sweep keeps these because their bucket write may not be listed yet. An
+        // incomplete walk could miss one, and Git would then commit its deletion.
+        for path in self.mirror_files().paths(self.scan()?, true)? {
             if !current.listed.contains_key(&path)
                 && (self.shared.is_dirty)(&path)
                     .map_err(|error| RootStoreError::Other(Box::new(error)))?
@@ -1700,6 +1704,23 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 "restore reconcile refused: '{raw}' is not a regular file reached without a link"
             );
             return Err(RootStoreError::IncompleteScan);
+        }
+        // A case-insensitive mirror reaches one file through distinct keys such as `Guide.md`
+        // and `guide.md`; staging both would give one key the other's bytes.
+        let mut inodes = HashMap::new();
+        for (_, raw) in &files {
+            let metadata = self
+                .shared
+                .mirror_root
+                .join(raw)
+                .symlink_metadata()
+                .map_err(RootStoreError::Io)?;
+            if let Some(first) = inodes.insert((metadata.dev(), metadata.ino()), raw) {
+                tracing::warn!(
+                    "restore reconcile refused: '{first}' and '{raw}' name the same file"
+                );
+                return Err(RootStoreError::IncompleteScan);
+            }
         }
         Ok(files)
     }
@@ -2481,6 +2502,33 @@ pub(crate) mod tests {
         assert!(
             matches!(result, Err(RootStoreError::IncompleteScan)),
             "{result:?}"
+        );
+    }
+
+    #[test]
+    fn reconcile_files_refuse_listed_keys_that_name_one_file() {
+        let (_temp, store) = mirror_store();
+        store
+            .mirror_files()
+            .write_raw("guide.md", b"body", false)
+            .unwrap();
+        if !store.shared.mirror_root.join("Guide.md").exists() {
+            eprintln!("skipping case alias assertion: this filesystem is case-sensitive");
+            return;
+        }
+        publish_raw_files(&store, &["Guide.md", "guide.md"]);
+
+        let warnings = crate::mirror_state::tests::Warnings::default();
+        let mut result = None;
+        warnings.capture(|| result = Some(store.reconcile_files()));
+        let result = result.unwrap();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            ["restore reconcile refused: 'Guide.md' and 'guide.md' name the same file"]
         );
     }
 

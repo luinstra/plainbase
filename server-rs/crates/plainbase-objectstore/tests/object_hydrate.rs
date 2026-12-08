@@ -550,6 +550,39 @@ fn strict_hydrate_refuses_an_incomplete_orphan_walk_that_warm_hydrate_tolerates(
     assert!(orphan.is_file());
 }
 
+// A dirty file the walk could not reach would otherwise drop out of the restore commit as a deletion.
+#[test]
+fn reconcile_files_refuse_an_incomplete_walk_that_could_hide_a_dirty_file() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("listed.md", b"listed");
+    let blocked = hybrid.mirror_root.join("blocked");
+    let draft = blocked.join("draft.md");
+    fs::create_dir(&blocked).unwrap();
+    fs::write(&draft, b"draft").unwrap();
+    hybrid
+        .dirty_paths
+        .lock()
+        .unwrap()
+        .insert(path("blocked/draft.md"));
+    hybrid.hydrate(true).unwrap();
+    assert!(draft.is_file());
+    let restore = RestorePermissions(&blocked, fs::metadata(&blocked).unwrap().permissions());
+    fs::set_permissions(&blocked, fs::Permissions::from_mode(0o444)).unwrap();
+    let Err(error) = draft.symlink_metadata() else {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    };
+    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+
+    let result = hybrid.store.reconcile_files();
+    drop(restore);
+
+    assert!(
+        matches!(result, Err(RootStoreError::IncompleteScan)),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_budget_deferral_is_not_one_of_the_three_sites_strict_hydrate_completes_and_heals_every_key() {
     let hybrid = three_misdeclared_bodies();
