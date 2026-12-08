@@ -60,6 +60,7 @@ export function DocsPage({ path }: { path: string }) {
   const resolved = page.data;
   // Prefer the folder URL for its index or README, when that folder has its own address.
   const folderUrl = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id)?.folder.url : null;
+  const treePending = tree.isPending;
   useEffect(() => {
     if (!resolved || !atResolvedAddress) return;
     if (folderUrl) {
@@ -68,9 +69,11 @@ export function DocsPage({ path }: { path: string }) {
       }
       return;
     }
+    // A page without a URL may be a landing page whose folder URL only the tree knows.
+    if (resolved.url === null && treePending) return;
     const canonicalUrl = resolved.url ?? permalinkOf(resolved.root, resolved.id);
     if (contentKey(canonicalUrl) !== resolvedKey) {
-      // The alias response IS the canonical page — seed its by-path key so the
+      // The alias response IS the canonical page: seed its by-path key so the
       // post-replace render hits cache instead of refetching the same page.
       const canonicalPath = byPathKeyForUrl(canonicalUrl);
       if (canonicalPath !== null) {
@@ -78,7 +81,7 @@ export function DocsPage({ path }: { path: string }) {
       }
       router.history.replace(canonicalUrl + window.location.search + window.location.hash);
     }
-  }, [resolved, folderUrl, atResolvedAddress, resolvedKey, router, queryClient]);
+  }, [resolved, folderUrl, treePending, atResolvedAddress, resolvedKey, router, queryClient]);
 
   const folderAtAddress = atResolvedAddress && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
   const confirmedFolder = page.error instanceof ApiError && page.error.isNotFound && folderAtAddress;

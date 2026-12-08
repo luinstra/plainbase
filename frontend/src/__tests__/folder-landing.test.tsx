@@ -125,13 +125,16 @@ function stubNotFound() {
   return spy;
 }
 
-function renderAt(initialPath: string, treeData: TreeResponse, prime: (qc: QueryClient) => void = () => {}) {
+/** Pass null tree data to leave the tree query for the stubbed fetch. */
+function renderAt(initialPath: string, treeData: TreeResponse | null, prime: (qc: QueryClient) => void = () => {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(treeQuery.queryKey, treeData);
+  if (treeData) queryClient.setQueryData(treeQuery.queryKey, treeData);
   // Prime the Shell's session read (unauthenticated) so it serves from cache and the no-fetch assertions hold.
   queryClient.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "off" });
   prime(queryClient);
   primePageDiscussionLists(queryClient);
+  // The discussion priming synthesizes a tree for each primed root.
+  if (!treeData) queryClient.removeQueries({ queryKey: treeQuery.queryKey, exact: true });
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createAppRouter(queryClient, history);
   const view = render(
@@ -264,6 +267,32 @@ describe("folder landing views (ADR-0003)", () => {
       expect(history.location.pathname).toBe(expected);
       expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain(landing.title);
     });
+  });
+
+  it("waits for the tree before sending a url-less landing alias anywhere but its folder URL", async () => {
+    let releaseTree!: () => void;
+    const treeReady = new Promise<void>((resolve) => { releaseTree = resolve; });
+    const data = tree([]);
+    const landing = pageNode(INDEX_ID, "café/index.md", "Café Home", null);
+    data.roots[0].tree.children = [{ ...folderNode("café", CAFE_URL, [landing]), title: "café" }];
+    const notFound = stubNotFound();
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (new URL(String(input), "http://x").pathname === "/api/v1/tree") {
+        await treeReady;
+        return Response.json(data);
+      }
+      return notFound(input);
+    }));
+    const response = { ...pageResponse(INDEX_ID, null, landing.title), path: landing.path, slug: landing.slug };
+    const { history, view } = renderAt("/docs/old-cafe", null, (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/old-cafe").queryKey, response);
+      qc.setQueryData(pageQuery(INDEX_ID, "docs").queryKey, response);
+      qc.setQueryData(pageHtmlQuery(INDEX_ID, "docs").queryKey, { ...htmlResponse(INDEX_ID, landing.title), path: landing.path });
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain(landing.title));
+    expect(history.location.pathname).toBe("/docs/old-cafe");
+    releaseTree();
+    await waitFor(() => expect(history.location.pathname).toBe(CAFE_URL));
   });
 
   it("counts only direct children in the header and preserves diagram navigation", async () => {
