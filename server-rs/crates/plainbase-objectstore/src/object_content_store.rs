@@ -1666,9 +1666,17 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     }
 
     /// Enumerates the hydrated mirror, including folder sidecars, for Git reconciliation.
-    /// Git uses missing paths to infer deletions, so this requires a complete scan.
+    /// Git uses missing paths to infer deletions, so this requires a complete scan that
+    /// reached every listed key.
     pub fn authoritative_mirror_paths(&self) -> Result<IndexSet<TreePath>, RootStoreError> {
-        self.mirror_files().paths(self.scan()?, true)
+        let paths = self.mirror_files().paths(self.scan()?, true)?;
+        // A complete scan proves each listed key by its raw path, which can reach a file the walk
+        // skips: one behind a symlinked parent, or in the losing directory of an NFC/NFD twin pair.
+        let current = self.shared.generation.load();
+        match current.as_ref() {
+            Some(current) if current.listed.keys().all(|path| paths.contains(path)) => Ok(paths),
+            _ => Err(RootStoreError::IncompleteScan),
+        }
     }
 
     /// Streams a history bundle to the target. Only a missing bundle returns false.
@@ -2321,15 +2329,15 @@ pub(crate) mod tests {
         }
     }
 
-    fn publish_list(store: &ObjectContentStore<S3ObjectClient>, entry: Option<(&str, &str)>) {
+    fn publish_list(store: &ObjectContentStore<S3ObjectClient>, entries: &[(&str, &str)]) {
         let generation = store
             .list_bucket(|prefix, token| {
                 assert_eq!(prefix, "");
                 assert_eq!(token, None);
                 Ok(Listing {
-                    contents: entry
-                        .into_iter()
-                        .map(|(path, etag)| Entry {
+                    contents: entries
+                        .iter()
+                        .map(|&(path, etag)| Entry {
                             key: PercentCoding::encode_segment(path),
                             etag: etag.into(),
                             size: None,
@@ -2354,7 +2362,7 @@ pub(crate) mod tests {
             .shared
             .state
             .record_confirmed(path.clone(), "old".into());
-        publish_list(&store, Some((raw, "current")));
+        publish_list(&store, &[(raw, "current")]);
 
         let manifest = ObjectManifestProvider::latest_manifest(&store).unwrap();
         assert_eq!(manifest.binding, store.shared.binding);
@@ -2389,7 +2397,7 @@ pub(crate) mod tests {
         let (_temp, store) = mirror_store();
         let path = TreePath::require("listed.md").unwrap();
         seed_cas_cache(&store, &path, b"body", "current");
-        publish_list(&store, Some(("listed.md", "current")));
+        publish_list(&store, &[("listed.md", "current")]);
 
         let stray = store.shared.mirror_root.join("stray");
         let note = stray.join("note.md");
@@ -2415,6 +2423,65 @@ pub(crate) mod tests {
         assert!(matches!(error, RootStoreError::IncompleteScan), "{error:?}");
     }
 
+    /// Records each raw file as confirmed, publishes them, and checks that the raw-path proof
+    /// alone would call the scan complete.
+    fn publish_raw_files(store: &ObjectContentStore<S3ObjectClient>, raws: &[&str]) {
+        for raw in raws {
+            let path = TreePath::of(raw).unwrap();
+            store.shared.state.record_confirmed(path, "current".into());
+        }
+        let entries: Vec<_> = raws.iter().map(|&raw| (raw, "current")).collect();
+        publish_list(store, &entries);
+        let listed = ObjectManifestProvider::latest_manifest(store)
+            .unwrap()
+            .listed;
+        assert_eq!(listed.len(), raws.len());
+        assert!(store.scan().unwrap().complete);
+    }
+
+    #[test]
+    fn mirror_authority_refuses_a_listed_file_behind_a_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let (temp, store) = mirror_store();
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("note.md"), b"body").unwrap();
+        symlink(&outside, store.shared.mirror_root.join("linked")).unwrap();
+        publish_raw_files(&store, &["linked/note.md"]);
+
+        let result = store.authoritative_mirror_paths();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn mirror_authority_refuses_listed_files_split_across_nfc_twin_directories() {
+        let (_temp, store) = mirror_store();
+        let nfc = store.shared.mirror_root.join("caf\u{e9}");
+        let nfd = store.shared.mirror_root.join("cafe\u{301}");
+        fs::create_dir(&nfc).unwrap();
+        if let Err(error) = fs::create_dir(&nfd) {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            eprintln!(
+                "skipping NFC twin assertion: this filesystem folds NFC and NFD directory names"
+            );
+            return;
+        }
+        assert_eq!(fs::read_dir(&store.shared.mirror_root).unwrap().count(), 2);
+        fs::write(nfc.join("a.md"), b"a").unwrap();
+        fs::write(nfd.join("b.md"), b"b").unwrap();
+        publish_raw_files(&store, &["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
+
+        let result = store.authoritative_mirror_paths();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+    }
+
     #[test]
     fn mirror_authority_includes_an_undecodable_sidecar_and_excludes_a_symlink() {
         use std::os::unix::fs::symlink;
@@ -2427,7 +2494,7 @@ pub(crate) mod tests {
         let sidecar = folder.join("_folder.yaml");
         fs::write(&sidecar, [0xff]).unwrap();
         symlink(&sidecar, linked.join("_folder.yaml")).unwrap();
-        publish_list(&store, None);
+        publish_list(&store, &[]);
 
         let scanned = store.scan().unwrap();
         assert!(scanned.complete);
@@ -2452,7 +2519,7 @@ pub(crate) mod tests {
                 &store.shared.mirror_root,
                 || {},
             )))));
-        publish_list(&store, Some(("deploy.md", "current")));
+        publish_list(&store, &[("deploy.md", "current")]);
         store.scan().unwrap();
         assert!(store.available().unwrap());
 
@@ -2460,7 +2527,7 @@ pub(crate) mod tests {
         fs::remove_file(store.shared.mirror_root.join("deploy.md")).unwrap();
         assert!(!store.available().unwrap());
         assert_eq!(store.read_classified(&path).unwrap(), StoreRead::RootDown);
-        publish_list(&store, None);
+        publish_list(&store, &[]);
         assert!(store.available().unwrap());
         assert!(store.scan().unwrap().complete);
 

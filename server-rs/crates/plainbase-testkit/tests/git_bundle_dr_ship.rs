@@ -442,6 +442,37 @@ fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() 
 }
 
 #[test]
+fn reconcile_commits_a_root_folder_sidecar_with_invalid_utf8() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    let provider = provider_for(exec.clone(), &hybrid, &harness.git_home_dir);
+    provider
+        .commit(&path("keep.md"), b"keep me", None, None)
+        .unwrap();
+    hybrid.seed_existing(&path("keep.md"), b"keep me").unwrap();
+    let sidecar = b"title: \xff\n";
+    hybrid.fake.seed("_folder.yaml", sidecar);
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    assert_eq!(oracle.tree_paths(&oracle.commit("HEAD")), ["keep.md"]);
+    fs::write(&harness.sentinel_path, b"").unwrap();
+    let bundle_dr = bundle_dr_for(exec, &hybrid, &harness);
+    let restored = bundle_dr.restore().unwrap();
+    assert!(restored.is_restored());
+    hybrid.hydrate(true).unwrap();
+
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let head = oracle.commit("HEAD");
+    assert_eq!(head.message, b"reconcile: bucket state at boot\n");
+    assert_eq!(oracle.tree_paths(&head), ["_folder.yaml", "keep.md"]);
+    assert_eq!(
+        oracle.blob_bytes(&head, "_folder.yaml").as_deref(),
+        Some(sidecar.as_slice())
+    );
+}
+
+#[test]
 fn reconcile_refuses_an_incomplete_mirror_and_keeps_the_restore_pending() {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
