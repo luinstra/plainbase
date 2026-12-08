@@ -592,6 +592,8 @@ permalinks survive a fresh `DATA_DIR`.
 
 ## Discussions support and authorship
 
+This table applies when the discussion routes are mounted; in public read-only mode they return `404`.
+
 | Root configuration | Lists and root-pinned detail | Preview and mutations |
 |---|---|---|
 | Editable local root, enabled | Available | Subject to principal policy |

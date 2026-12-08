@@ -253,6 +253,50 @@ fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(
     Ok(())
 }
 
+#[test]
+fn public_mode_serves_content_assets_and_permalinks() -> Result<(), BoxError> {
+    const PAGE_ID: &str = "01900000-0000-7000-8000-00000000a001";
+    const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\npublic-pixel";
+    let page = format!("---\nid: {PAGE_ID}\ntitle: Public\n---\n\n# Public\n");
+    with_rest_services(
+        NativeRestOptions {
+            auth_mode: AuthMode::Off,
+            public: true,
+            pages: [("guides/public.md", page.as_str())].into_iter().collect(),
+            raw_pages: [("guides/pixel.png", PIXEL)].into_iter().collect(),
+            ..NativeRestOptions::default()
+        },
+        |parts| {
+            let router = module_client(parts, None)?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    let asset = router
+                        .clone()
+                        .oneshot(Request::get("/assets/docs/guides/pixel.png").body(Body::empty())?)
+                        .await?;
+                    assert_eq!(asset.status(), StatusCode::OK);
+                    assert_eq!(to_bytes(asset.into_body(), usize::MAX).await?, PIXEL);
+
+                    for path in [format!("/p/{PAGE_ID}"), format!("/p/docs/{PAGE_ID}")] {
+                        let permalink = router
+                            .clone()
+                            .oneshot(Request::get(&path).body(Body::empty())?)
+                            .await?;
+                        assert_eq!(permalink.status(), StatusCode::FOUND, "{path}");
+                        assert_eq!(
+                            permalink.headers()[header::LOCATION],
+                            "/docs/guides/public",
+                            "{path}"
+                        );
+                    }
+                    Ok(())
+                })
+        },
+    )
+}
+
 fn assert_root_redirect(path: &str, location: &str) -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
         let router = module_client(parts, None)?;

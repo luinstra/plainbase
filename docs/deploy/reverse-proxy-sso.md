@@ -103,6 +103,7 @@ can migrate `/data` ownership on first use and leaves content permissions alone.
 
 - **Agent `pb_` bearer tokens** authenticate in every mode (proxy included) - mint/list/revoke
   them in the admin UI or `plainbase admin mint-token` / `list-tokens` / `revoke-token`.
+  [Public read-only mode](../configuration.md#public-read-only-mode) is the exception: it ignores all credentials.
   The reference Caddyfile also runs browser sign-in checks on requests from agents. A bearer-only
   client needs a proxy route that forwards `Authorization` for [Streamable HTTP MCP](../connect-your-agent.md#2-point-your-mcp-client-at-the-streamable-http-endpoint)
   or the [REST API](../http-agent-workflow.md).

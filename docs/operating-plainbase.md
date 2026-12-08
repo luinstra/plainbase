@@ -398,7 +398,8 @@ the named future path (not built today).
 Both rebuild the search index; neither changes a content file, and neither is the tool for
 surfacing a *fresh* disk edit on a running server (that's `rescan` - above). The endpoint rebuilds
 from the live published snapshot; the offline CLI re-scans the tree itself (no server is running to
-hold a snapshot).
+hold a snapshot). In public read-only mode, `POST /api/v1/admin/reindex` and `/rescan` return 404:
+restart the server to rerun the boot rescan, or stop it and run `plainbase reindex` to rebuild search from scratch.
 
 ### `POST /api/v1/admin/reindex` - prefer this on a RUNNING instance
 
@@ -890,7 +891,8 @@ self-heals never accumulate unbounded debris.
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
 outright. An incomplete mirror walk also aborts the boot, whether it occurs during the strict hydrate
-orphan sweep or when Git reconcile enumerates mirror paths. A persistent failure,
+orphan sweep or when Git reconcile enumerates mirror paths. The restore path also refuses when the
+mirror walk misses a file the bucket lists. A persistent failure,
 such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
 `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
 pending reconcile commit. The bucket remains authoritative for current content.
