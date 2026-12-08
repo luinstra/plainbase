@@ -367,6 +367,9 @@ For `docs`, `history` and the `git.enabled` tri-state are two knobs on one thing
 default, and what every config without a `[roots]` table produces) is compatible with either
 `git.enabled` value. Setting them to CONTRADICT (`history = "native"` with `git.enabled = false`, or
 `history = "off"` with `git.enabled = true`) is a boot error naming both keys - never a silent winner.
+[Public mode](#public-read-only-mode) forces `history = "off"` before this check, so there
+`git.enabled = true` is refused as a public-mode conflict and `history = "native"` with
+`git.enabled = false` is accepted with history off.
 
 Validation and startup behavior (config faults are actionable `serve:` refusals; unavailable paths are warnings plus 503):
 
