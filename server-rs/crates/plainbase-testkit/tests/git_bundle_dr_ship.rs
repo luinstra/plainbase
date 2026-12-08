@@ -738,16 +738,26 @@ fn reconcile_refuses_a_mirror_link_that_could_hide_a_dirty_file() {
     symlink(&outside, hybrid.mirror_root.join("linked")).unwrap();
     hybrid.dirty_paths.lock().unwrap().insert(draft);
     hybrid.hydrate(true).unwrap();
+    let capture = LogCapture::new(Level::WARN, Some("object_content_store"));
 
-    let error = bundle_dr
-        .reconcile_boot_commit(&restored)
-        .expect_err("reconcile accepted a mirror holding a link");
+    let error = tracing::subscriber::with_default(capture.clone(), || {
+        bundle_dr.reconcile_boot_commit(&restored)
+    })
+    .expect_err("reconcile accepted a mirror holding a link");
     assert!(
         matches!(
             error,
             GitBundleDrError::Store(RootStoreError::IncompleteScan)
         ),
         "{error:?}"
+    );
+    // Other reconcile refusals return the same error, so the warning pins the cause.
+    assert_eq!(
+        captured(&capture),
+        [(
+            "restore reconcile refused: the mirror holds a symbolic link at 'linked'".to_owned(),
+            String::new()
+        )]
     );
     assert_eq!(oracle.resolve("HEAD").as_deref(), Some(tip.as_str()));
     assert!(bundle_dr.sentinel_present());

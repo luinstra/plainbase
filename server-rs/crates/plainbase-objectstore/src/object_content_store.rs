@@ -2655,6 +2655,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn first_skipped_link_finds_links_inside_an_entered_folder() {
+        use std::os::unix::fs::symlink;
+
+        // One link per mirror: directory order is unspecified.
+        for (name, target_is_dir) in [("linked", true), ("note.md", false)] {
+            let (temp, store) = mirror_store();
+            let outside = temp.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("note.md"), b"body").unwrap();
+            let target = if target_is_dir {
+                outside
+            } else {
+                outside.join("note.md")
+            };
+            fs::create_dir(store.shared.mirror_root.join("real")).unwrap();
+            symlink(&target, store.shared.mirror_root.join("real").join(name)).unwrap();
+            publish_list(&store, &[]);
+
+            let scanned = store.scan().unwrap();
+            assert!(scanned.complete);
+            assert_eq!(
+                store.mirror_files().first_skipped_link(&scanned).unwrap(),
+                Some(format!("real/{name}"))
+            );
+        }
+    }
+
+    #[test]
     fn a_bound_blank_mirror_uses_the_live_listing_and_a_lost_root_keeps_its_io_error() {
         let (_temp, store) = mirror_store();
         let path = TreePath::require("deploy.md").unwrap();
