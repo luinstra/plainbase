@@ -1412,7 +1412,10 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // and sidecars even if their state entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
         let orphan_paths = if strict {
-            self.authoritative_mirror_paths().map_err(|error| match error {
+            let walked = self
+                .scan()
+                .and_then(|scanned| self.mirror_files().paths(scanned, true));
+            walked.map_err(|error| match error {
                 RootStoreError::IncompleteScan => {
                     ObjectHydrateError::Strict(ObjectStoreException::new(
                         "strict hydrate (restore path): the orphan sweep requires a complete mirror scan",
@@ -1665,18 +1668,40 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.mirror_files().holds_raw(raw_relative)
     }
 
-    /// Enumerates the hydrated mirror, including folder sidecars, for Git reconciliation.
-    /// Git uses missing paths to infer deletions, so this requires a complete scan that
-    /// reached every listed key.
-    pub fn authoritative_mirror_paths(&self) -> Result<IndexSet<TreePath>, RootStoreError> {
-        let paths = self.mirror_files().paths(self.scan()?, true)?;
-        // A complete scan proves each listed key by its raw path, which can reach a file the walk
-        // skips: one behind a symlinked parent, or in the losing directory of an NFC/NFD twin pair.
+    /// The files Git's restore commit stages, as tree paths with the mirror-relative raw spelling
+    /// to read: each key of the current listing, plus unlisted files a live dirty mark protects.
+    /// Refuses without a listing, or when one of those files is missing, not regular, or behind a link.
+    pub fn reconcile_files(&self) -> Result<Vec<(TreePath, String)>, RootStoreError> {
         let current = self.shared.generation.load();
-        match current.as_ref() {
-            Some(current) if current.listed.keys().all(|path| paths.contains(path)) => Ok(paths),
-            _ => Err(RootStoreError::IncompleteScan),
+        let Some(current) = current.as_ref() else {
+            return Err(RootStoreError::IncompleteScan);
+        };
+        let mut files: Vec<_> = current
+            .listed
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.raw_relative.clone()))
+            .collect();
+        // The orphan sweep keeps these because their bucket write may not be listed yet.
+        for path in self.mirror_files().paths(self.scan()?, false)? {
+            if !current.listed.contains_key(&path)
+                && (self.shared.is_dirty)(&path)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?
+            {
+                let raw = self.shared.mirror.resolve_repo_relative_path(&path);
+                files.push((path, raw));
+            }
         }
+        let mirror_files = self.mirror_files();
+        if let Some((_, raw)) = files
+            .iter()
+            .find(|(_, raw)| !mirror_files.holds_unlinked_raw(raw))
+        {
+            tracing::warn!(
+                "restore reconcile refused: '{raw}' is not a regular file reached without a link"
+            );
+            return Err(RootStoreError::IncompleteScan);
+        }
+        Ok(files)
     }
 
     /// Streams a history bundle to the target. Only a missing bundle returns false.
@@ -2416,10 +2441,12 @@ pub(crate) mod tests {
             }
             Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
         }
-        assert!(!store.scan().unwrap().complete);
+        let scanned = store.scan().unwrap();
+        assert!(!scanned.complete);
         let error = store
-            .authoritative_mirror_paths()
-            .expect_err("incomplete mirror walk supplied authoritative paths");
+            .mirror_files()
+            .paths(scanned, true)
+            .expect_err("incomplete mirror walk supplied strict paths");
         assert!(matches!(error, RootStoreError::IncompleteScan), "{error:?}");
     }
 
@@ -2440,7 +2467,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mirror_authority_refuses_a_listed_file_behind_a_symlinked_parent() {
+    fn reconcile_files_refuse_a_listed_file_behind_a_symlinked_parent() {
         use std::os::unix::fs::symlink;
 
         let (temp, store) = mirror_store();
@@ -2450,7 +2477,7 @@ pub(crate) mod tests {
         symlink(&outside, store.shared.mirror_root.join("linked")).unwrap();
         publish_raw_files(&store, &["linked/note.md"]);
 
-        let result = store.authoritative_mirror_paths();
+        let result = store.reconcile_files();
         assert!(
             matches!(result, Err(RootStoreError::IncompleteScan)),
             "{result:?}"
@@ -2458,7 +2485,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mirror_authority_refuses_listed_files_split_across_nfc_twin_directories() {
+    fn reconcile_files_take_listed_files_split_across_nfc_twin_directories() {
         let (_temp, store) = mirror_store();
         let nfc = store.shared.mirror_root.join("caf\u{e9}");
         let nfd = store.shared.mirror_root.join("cafe\u{301}");
@@ -2475,15 +2502,23 @@ pub(crate) mod tests {
         fs::write(nfd.join("b.md"), b"b").unwrap();
         publish_raw_files(&store, &["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
 
-        let result = store.authoritative_mirror_paths();
-        assert!(
-            matches!(result, Err(RootStoreError::IncompleteScan)),
-            "{result:?}"
+        assert_eq!(
+            store.reconcile_files().unwrap(),
+            [
+                (
+                    TreePath::require("café/a.md").unwrap(),
+                    "caf\u{e9}/a.md".to_owned()
+                ),
+                (
+                    TreePath::require("café/b.md").unwrap(),
+                    "cafe\u{301}/b.md".to_owned()
+                ),
+            ]
         );
     }
 
     #[test]
-    fn mirror_authority_includes_an_undecodable_sidecar_and_excludes_a_symlink() {
+    fn mirror_walk_includes_an_undecodable_sidecar_and_excludes_a_symlink() {
         use std::os::unix::fs::symlink;
 
         let (_temp, store) = mirror_store();
@@ -2500,7 +2535,7 @@ pub(crate) mod tests {
         assert!(scanned.complete);
         assert_eq!(scanned.folders.len(), 2);
         assert!(scanned.folders.iter().all(|folder| folder.meta.is_none()));
-        let paths = store.authoritative_mirror_paths().unwrap();
+        let paths = store.mirror_files().paths(scanned, true).unwrap();
         assert_eq!(
             paths.into_iter().collect::<Vec<_>>(),
             [TreePath::require("café/_folder.yaml").unwrap()]

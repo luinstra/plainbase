@@ -14,11 +14,26 @@ use std::time::Duration;
 use indexmap::IndexSet;
 use plainbase_domain::content::{StoreRead, TreePath};
 use plainbase_domain::service::{CitationFactory, RootStoreError};
-use plainbase_objectstore::{ClientError, FETCH_PARALLELISM, ObjectHydrateError, ObjectListError};
+use plainbase_fs::IgnoreRules;
+use plainbase_objectstore::{
+    ClientError, FETCH_PARALLELISM, ObjectHydrateError, ObjectListError, ObjectMirrorFiles,
+};
 use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
 
 fn path(value: &str) -> TreePath {
     TreePath::require(value).unwrap()
+}
+
+/// The mirror walk the strict orphan sweep uses, which requires a complete scan.
+fn strict_walk(hybrid: &HybridFixture) -> Result<IndexSet<TreePath>, RootStoreError> {
+    let rules = IgnoreRules::default();
+    ObjectMirrorFiles::new(
+        &hybrid.mirror_root,
+        &hybrid.mirror,
+        &rules,
+        &*hybrid.mirror_atomics,
+    )
+    .paths(hybrid.store.scan()?, true)
 }
 
 #[test]
@@ -157,7 +172,7 @@ fn hydrates_delete_absent_phase_sweeps_an_orphaned_folder_yaml_sidecar_even_with
 }
 
 #[test]
-fn mirror_authority_includes_a_hydrated_root_sidecar() {
+fn mirror_walk_includes_a_hydrated_root_sidecar() {
     let hybrid = HybridFixture::default();
     let bytes = b"title: Root\n";
     hybrid.fake.seed("_folder.yaml", bytes);
@@ -169,7 +184,7 @@ fn mirror_authority_includes_a_hydrated_root_sidecar() {
         bytes
     );
     assert_eq!(
-        hybrid.store.authoritative_mirror_paths().unwrap(),
+        strict_walk(&hybrid).unwrap(),
         IndexSet::from([path("_folder.yaml")])
     );
 }
@@ -183,7 +198,7 @@ impl Drop for RestorePermissions<'_> {
 }
 
 #[test]
-fn mirror_authority_rejects_an_uninspectable_sidecar() {
+fn mirror_walk_rejects_an_uninspectable_sidecar() {
     let hybrid = HybridFixture::default();
     let folder = hybrid.mirror_root.join("blocked");
     let sidecar = folder.join("_folder.yaml");
@@ -200,7 +215,7 @@ fn mirror_authority_rejects_an_uninspectable_sidecar() {
     hybrid
         .hydrate(false)
         .expect("warm hydrate can skip an uninspectable sidecar");
-    let result = hybrid.store.authoritative_mirror_paths();
+    let result = strict_walk(&hybrid);
     drop(restore);
 
     assert!(sidecar.is_file());
@@ -211,7 +226,7 @@ fn mirror_authority_rejects_an_uninspectable_sidecar() {
 }
 
 #[test]
-fn mirror_authority_does_not_invent_a_lowercase_sidecar() {
+fn mirror_walk_does_not_invent_a_lowercase_sidecar() {
     let hybrid = HybridFixture::default();
     hybrid.hydrate(false).unwrap();
 
@@ -221,10 +236,7 @@ fn mirror_authority_does_not_invent_a_lowercase_sidecar() {
     fs::create_dir(hybrid.mirror_root.join("guides")).unwrap();
     fs::write(&file, bytes).unwrap();
 
-    assert_eq!(
-        hybrid.store.authoritative_mirror_paths().unwrap(),
-        IndexSet::from([path(upper)])
-    );
+    assert_eq!(strict_walk(&hybrid).unwrap(), IndexSet::from([path(upper)]));
     hybrid.fake.seed(upper, bytes);
     hybrid.hydrate(false).unwrap();
     assert_eq!(fs::read(file).unwrap(), bytes);

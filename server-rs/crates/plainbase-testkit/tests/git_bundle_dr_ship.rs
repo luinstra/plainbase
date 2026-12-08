@@ -20,6 +20,7 @@ pub mod provider;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fs;
+use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -29,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use plainbase_domain::service::{Alarm, RootStoreError};
 use plainbase_git::{
-    GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks,
+    GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks, Restored,
     SHIP_MAX_LATENCY_MILLIS, ShipDispatcher, ShipJob, ShipRejected, ShipThread,
 };
 use plainbase_testkit::ManualAlarm;
@@ -39,7 +40,7 @@ use fake_object_store::FakeObjectStore;
 use git_dr::{
     bundle_dr_for, bundle_dr_ports, path, provider_for, raw_git_command, seed_commit, temp_dir,
 };
-use git_oracle::GitOracle;
+use git_oracle::{GitOracle, OracleCommit};
 use git_repo::{DataDirHarness, executor_running, install_git, utf8};
 use hybrid_fixture::HybridFixture;
 use log_capture::{LogCapture, captured};
@@ -400,7 +401,7 @@ fn on_commit_async_returns_within_a_bound_while_repo_write_is_held() {
 }
 
 // The reconcile's remove set is the authority, never what is missing on disk. A tip file the
-// mirror still holds on disk, but that the authority leaves out (the content scan skips dot-prefixed entries), is
+// mirror still holds on disk, but that the authority leaves out (the bucket listing skips dot-prefixed keys), is
 // removed from the new tip, and the file itself is left alone.
 #[test]
 fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() {
@@ -429,9 +430,14 @@ fn reconcile_removes_a_tip_file_present_on_disk_but_absent_from_the_authority() 
     assert!(restored.is_restored());
     hybrid.hydrate(true).unwrap();
     assert!(hidden.exists());
-    let authority = hybrid.store.authoritative_mirror_paths().unwrap();
-    assert!(authority.contains(&path("keep.md")));
-    assert!(!authority.contains(&path(".hidden.md")));
+    let authority: Vec<_> = hybrid
+        .store
+        .reconcile_files()
+        .unwrap()
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(authority, [path("keep.md")]);
 
     bundle_dr.reconcile_boot_commit(&restored).unwrap();
 
@@ -469,6 +475,150 @@ fn reconcile_commits_a_root_folder_sidecar_with_invalid_utf8() {
     assert_eq!(
         oracle.blob_bytes(&head, "_folder.yaml").as_deref(),
         Some(sidecar.as_slice())
+    );
+}
+
+/// Commits `keep.md`, lists it in the bucket and owes a reconcile against that tip.
+fn owe_reconcile(
+    hybrid: &HybridFixture,
+    harness: &DataDirHarness,
+) -> (Arc<GitBundleDr<FakeObjectStore>>, Restored) {
+    let exec = GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir);
+    provider_for(exec.clone(), hybrid, &harness.git_home_dir)
+        .commit(&path("keep.md"), b"keep me", None, None)
+        .unwrap();
+    hybrid.seed_existing(&path("keep.md"), b"keep me").unwrap();
+    fs::write(&harness.sentinel_path, b"").unwrap();
+    let bundle_dr = bundle_dr_for(exec, hybrid, harness);
+    let restored = bundle_dr.restore().unwrap();
+    assert!(restored.is_restored());
+    (bundle_dr, restored)
+}
+
+/// False, after saying so, where the filesystem folds NFC and NFD names into one entry.
+fn keeps_nfc_twins_apart(dir: &Path) -> bool {
+    let probe = dir.join("nfc-probe");
+    fs::create_dir(&probe).unwrap();
+    fs::create_dir(probe.join("caf\u{e9}")).unwrap();
+    match fs::create_dir(probe.join("cafe\u{301}")) {
+        Ok(()) => true,
+        Err(error) => {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            eprintln!(
+                "skipping NFC twin assertion: this filesystem folds NFC and NFD directory names"
+            );
+            false
+        }
+    }
+}
+
+fn reconcile_head(hybrid: &HybridFixture) -> (GitOracle, OracleCommit) {
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    let head = oracle.commit("HEAD");
+    assert_eq!(head.message, b"reconcile: bucket state at boot\n");
+    (oracle, head)
+}
+
+#[test]
+fn a_stale_nfd_orphan_folder_heals_and_its_listed_nfc_twin_reaches_the_reconcile_commit() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let harness = DataDirHarness::new();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    let stale = hybrid.mirror_root.join("cafe\u{301}");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("old.md"), b"old").unwrap();
+    hybrid.fake.seed("caf\u{e9}/new.md", b"new");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    assert!(!stale.exists());
+    let (oracle, head) = reconcile_head(&hybrid);
+    assert_eq!(oracle.tree_paths(&head), ["caf\u{e9}/new.md", "keep.md"]);
+    assert_eq!(
+        oracle.blob_bytes(&head, "caf\u{e9}/new.md").as_deref(),
+        Some(b"new".as_slice())
+    );
+}
+
+#[test]
+fn a_stale_nfd_twin_never_supplies_the_bytes_of_a_listed_nfc_file() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let harness = DataDirHarness::new();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    let stale = hybrid.mirror_root.join("cafe\u{301}");
+    fs::create_dir(&stale).unwrap();
+    fs::write(stale.join("b.md"), b"stale").unwrap();
+    hybrid.fake.seed("caf\u{e9}/b.md", b"fresh");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let (oracle, head) = reconcile_head(&hybrid);
+    assert_eq!(oracle.tree_paths(&head), ["caf\u{e9}/b.md", "keep.md"]);
+    assert_eq!(
+        oracle.blob_bytes(&head, "caf\u{e9}/b.md").as_deref(),
+        Some(b"fresh".as_slice())
+    );
+}
+
+#[test]
+fn bucket_absent_nfc_twin_orphans_stay_out_of_the_reconcile_commit() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let harness = DataDirHarness::new();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    for folder in ["caf\u{e9}", "cafe\u{301}"] {
+        let dir = hybrid.mirror_root.join(folder);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("x.md"), b"orphan").unwrap();
+    }
+    hybrid.fake.seed("added.md", b"added");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let (oracle, head) = reconcile_head(&hybrid);
+    assert_eq!(oracle.tree_paths(&head), ["added.md", "keep.md"]);
+}
+
+// A live write-ahead mark keeps a file the bucket may not list yet. Git must keep it too.
+#[test]
+fn reconcile_keeps_a_dirty_marked_file_the_bucket_does_not_list() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    let draft = path("draft.md");
+    provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    )
+    .commit(&draft, b"draft", None, None)
+    .unwrap();
+    let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
+    fs::write(hybrid.mirror_root.join("draft.md"), b"draft v2").unwrap();
+    hybrid.dirty_paths.lock().unwrap().insert(draft);
+    hybrid.fake.seed("added.md", b"added");
+
+    hybrid.hydrate(true).unwrap();
+    bundle_dr.reconcile_boot_commit(&restored).unwrap();
+
+    let (oracle, head) = reconcile_head(&hybrid);
+    assert_eq!(
+        oracle.tree_paths(&head),
+        ["added.md", "draft.md", "keep.md"]
+    );
+    assert_eq!(
+        oracle.blob_bytes(&head, "draft.md").as_deref(),
+        Some(b"draft v2".as_slice())
     );
 }
 

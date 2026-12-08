@@ -210,6 +210,22 @@ impl<'a> ObjectMirrorFiles<'a> {
             .is_ok_and(|metadata| metadata.is_file()))
     }
 
+    /// Checks for a regular file at the raw location with no link below the mirror root.
+    /// Reading through a linked parent could reach a file outside the mirror.
+    #[must_use = "a missing or linked file must not be read as mirror content"]
+    pub fn holds_unlinked_raw(&self, raw_relative: &str) -> bool {
+        let mut target = self.root.to_path_buf();
+        let mut regular = false;
+        for segment in raw_relative.split('/') {
+            target.push(segment);
+            match target.symlink_metadata() {
+                Ok(metadata) if !metadata.file_type().is_symlink() => regular = metadata.is_file(),
+                _ => return false,
+            }
+        }
+        regular
+    }
+
     /// Enumerates held bucket-managed files, including metadata sidecars, in scan order.
     /// Strict callers need both the scan and sidecar discovery to be complete.
     pub fn paths(

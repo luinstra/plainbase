@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -765,13 +766,20 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
         GitPlumbing::seed_index(exec, &index_env, Some(tip))?;
         let tip_files = self.list_tip_files(tip)?;
         let mut authoritative_repo_paths = HashSet::new();
-        for path in self.ports.object_store.authoritative_mirror_paths()? {
-            let repo_relative_path = (self.ports.repo_path)(&path)?;
-            let bytes = fs::read(self.ports.mirror_root.join(&repo_relative_path))?;
+        for (path, raw) in self.ports.object_store.reconcile_files()? {
+            let target = self.ports.mirror_root.join(&raw);
+            let resolved = (self.ports.repo_path)(&path)?;
+            let repo_relative_path = if same_file(&self.ports.mirror_root.join(&resolved), &target)
+            {
+                resolved
+            } else {
+                raw
+            };
+            let bytes = fs::read(&target)?;
             GitPlumbing::stage_blob(exec, &index_env, &repo_relative_path, &bytes)?;
             authoritative_repo_paths.insert(repo_relative_path);
         }
-        // The remove set is keyed off the AUTHORITY (the mirror paths after strict hydrate), never raw disk absence:
+        // The remove set is keyed off the AUTHORITY (the bucket listing after strict hydrate), never raw disk absence:
         // a tip file absent from the authority is force-removed from the index.
         for tip_file in &tip_files {
             if !authoritative_repo_paths.contains(tip_file) {
@@ -1494,6 +1502,17 @@ fn delete_entry(path: &Path, remove_dir: fn(&Path) -> io::Result<()>) -> io::Res
     match outcome {
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
         outcome => outcome,
+    }
+}
+
+/// Whether both paths name one inode. A normalization-insensitive volume reaches one file through either NFC or NFD
+/// spelling, so spellings that differ as strings can still be the same file.
+fn same_file(candidate: &Path, target: &Path) -> bool {
+    match (candidate.symlink_metadata(), target.symlink_metadata()) {
+        (Ok(candidate), Ok(target)) => {
+            candidate.dev() == target.dev() && candidate.ino() == target.ino()
+        }
+        _ => false,
     }
 }
 

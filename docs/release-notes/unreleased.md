@@ -72,11 +72,11 @@
   pages created later at those URLs.
 - Object-store mirror scans now stay incomplete when a file cannot be inspected, preventing
   the index from retiring pages based on a partial walk.
-- Object-store restore boots abort before publishing a Git recovery commit if the mirror walk
-  is incomplete during the orphan sweep or Git reconcile. They also abort when the mirror walk
-  misses a file the bucket lists.
-- Git recovery commits preserve regular `_folder.yaml` files in the mirror, including at the
-  root and when their contents are invalid UTF-8.
+- Object-store restore boots abort if the orphan sweep's mirror walk is incomplete. Git's
+  recovery commit follows the bucket listing, and the restore aborts when a listed file is
+  missing, is not a regular file, or is reached through a link.
+- Git recovery commits include the bucket's `_folder.yaml` files, including at the root and
+  when their contents are invalid UTF-8.
 - Folder indexes keep their own address when a page owns the folder URL, and live folder URLs take
   precedence over aliases.
 - Discussion threads show the local purge label and action help when authentication is off and the
