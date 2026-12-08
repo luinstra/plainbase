@@ -351,10 +351,13 @@ describe("creation URL preview", () => {
     { name: "uses the canonical child prefix", children: [child], section: false, expected: "/docs/foo/new" },
     { name: "keeps the index segment", children: [child], section: true, expected: "/docs/foo/index" },
     { name: "approximates the prefix with only a diagram", children: [diagram], section: false, expected: "/docs/foo/new" },
-  ])("$name in a page-shadowed folder", ({ children, section, expected }) => {
+    { name: "adds the index segment before the folder exists", children: null, section: true, expected: "/docs/foo/index" },
+  ])("$name when a page owns the folder URL", ({ children, section, expected }) => {
     const root = structuredClone(tree.roots[0]);
     root.tree.children.push(
       { type: "page", id: "foo", path: "foo.md", slug: "foo", title: "Foo", url: "/docs/foo", status: "active", updated: null },
+    );
+    if (children) root.tree.children.push(
       { type: "folder", name: "foo", title: null, description: null, path: "foo", url: null,
         page_count: children.filter((node) => node.type === "page").length, children },
     );

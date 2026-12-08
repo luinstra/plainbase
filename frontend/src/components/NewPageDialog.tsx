@@ -32,9 +32,12 @@ export function creationUrlPreview(target: RootTree | null, folder: string, titl
   if (!base) return null;
   const tail = folder.slice(ancestor.length).replace(/^\//, "");
   const segments = tail ? tail.split("/").map((segment) => encodePathSegment(approxSlug(segment, "folder"))) : [];
-  if (!section) segments.push(encodePathSegment(approxSlug(titleOrSlug)));
-  else if (!tail && knownFolder?.url === null) segments.push("index");
-  return [base, ...segments].join("/");
+  const url = [base, ...segments].join("/");
+  if (!section) return `${url}/${encodePathSegment(approxSlug(titleOrSlug))}`;
+  if (!tail && knownFolder?.url === null) return `${url}/index`;
+  const parentPath = folder.slice(0, Math.max(0, folder.lastIndexOf("/")));
+  const pageOwnsUrl = folders.get(parentPath)?.children.some((node) => node.type === "page" && node.url === url);
+  return pageOwnsUrl ? `${url}/index` : url;
 }
 
 export function NewPageDialog({ root, initialFolder, onClose, canLeave }: {
