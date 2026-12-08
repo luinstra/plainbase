@@ -41,6 +41,8 @@ export DATA_DIR="$tmp/data"
 export PLAINBASE_AUTH_MODE=builtin
 export PLAINBASE_HOST=127.0.0.1
 export PLAINBASE_PORT="$PORT"
+# Public mode refuses builtin auth, so an inherited switch would abort the boot.
+unset PLAINBASE_PUBLIC
 
 step=0
 pass() { step=$((step + 1)); echo "ok $step - $1"; }
