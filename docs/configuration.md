@@ -574,8 +574,11 @@ or `proxy` authentication, object storage, and `git.enabled=true`. `serve` refus
 initial index contains no pages. `plainbase root add` and `plainbase root remove` refuse to change
 managed roots.
 
-Plainbase serves page reads, the tree, search, the reader UI and its assets, health checks (`/healthz`),
-permalinks (`/p/`), browse routes (`/browse/`), and theme assets (`/_plainbase/`). Page and asset
+Plainbase serves page reads, the tree, search, the reader UI and its assets, content assets
+(`/assets/{root}/{path}`, the indexed non-page files under a root), health checks (`/healthz`),
+permalinks (`/p/`), browse routes (`/browse/`), and theme assets (`/_plainbase/`). Page reads return
+the complete Markdown source, frontmatter included. Everything indexed under a root, including
+frontmatter and non-page files, is public. Page and asset
 writes, `/new`, `validate-links`, proposals (`/api/v1/changes`) and review (`/review`), discussions,
 MCP, history, preview, admin, authentication, session and setup routes return HTTP 404. All
 requests are anonymous. Plainbase ignores credentials, including cookies and bearer tokens.

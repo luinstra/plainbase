@@ -5,7 +5,8 @@ speaks the [Model Context Protocol](https://modelcontextprotocol.io) over Stream
 inspector, or another client supporting Streamable HTTP) connects with an app-issued `pb_` token and gets exactly **eleven tools** over the same
 guarded services as REST. Successful discussion response shapes are shared; authentication/session
 and error handling retain intentional transport differences. Agents *propose* page changes for human approval;
-authorized agents can write discussions directly.
+authorized agents can write discussions directly. In [public read-only mode](configuration.md#public-read-only-mode),
+MCP (`/api/v1/mcp`) and the proposal routes return `404`, and tokens are ignored.
 
 ## 1. Mint an agent token
 

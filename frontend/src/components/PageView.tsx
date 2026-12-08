@@ -269,7 +269,7 @@ function FolderListingGroups({ root, folder }: { root: string; folder: TreeFolde
   );
 }
 
-/** Page counts are direct; diagram counts include descendants. Collision losers remain inert. */
+/** Page counts are direct; diagram counts include descendants. Folders without a URL (collision losers, or a folder whose URL a page owns) remain inert. */
 function FolderCard({ folder }: { folder: TreeFolder }) {
   const name = folderTitle(folder);
   const diagramCount = folderDiagramCount(folder);

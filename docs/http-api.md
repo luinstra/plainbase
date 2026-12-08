@@ -1,6 +1,8 @@
 # HTTP API reference
 
-This is the concise reference for Plainbase's document HTTP surface.
+This is the concise reference for Plainbase's document HTTP surface. In
+[public read-only mode](configuration.md#public-read-only-mode), page writes, page creation and
+proposals return `404`.
 
 For a runnable search → JSON read → proposal workflow without an MCP client, see [Use Plainbase from an HTTP agent](http-agent-workflow.md).
 
