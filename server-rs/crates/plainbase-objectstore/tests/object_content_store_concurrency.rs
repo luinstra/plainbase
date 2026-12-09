@@ -19,7 +19,9 @@ use plainbase_domain::root::ObjectManifestProvider;
 use plainbase_domain::service::CitationFactory;
 use plainbase_objectstore::{FETCH_BYTE_BUDGET, ObjectFuture, ObjectIo, ObjectWatchHandle};
 use support::fake_object_store::Latch;
-use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
+use support::hybrid_fixture::{
+    CAFE_DECOMPOSED, HybridFixture, HybridFixtureOptions, keeps_nfc_twins_apart, sorted_names,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
@@ -678,6 +680,69 @@ fn sixteen_changes_fold_to_one_overflow_callback() {
         })
         .unwrap();
     assert_eq!(events, [<dyn ContentStore>::overflow()]);
+}
+
+#[test]
+fn a_save_between_a_poll_apply_and_its_scan_leaves_one_spelling_and_no_stale_base() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    hybrid.hydrate(false).unwrap();
+    // A full-budget declaration gives the folder's key a chunk of its own, applied before z.md.
+    hybrid.fake.set_declared_size_of(|key, size| {
+        Some(if key == "cafe\u{301}/a.md" {
+            FETCH_BYTE_BUDGET
+        } else {
+            size
+        })
+    });
+    hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+    hybrid.fake.seed("z.md", b"z");
+    let held = Arc::new(HeldRequest::default());
+    hybrid.fake.set_before_get({
+        let held = Arc::clone(&held);
+        move |key| {
+            if key == "z.md" {
+                held.future()
+            } else {
+                Box::pin(ready(Ok(())))
+            }
+        }
+    });
+    let page = path("caf\u{e9}/a.md");
+
+    thread::scope(|scope| {
+        let poll = scope.spawn(|| hybrid.poll_once(|_| Ok(())).unwrap());
+        let entered = held.entered.wait(FIVE_SECONDS);
+        let first = hybrid
+            .store
+            .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+        held.release();
+        assert!(entered);
+        poll.join().unwrap();
+        assert_eq!(
+            first,
+            CasResult::Written {
+                new_hash: hash(b"v2")
+            }
+        );
+    });
+
+    assert_eq!(sorted_names(&hybrid.mirror_root), [CAFE_DECOMPOSED, "z.md"]);
+    let scan = hybrid.store.scan().unwrap();
+    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
+    let second = hybrid
+        .store
+        .compare_and_swap_write(&page, &hash(b"v1"), b"v3", &hash);
+    assert!(
+        matches!(&second, CasResult::Mismatch { current_hash: Some(current), .. } if *current == hash(b"v2")),
+        "{second:?}"
+    );
+    assert_eq!(
+        hybrid.fake.current_bytes("cafe\u{301}/a.md").as_deref(),
+        Some(b"v2".as_slice())
+    );
 }
 
 #[derive(Default)]

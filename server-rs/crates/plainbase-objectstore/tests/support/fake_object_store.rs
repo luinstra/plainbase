@@ -251,6 +251,13 @@ impl FakeObjectStore {
         etag
     }
 
+    /// Seeds the bucket with a caller-chosen ETag, as a provider that reuses opaque ETags might.
+    pub fn seed_with_etag(&self, key: &str, bytes: &[u8], etag: &str) {
+        let mut object = self.new_object(bytes);
+        object.etag = etag.to_owned();
+        self.lock().objects.insert(key.to_owned(), object);
+    }
+
     pub fn current_etag(&self, key: &str) -> Option<String> {
         self.lock()
             .objects

@@ -10,7 +10,7 @@ use plainbase_domain::content::{CreateResult, TreePath};
 use plainbase_domain::principal::grant_for_tests;
 use plainbase_domain::service::{CitationFactory, RootStoreError};
 use plainbase_objectstore::ObjectStoreException;
-use support::hybrid_fixture::HybridFixture;
+use support::hybrid_fixture::{HybridFixture, folds_nfc_names, sorted_names};
 
 fn hash(bytes: &[u8]) -> String {
     CitationFactory.content_hash(bytes)
@@ -335,5 +335,283 @@ fn an_unconditional_retry_can_overwrite_an_existing_generation() {
             (Some("text/markdown".into()), None),
             (Some("text/markdown".into()), None)
         ]
+    );
+}
+
+fn assert_refused_before_put(result: CreateResult, puts: i32, hybrid: &HybridFixture) {
+    assert!(
+        matches!(
+            result,
+            CreateResult::Unreadable {
+                target_mutated: false,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(hybrid.fake.put_count(), puts);
+}
+
+fn respelled_folder_fixture() -> HybridFixture {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove("cafe\u{301}/a.md");
+    hybrid.fake.seed("caf\u{e9}/a.md", b"v1");
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    hybrid
+}
+
+#[test]
+fn a_create_after_the_bucket_respells_a_folder_never_adds_the_old_spelling() {
+    // An asset passes its parent check only through the surviving old folder.
+    let hybrid = respelled_folder_fixture();
+    let asset = "caf\u{e9}/img.png";
+    let puts = hybrid.fake.put_count();
+    let result =
+        hybrid
+            .store
+            .write_asset_exclusive(&grant_for_tests(), &path(asset), b"png", &hash);
+    if folds_nfc_names(hybrid.temp.path()) {
+        assert_eq!(result, created(b"png"), "{asset}");
+    } else {
+        assert_refused_before_put(result, puts, &hybrid);
+    }
+
+    for name in ["caf\u{e9}/new.md", "caf\u{e9}/sub/new.md"] {
+        let hybrid = respelled_folder_fixture();
+        let folds = folds_nfc_names(hybrid.temp.path());
+        let puts = hybrid.fake.put_count();
+
+        let result = hybrid.store.create_exclusive(&path(name), b"new", &hash);
+
+        let decomposed_key = format!("cafe\u{301}/{}", name.split_once('/').unwrap().1);
+        assert_eq!(hybrid.fake.current_bytes(&decomposed_key), None, "{name}");
+        if folds {
+            assert_eq!(result, created(b"new"), "{name}");
+            assert_eq!(
+                hybrid.fake.current_bytes(name).as_deref(),
+                Some(b"new".as_slice())
+            );
+            hybrid.store.scan().unwrap();
+            assert_eq!(
+                hybrid.store.read(&path(name)).unwrap().as_deref(),
+                Some(b"new".as_slice())
+            );
+        } else {
+            assert_refused_before_put(result, puts, &hybrid);
+        }
+    }
+}
+
+#[test]
+fn a_create_under_any_folder_the_bucket_spells_two_ways_refuses_before_its_put() {
+    let hybrid = HybridFixture::default();
+    for key in [
+        "caf\u{e9}/b.md",
+        "cafe\u{301}/b.md",
+        "r\u{e9}sum\u{e9}/a.md",
+        "re\u{301}sume\u{301}/c.md",
+    ] {
+        hybrid.fake.seed(key, key.as_bytes());
+    }
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let puts = hybrid.fake.put_count();
+
+    for name in ["caf\u{e9}/new.md", "r\u{e9}sum\u{e9}/new.md"] {
+        let result = hybrid.store.create_exclusive(&path(name), b"new", &hash);
+        let CreateResult::Rejected { reason } = result else {
+            panic!("expected Rejected, got {result:?}");
+        };
+        assert!(reason.contains("two ways"), "{reason}");
+        assert_eq!(hybrid.fake.put_count(), puts);
+    }
+}
+
+#[test]
+fn a_create_that_conflicts_with_a_listed_file_or_folder_refuses_before_its_put() {
+    for (listed, created_name) in [
+        ("cafe\u{301}.md/x.md", "caf\u{e9}.md"),
+        ("cafe\u{301}.md", "caf\u{e9}.md/x.md"),
+    ] {
+        let hybrid = HybridFixture::default();
+        hybrid.fake.seed(listed, b"listed");
+        hybrid.fake.fail_next_get_for(listed);
+        hybrid.hydrate(false).unwrap();
+        assert!(!hybrid.mirror_root.join("cafe\u{301}.md").exists());
+        let puts = hybrid.fake.put_count();
+
+        let result = hybrid
+            .store
+            .create_exclusive(&path(created_name), b"new", &hash);
+
+        if created_name.ends_with("/x.md") {
+            let CreateResult::Rejected { reason } = result else {
+                panic!("expected Rejected, got {result:?}");
+            };
+            assert!(reason.contains("as a file"), "{reason}");
+        } else {
+            assert_eq!(
+                result,
+                CreateResult::Exists {
+                    path: path(created_name)
+                }
+            );
+        }
+        assert_eq!(hybrid.fake.put_count(), puts);
+        assert_eq!(hybrid.fake.key_count(), 1, "{created_name}");
+    }
+}
+
+#[test]
+fn a_create_the_mirror_write_would_refuse_never_reaches_the_bucket() {
+    for name in ["a\\b/new.md", "C:/new.md"] {
+        let hybrid = HybridFixture::default();
+
+        let result = hybrid.store.create_exclusive(&path(name), b"new", &hash);
+
+        // No retry changes a lexical refusal, so it must not read as retryable.
+        let CreateResult::Rejected { reason } = result else {
+            panic!("expected Rejected, got {result:?}");
+        };
+        assert!(reason.contains("outside the mirror root"), "{reason}");
+        assert_eq!(hybrid.fake.put_count(), 0, "{name}");
+        assert_eq!(hybrid.fake.key_count(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_write_the_mirror_write_would_refuse_never_reaches_the_bucket() {
+    for name in ["a\\b/new.md", "C:/new.md"] {
+        let hybrid = HybridFixture::default();
+
+        let failure = hybrid.store.write(&path(name), b"new").unwrap_err();
+
+        assert!(
+            failure.to_string().contains("outside the mirror root"),
+            "{failure}"
+        );
+        assert_eq!(hybrid.fake.put_count(), 0, "{name}");
+        assert_eq!(hybrid.fake.head_count(), 0, "{name}");
+        assert_eq!(hybrid.fake.key_count(), 0, "{name}");
+    }
+}
+
+#[test]
+fn a_create_under_a_listed_folder_the_scan_has_not_seen_stages_the_spelling_it_wrote() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    // A failed GET leaves the listed folder out of the mirror and the scan, as a create racing a
+    // poll apply before that cycle's scan would find it.
+    hybrid.fake.fail_next_get_for("cafe\u{301}/a.md");
+    hybrid.hydrate(false).unwrap();
+
+    let result = hybrid
+        .store
+        .create_exclusive(&path("caf\u{e9}/new.md"), b"new", &hash);
+
+    assert_eq!(result, created(b"new"));
+    assert_eq!(
+        hybrid.fake.current_bytes("cafe\u{301}/new.md").as_deref(),
+        Some(b"new".as_slice())
+    );
+    assert_eq!(
+        hybrid.store.repo_relative_path(&path("caf\u{e9}/new.md")),
+        "cafe\u{301}/new.md"
+    );
+}
+
+#[test]
+fn a_create_after_the_poll_pruned_a_folder_the_scan_still_names_is_refused_before_its_put() {
+    let hybrid = HybridFixture::default();
+    let folds = folds_nfc_names(hybrid.temp.path());
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove("cafe\u{301}/a.md");
+    hybrid.fake.seed("caf\u{e9}/b.md", b"b");
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let page = path("caf\u{e9}/new.md");
+    let puts = hybrid.fake.put_count();
+    if !folds {
+        // The poll removed the old folder's last file after its scan, which still names the folder.
+        assert!(sorted_names(&hybrid.mirror_root).is_empty());
+        assert_eq!(hybrid.store.repo_relative_path(&page), "cafe\u{301}/new.md");
+    }
+
+    let result = hybrid.store.create_exclusive(&page, b"new", &hash);
+
+    if folds {
+        assert_eq!(result, created(b"new"));
+        return;
+    }
+    assert_refused_before_put(result, puts, &hybrid);
+    assert_eq!(hybrid.fake.current_bytes("caf\u{e9}/new.md"), None);
+    assert!(sorted_names(&hybrid.mirror_root).is_empty());
+}
+
+#[test]
+fn a_create_never_overwrites_a_file_in_a_listed_folder_the_scan_has_not_seen() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    hybrid.fake.fail_next_get_for("cafe\u{301}/a.md");
+    hybrid.hydrate(false).unwrap();
+    fs::create_dir(hybrid.mirror_root.join("cafe\u{301}")).unwrap();
+    fs::write(hybrid.mirror_root.join("cafe\u{301}/draft.md"), b"local").unwrap();
+    let puts = hybrid.fake.put_count();
+
+    let result = hybrid
+        .store
+        .create_exclusive(&path("caf\u{e9}/draft.md"), b"new", &hash);
+
+    assert_eq!(
+        result,
+        CreateResult::Exists {
+            path: path("caf\u{e9}/draft.md")
+        }
+    );
+    assert_eq!(hybrid.fake.put_count(), puts);
+    assert_eq!(
+        fs::read(hybrid.mirror_root.join("cafe\u{301}/draft.md")).unwrap(),
+        b"local"
+    );
+}
+
+#[test]
+fn a_create_never_overwrites_an_equivalent_file_name_in_a_listed_folder_the_scan_has_not_seen() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    hybrid.fake.fail_next_get_for("cafe\u{301}/a.md");
+    hybrid.hydrate(false).unwrap();
+    let local = hybrid
+        .mirror_root
+        .join("cafe\u{301}/re\u{301}sume\u{301}.md");
+    fs::create_dir(hybrid.mirror_root.join("cafe\u{301}")).unwrap();
+    fs::write(&local, b"local").unwrap();
+    let page = path("caf\u{e9}/r\u{e9}sum\u{e9}.md");
+    let puts = hybrid.fake.put_count();
+
+    let result = hybrid.store.create_exclusive(&page, b"new", &hash);
+
+    assert_eq!(result, CreateResult::Exists { path: page });
+    assert_eq!(hybrid.fake.put_count(), puts);
+    assert_eq!(
+        hybrid.fake.current_bytes("cafe\u{301}/r\u{e9}sum\u{e9}.md"),
+        None
+    );
+    assert_eq!(fs::read(local).unwrap(), b"local");
+}
+
+#[test]
+fn a_path_the_scan_has_seen_stages_the_scanned_spelling_even_where_the_listing_differs() {
+    let hybrid = HybridFixture::default();
+    fs::create_dir(hybrid.mirror_root.join("cafe\u{301}")).unwrap();
+    fs::write(hybrid.mirror_root.join("cafe\u{301}/old.md"), b"old").unwrap();
+    hybrid.fake.seed("caf\u{e9}/old.md", b"old");
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    assert_eq!(
+        hybrid.store.repo_relative_path(&path("caf\u{e9}/old.md")),
+        "cafe\u{301}/old.md"
     );
 }

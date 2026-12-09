@@ -174,6 +174,50 @@ pub enum ObjectHydrateError {
     Twins(#[source] ObjectStoreException),
 }
 
+/// Why a save or create must not PUT its key.
+enum KeyRefusal {
+    /// The listing holds the path as a folder.
+    Folder(String),
+    /// A listing conflict that only renaming a bucket key resolves.
+    Listing(String),
+    /// The mirror can never hold the key: it escapes the root or resolves through a link.
+    Uncontained(String),
+    /// The mirror spells the key another way, or could not check it. A later poll or a restart
+    /// clears it.
+    Mirror(String),
+}
+
+impl KeyRefusal {
+    fn reason(&self) -> &str {
+        match self {
+            Self::Folder(reason)
+            | Self::Listing(reason)
+            | Self::Uncontained(reason)
+            | Self::Mirror(reason) => reason,
+        }
+    }
+
+    fn into_reason(self) -> String {
+        match self {
+            Self::Folder(reason)
+            | Self::Listing(reason)
+            | Self::Uncontained(reason)
+            | Self::Mirror(reason) => reason,
+        }
+    }
+
+    /// Maps a refused create: a listed folder at the path exists, a listing conflict or an
+    /// uncontained key is rejected, and a mirror refusal is retryable. A parent the listing holds
+    /// as a file is therefore rejected, while the mirror gates report a file parent as existing.
+    fn into_create_result(self, path: &TreePath) -> CreateResult {
+        match self {
+            Self::Folder(_) => CreateResult::Exists { path: path.clone() },
+            Self::Listing(reason) | Self::Uncontained(reason) => CreateResult::Rejected { reason },
+            Self::Mirror(reason) => CreateResult::unreadable(reason),
+        }
+    }
+}
+
 /// Reads the durable rows and their epoch together, before a generation's first LIST page.
 pub type RowsAtStartProvider = dyn Fn() -> Result<RowsAtStart, StoreError> + Send + Sync;
 
@@ -606,7 +650,14 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         bytes: &[u8],
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> CasResult {
-        let key = self.key_of(path);
+        let key = match self.admitted_key(path, false) {
+            Ok(key) => key,
+            Err(refusal) => {
+                let reason = refusal.into_reason();
+                tracing::warn!("Refusing save of '{path}': {reason}");
+                return CasResult::unreadable(reason);
+            }
+        };
         let FetchedObject {
             bytes: current,
             etag,
@@ -634,7 +685,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             None,
         )) {
             Ok(PutOutcome::Stored(stored)) => {
-                self.finish_cas_write(path, bytes, stored.etag, hasher)
+                self.finish_cas_write(path, &key, bytes, stored.etag, hasher)
             }
             Ok(PutOutcome::PreconditionFailed { .. }) => {
                 // Both provider conflict statuses can mean another writer won. Read its bytes.
@@ -705,7 +756,16 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
     /// Writes Markdown last-writer-wins, reporting a failed mirror apply even after bucket durability.
     pub fn write(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError> {
-        let key = self.key_of(path);
+        let key = match self.admitted_key(path, true) {
+            Ok(key) => key,
+            Err(refusal) => {
+                let reason = refusal.into_reason();
+                tracing::warn!("Refusing write of '{path}': {reason}");
+                return Err(RootStoreError::Other(Box::new(ObjectStoreException::new(
+                    format!("write of '{path}' refused: {reason}"),
+                ))));
+            }
+        };
         self.audit_head(path, &key);
         // Log intent before the PUT so an adopt run's intended writes are visible if it stops.
         tracing::info!("Writing content object: {path} ({} bytes)", bytes.len());
@@ -725,7 +785,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 }
             })?;
         // The shared apply invalidates and persists before trying single-key recovery and returning.
-        if let Some(failure) = self.apply_confirmed_write(path, bytes, stored.etag) {
+        if let Some(failure) = self.apply_confirmed_write(path, &key, bytes, stored.etag) {
             return Err(RootStoreError::Other(Box::new(ObjectStoreException::new(
                 format!(
                     "write of '{path}' was durable at the bucket but the mirror write failed: {failure}"
@@ -737,10 +797,16 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
     fn resolve_cas_comparison(&self, path: &TreePath, key: &str) -> CasComparison {
         if let Some(etag) = self.shared.state.etag_of(path) {
-            match self.shared.mirror.read(path) {
-                Ok(Some(bytes)) => return CasComparison::Ready(FetchedObject { bytes, etag }),
-                Ok(None) => (),
-                Err(failure) => tracing::warn!(
+            // The cached bytes pair with the recorded ETag only when the mirror file read is the
+            // key's own spelling: a provider may reuse an opaque ETag for a respelled key.
+            let own_spelling =
+                self.shared.mirror.resolve_repo_relative_path(path) == self.raw_of(key);
+            match own_spelling.then(|| self.shared.mirror.read(path)) {
+                Some(Ok(Some(bytes))) => {
+                    return CasComparison::Ready(FetchedObject { bytes, etag });
+                }
+                Some(Ok(None)) | None => (),
+                Some(Err(failure)) => tracing::warn!(
                     error = ?failure,
                     "mirror read of '{path}' failed ({failure}); reading the bucket authority instead"
                 ),
@@ -751,7 +817,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         match self.shared.io.run(self.shared.client.get(key, None)) {
             Ok(Some(fetched)) => {
                 // Even if healing fails, the comparison can safely use the bucket's bytes.
-                self.heal_mirror(path, &fetched);
+                self.heal_mirror(path, key, &fetched);
                 CasComparison::Ready(fetched)
             }
             Ok(None) => CasComparison::Finished(CasResult::Deleted),
@@ -760,21 +826,127 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
     }
 
-    /// Resolves the bucket key from a tree path, preserving the mirror's raw names.
-    /// Fresh paths use the NFC spelling from the tree path.
+    /// The mirror-relative path Git stages for `path`: the last scan's raw names where it saw
+    /// them, otherwise the key's spelling. A page written before the scan catches up then stages
+    /// where its mirror write landed, and paths the scan has seen keep their history.
+    pub fn repo_relative_path(&self, path: &TreePath) -> String {
+        self.staged_spelling(path, &self.key_of(path))
+    }
+
+    fn staged_spelling(&self, path: &TreePath, key: &str) -> String {
+        let spelled: Vec<&str> = self.raw_of(key).split('/').collect();
+        self.shared
+            .mirror
+            .resolve_repo_relative_path_or(path, |unseen| {
+                spelled
+                    .get(unseen.segments().len() - 1)
+                    .map(|segment| (*segment).to_owned())
+            })
+    }
+
     fn key_of(&self, path: &TreePath) -> String {
-        let mut relative = self.shared.mirror.resolve_repo_relative_path(path);
-        relative.insert_str(0, &self.shared.key_prefix);
-        relative
+        self.key_in(self.shared.generation.load().as_deref(), path)
+    }
+
+    /// Spells the bucket key the way `generation` does. A listed path keeps its key. Otherwise
+    /// each folder takes its smallest listed spelling up to the first folder the listing lacks, and
+    /// the rest keeps the mirror's raw names, or NFC for fresh segments.
+    fn key_in(&self, generation: Option<&ObjectGeneration>, path: &TreePath) -> String {
+        let resolved = self.shared.mirror.resolve_repo_relative_path(path);
+        let relative = match generation {
+            None => resolved,
+            Some(generation) => match generation.listed.get(path) {
+                Some(entry) => entry.raw_relative.clone(),
+                None => {
+                    let mut folders: Vec<_> =
+                        std::iter::successors(path.parent(), TreePath::parent).collect();
+                    folders.reverse();
+                    let listed: Vec<&str> = folders
+                        .iter()
+                        .map_while(|folder| generation.spellings.get(folder)?.first())
+                        .map(String::as_str)
+                        .collect();
+                    let skip = listed.len();
+                    listed
+                        .into_iter()
+                        .chain(resolved.split('/').skip(skip))
+                        .collect::<Vec<_>>()
+                        .join("/")
+                }
+            },
+        };
+        format!("{}{relative}", self.shared.key_prefix)
+    }
+
+    /// The key a save or create may PUT, spelled and checked against one listing snapshot, before
+    /// any request. An unlisted path is refused where its key would join a split or a file/folder
+    /// conflict in the listing. Any key is refused where the mirror write would refuse it; that
+    /// write checks again at apply time. It is also refused where the last scan spells the path
+    /// another way, unless both spellings reach one entry, or one place for a missing one, as on a
+    /// folding volume: reads and Git staging would name a spelling the write did not land at. The
+    /// poll that fetches the new spelling and its scan clear the refusal. The poll keeps a page
+    /// with an unconfirmed change at its old spelling, so only a restart clears that.
+    fn admitted_key(&self, path: &TreePath, check_listing: bool) -> Result<String, KeyRefusal> {
+        let generation = self.shared.generation.load();
+        let generation = generation.as_deref();
+        let key = self.key_in(generation, path);
+        if check_listing
+            && let Some(generation) = generation
+            && !generation.listed.contains_key(path)
+        {
+            if generation.spellings.contains_key(path) {
+                return Err(KeyRefusal::Folder(format!(
+                    "the bucket holds '{path}' as a folder"
+                )));
+            }
+            for folder in std::iter::successors(path.parent(), TreePath::parent) {
+                if generation.listed.contains_key(&folder) {
+                    return Err(KeyRefusal::Listing(format!(
+                        "the bucket holds '{folder}' as a file"
+                    )));
+                }
+                if generation
+                    .spellings
+                    .get(&folder)
+                    .is_some_and(|known| known.len() > 1)
+                {
+                    return Err(KeyRefusal::Listing(format!(
+                        "the bucket spells '{folder}' two ways; rename one, then restart"
+                    )));
+                }
+            }
+        }
+        let files = self.mirror_files();
+        let raw = self.raw_of(&key);
+        files
+            .check_contained(raw)
+            .map_err(|refusal| KeyRefusal::Uncontained(refusal.to_string()))?;
+        files
+            .check_spelling(raw)
+            .map_err(|refusal| KeyRefusal::Mirror(refusal.to_string()))?;
+        let scanned = self.staged_spelling(path, &key);
+        if scanned != raw && !files.names_one_entry(&scanned, raw) {
+            return Err(KeyRefusal::Mirror(format!(
+                "the last scan spells it '{scanned}' while the bucket spells it '{raw}'; retry after the next poll, or restart if the page has an unconfirmed change"
+            )));
+        }
+        Ok(key)
     }
 
     /// Applies a confirmed bucket write to the mirror. On failure, returns the durable-write
     /// cause after invalidating the ETag and immediately trying to reconcile that key.
     #[must_use = "a confirmed write whose mirror apply failed must retain the dirty mark"]
-    fn apply_confirmed_write(&self, path: &TreePath, bytes: &[u8], etag: String) -> Option<String> {
+    fn apply_confirmed_write(
+        &self,
+        path: &TreePath,
+        key: &str,
+        bytes: &[u8],
+        etag: String,
+    ) -> Option<String> {
         let failure = {
             let _apply = self.lock_apply();
-            let result = Self::retry_mirror_write(|| self.shared.mirror.write_mirror(path, bytes));
+            let result =
+                Self::retry_mirror_write(|| self.write_mirror_raw(self.raw_of(key), bytes));
             if result.is_ok() {
                 self.shared.state.record_confirmed(path.clone(), etag);
             } else {
@@ -790,17 +962,13 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             "{cause} - '{path}' landed at the bucket but the mirror write failed; reconciling now"
         );
         // Release the apply lock before fetching. Recovery should not wait for the next poll.
-        self.reconcile_key(path);
+        self.reconcile_key(path, key);
         Some(cause)
     }
 
-    fn reconcile_key(&self, path: &TreePath) {
-        match self
-            .shared
-            .io
-            .run(self.shared.client.get(&self.key_of(path), None))
-        {
-            Ok(Some(fetched)) => self.heal_mirror(path, &fetched),
+    fn reconcile_key(&self, path: &TreePath, key: &str) {
+        match self.shared.io.run(self.shared.client.get(key, None)) {
+            Ok(Some(fetched)) => self.heal_mirror(path, key, &fetched),
             Ok(None) => (),
             Err(failure) => tracing::warn!(
                 error = ?failure,
@@ -828,15 +996,21 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 "mirror read of '{path}' failed during create pre-check ({failure}); healing from the bucket"
             ),
         }
-        self.reconcile_key(path);
+        self.reconcile_key(path, &self.key_of(path));
+    }
+
+    /// The key without the configured prefix: its raw spelling in the mirror.
+    fn raw_of<'k>(&self, key: &'k str) -> &'k str {
+        key.strip_prefix(self.shared.key_prefix.as_str())
+            .unwrap_or(key)
     }
 
     /// Heals the mirror and its ETag from bytes fetched from the bucket.
     /// A failed heal invalidates the ETag and leaves the caller free to use the fetched bytes.
     /// A later poll, hydrate or write read-back can repair the mirror again.
-    fn heal_mirror(&self, path: &TreePath, fetched: &FetchedObject) {
+    fn heal_mirror(&self, path: &TreePath, key: &str, fetched: &FetchedObject) {
         let _apply = self.lock_apply();
-        match Self::retry_mirror_write(|| self.shared.mirror.write_mirror(path, &fetched.bytes)) {
+        match Self::retry_mirror_write(|| self.write_mirror_raw(self.raw_of(key), &fetched.bytes)) {
             Ok(()) => self
                 .shared
                 .state
@@ -859,7 +1033,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> CasResult {
         match self.shared.io.run(self.shared.client.get(key, None)) {
-            Ok(Some(fetched)) => self.cas_mismatch_from_bucket(path, fetched, hasher),
+            Ok(Some(fetched)) => self.cas_mismatch_from_bucket(path, key, fetched, hasher),
             Ok(None) => CasResult::Deleted,
             // A failed read cannot change the fact that the precondition refused the write.
             Err(failure) => CasResult::unreadable(failure.to_string()),
@@ -899,10 +1073,10 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         match self.read_cas_authority(path, failure, self.shared.client.get(key, None)) {
             CasAuthorityRead::Found(fetched) if hasher(&fetched.bytes) == hasher(bytes) => {
                 // Our PUT reached the bucket. Still use the normal guarded mirror apply.
-                self.finish_cas_write(path, bytes, fetched.etag, hasher)
+                self.finish_cas_write(path, key, bytes, fetched.etag, hasher)
             }
             CasAuthorityRead::Found(fetched) => {
-                self.cas_mismatch_from_bucket(path, fetched, hasher)
+                self.cas_mismatch_from_bucket(path, key, fetched, hasher)
             }
             CasAuthorityRead::Deleted => CasResult::Deleted,
             CasAuthorityRead::Failed(outcome) => outcome,
@@ -933,10 +1107,11 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     fn cas_mismatch_from_bucket(
         &self,
         path: &TreePath,
+        key: &str,
         fetched: FetchedObject,
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> CasResult {
-        self.heal_mirror(path, &fetched);
+        self.heal_mirror(path, key, &fetched);
         CasResult::Mismatch {
             current_hash: Some(hasher(&fetched.bytes)),
             current_bytes: Some(fetched.bytes),
@@ -946,11 +1121,12 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     fn finish_cas_write(
         &self,
         path: &TreePath,
+        key: &str,
         bytes: &[u8],
         etag: String,
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> CasResult {
-        match self.apply_confirmed_write(path, bytes, etag) {
+        match self.apply_confirmed_write(path, key, bytes, etag) {
             None => CasResult::Written {
                 new_hash: hasher(bytes),
             },
@@ -968,7 +1144,23 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         hasher: &dyn Fn(&[u8]) -> String,
         content_type: Option<&str>,
     ) -> CreateResult {
-        let key = self.key_of(path);
+        let key = match self.admitted_key(path, true) {
+            Ok(key) => key,
+            Err(refusal) => {
+                tracing::warn!("Refusing create of '{path}': {}", refusal.reason());
+                return refusal.into_create_result(path);
+            }
+        };
+        // The gates looked under the scan's spelling. The write lands at the key's.
+        match self.mirror_files().holds_any_spelling(self.raw_of(&key)) {
+            Ok(false) => {}
+            Ok(true) => return CreateResult::Exists { path: path.clone() },
+            Err(error) => {
+                return CreateResult::unreadable(format!(
+                    "could not check the mirror for '{path}': {error}"
+                ));
+            }
+        }
         // The network calls use the deadline-bound runtime outside the apply lock. These writes
         // take no cancellation input, and nothing in the Rust server interrupts threads.
         match self.shared.io.run(self.shared.client.put(
@@ -978,7 +1170,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             content_type,
             None,
         )) {
-            Ok(PutOutcome::Stored(stored)) => self.finish_create(path, bytes, stored.etag, hasher),
+            Ok(PutOutcome::Stored(stored)) => {
+                self.finish_create(path, &key, bytes, stored.etag, hasher)
+            }
             Ok(PutOutcome::PreconditionFailed { .. }) => {
                 self.exists_after_refused_create(path, &key)
             }
@@ -999,7 +1193,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             .nfc_equivalent_sibling_exists(&self.shared.mirror.on_disk_target(path))
         {
             match self.shared.io.run(self.shared.client.get(key, None)) {
-                Ok(Some(fetched)) => self.heal_mirror(path, &fetched),
+                Ok(Some(fetched)) => self.heal_mirror(path, key, &fetched),
                 Ok(None) => (),
                 Err(failure) => tracing::warn!(
                     error = ?failure,
@@ -1022,10 +1216,10 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Read the authority once to distinguish our generation from absence or a competing write.
         match self.shared.io.run(self.shared.client.get(key, None)) {
             Ok(Some(fetched)) if hasher(&fetched.bytes) == hasher(bytes) => {
-                self.finish_create(path, bytes, fetched.etag, hasher)
+                self.finish_create(path, key, bytes, fetched.etag, hasher)
             }
             Ok(Some(fetched)) => {
-                self.heal_mirror(path, &fetched);
+                self.heal_mirror(path, key, &fetched);
                 CreateResult::Exists { path: path.clone() }
             }
             // The bucket has no object, so nothing landed.
@@ -1044,11 +1238,12 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     fn finish_create(
         &self,
         path: &TreePath,
+        key: &str,
         bytes: &[u8],
         etag: String,
         hasher: &dyn Fn(&[u8]) -> String,
     ) -> CreateResult {
-        match self.apply_confirmed_write(path, bytes, etag) {
+        match self.apply_confirmed_write(path, key, bytes, etag) {
             None => CreateResult::Created {
                 new_hash: hasher(bytes),
             },

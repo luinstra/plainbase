@@ -574,6 +574,32 @@ impl<'a> ObjectMirrorFiles<'a> {
         }
     }
 
+    /// Whether two raw spellings reach one entry, as both do on a folding volume: their deepest
+    /// existing ancestors, or the entries themselves, are one entry and the missing parts below
+    /// are spelled alike. False when either cannot be read.
+    #[must_use]
+    pub fn names_one_entry(&self, left: &str, right: &str) -> bool {
+        match (self.deepest_entry(left), self.deepest_entry(right)) {
+            (Some(left), Some(right)) => left == right,
+            _ => false,
+        }
+    }
+
+    /// The identity of the deepest existing entry on a raw spelling, with the part below it.
+    fn deepest_entry<'k>(&self, raw_relative: &'k str) -> Option<((u64, u64), &'k OsStr)> {
+        let relative = Path::new(raw_relative);
+        for existing in relative.ancestors() {
+            match entry_identity(&self.root.join(existing)) {
+                Ok(identity) => {
+                    return Some((identity, relative.strip_prefix(existing).ok()?.as_os_str()));
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
     /// Walks a twin member without following links and refuses anything a drop could lose.
     fn check_droppable(
         &self,
