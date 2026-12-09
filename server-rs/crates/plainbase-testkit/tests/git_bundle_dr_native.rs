@@ -92,8 +92,8 @@ impl Harness {
         let exec = GitExecutor::new(mirror_root, git_home.path());
         let locks = GitRepoLocks::default();
         let repo_path: RepoPathResolver = {
-            let mirror = Arc::clone(&mirror);
-            Arc::new(move |path| Ok(mirror.resolve_repo_relative_path(path)))
+            let store = Arc::clone(&object_store);
+            Arc::new(move |path| Ok(store.repo_relative_path(path)))
         };
         let provider = ProviderOver {
             repo_path: Some(Arc::clone(&repo_path)),

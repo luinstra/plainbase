@@ -52,8 +52,8 @@ pub fn raw_git_command(root: &Path, args: &[&OsStr]) -> Command {
 
 /// The mirror's raw-on-disk repo path resolver, as production wires it.
 pub fn mirror_repo_path(hybrid: &HybridFixture) -> RepoPathResolver {
-    let mirror = Arc::clone(&hybrid.mirror);
-    Arc::new(move |path| Ok(mirror.resolve_repo_relative_path(path)))
+    let store = Arc::clone(&hybrid.store);
+    Arc::new(move |path| Ok(store.repo_relative_path(path)))
 }
 
 /// A provider whose work tree is the hybrid mirror, with the harness identities, fixed clock and no-op maintenance and
