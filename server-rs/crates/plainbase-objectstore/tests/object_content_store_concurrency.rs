@@ -60,18 +60,24 @@ fn hybrid_content_store_trait_uses_the_configured_poll_and_shared_manifest() {
         }))
         .unwrap();
     let changed = events.recv_timeout(FIVE_SECONDS);
+    let restored = events.recv_timeout(FIVE_SECONDS);
     watch.close().unwrap();
     assert_eq!(changed.unwrap(), clean);
+    // A dirty page with no mirror file has no local bytes to protect, so the poll restores it.
+    assert_eq!(restored.unwrap(), dirty);
     assert!(events.try_recv().is_err());
 
     let manifest = manifests.latest_manifest().unwrap();
     assert_eq!(manifest.listed, [clean.clone(), dirty.clone()].into());
-    assert!(!store.scan().unwrap().complete);
+    assert!(store.scan().unwrap().complete);
     assert_eq!(
         store.read_classified(&clean).unwrap(),
         StoreRead::Bytes(b"bucket".to_vec())
     );
-    assert_eq!(store.read_classified(&dirty).unwrap(), StoreRead::NoBytes);
+    assert_eq!(
+        store.read_classified(&dirty).unwrap(),
+        StoreRead::Bytes(b"pending".to_vec())
+    );
     assert_eq!(
         store
             .compare_and_swap_write(&clean, &hash(b"bucket"), b"edited", &hash)

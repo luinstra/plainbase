@@ -11,7 +11,7 @@
 // carries compiled Unicode 16.0 data and matches Plainbase 0.7 on every scalar value and on NormalizationTest
 // 16.0. API and data crates are pinned exactly in Cargo.toml. A newer ICU4X carries newer data and moves NFC for
 // sequences that hold newly assigned marks, so moving the pin changes stored paths.
-use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
+use icu_normalizer::ComposingNormalizerBorrowed;
 
 /// NFC and NFD on the pinned Unicode 16.0 data; std has no normalizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -32,11 +32,11 @@ impl Nfc {
     }
 
     /// Returns `value` in Unicode Normalization Form D (canonical decomposition). Path code stores and
-    /// reads NFC; this exists only so the mirror's targeted stale-sibling sweep can name the ONE NFD-encoded
-    /// raw file a canonically-equivalent re-upload can leave behind, without scanning the whole directory.
-    /// Kept here so the normalizer still has exactly one call site.
+    /// reads NFC; only tests, here and in other crates, build decomposed spellings. Kept here so the
+    /// normalizer still has exactly one call site.
+    #[cfg(any(test, feature = "test-mint"))]
     pub fn decompose(value: &str) -> String {
-        DecomposingNormalizerBorrowed::new_nfd()
+        icu_normalizer::DecomposingNormalizerBorrowed::new_nfd()
             .normalize(value)
             .into_owned()
     }

@@ -1219,12 +1219,57 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         };
         let listed = &generation.listed;
         let mut pending = Vec::new();
+        // One warning per blocking mirror entry, or per blocker kind and folder, per cycle: the
+        // first key it blocks, its message, and how many.
+        let mut blocked: IndexMap<(&str, String), (&TreePath, String, usize)> = IndexMap::new();
         for (path, entry) in listed {
             // The mirror is derived state. A deleted file must be restored even if its
             // ETag stayed the same, or a rebuild could lose the page's checkpoint.
-            if before.get(path) != Some(&entry.etag) || !self.mirror_has_raw(&entry.raw_relative)? {
-                pending.push((path.clone(), entry.clone()));
+            if before.get(path) == Some(&entry.etag) && self.mirror_has_raw(&entry.raw_relative)? {
+                continue;
             }
+            // The mirror write would refuse a key it cannot contain or that the mirror already
+            // spells another way, so skip its GET. Containment comes first, so the spelling check
+            // never reads through a link. An IO error skips just this key: the poll has no IO
+            // failure.
+            let files = self.mirror_files();
+            let raw = entry.raw_relative.as_str();
+            let folder = raw.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let (blocker, message) = match files
+                .check_contained(raw)
+                .map(|()| files.other_spelling(raw))
+            {
+                Ok(Ok(None)) => {
+                    pending.push((path.clone(), entry.clone()));
+                    continue;
+                }
+                Err(refusal) => (
+                    (
+                        "contained",
+                        files.linked_parent(raw).unwrap_or(folder).to_owned(),
+                    ),
+                    refusal.to_string(),
+                ),
+                Ok(Ok(Some(existing))) => {
+                    let existing = existing.display().to_string();
+                    let message = format!("the mirror spells it '{existing}'");
+                    (("spelled", existing), message)
+                }
+                Ok(Err(error)) => (
+                    ("unchecked", folder.to_owned()),
+                    format!("its mirror spelling could not be checked ({error})"),
+                ),
+            };
+            let _apply = self.lock_apply();
+            if self.shared.state.etag_of(path).as_ref() == before.get(path) {
+                self.shared.state.invalidate(path);
+            }
+            blocked.entry(blocker).or_insert((path, message, 0)).2 += 1;
+        }
+        for (first, message, count) in blocked.into_values() {
+            tracing::warn!(
+                "poll skipped {count} key(s), starting with '{first}': {message}; retrying next cycle"
+            );
         }
 
         let mut events = Vec::new();
@@ -1319,14 +1364,19 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         let _apply = self.lock_apply();
         // A writer or healer may have advanced the ETag while GET was in flight. Look up
         // this path's dirty mark under the same lock, since it too can arrive after LIST.
+        // A dirty page keeps its local bytes under any spelling, since the write's sweep would
+        // remove an equivalent one. With no such file there are none to keep: apply, and the
+        // pipeline or the boot reconcile still owns the mark. A failed check keeps them too.
         if self.shared.state.etag_of(&path).as_ref() != before.get(&path)
-            || (self.shared.is_dirty)(&path)?
+            || ((self.shared.is_dirty)(&path)?
+                && self
+                    .mirror_files()
+                    .holds_any_spelling(&entry.raw_relative)
+                    .unwrap_or(true))
         {
             return Ok(None);
         }
-        match Self::retry_mirror_write(|| {
-            self.write_mirror_raw(&entry.raw_relative, &body.bytes, false)
-        }) {
+        match Self::retry_mirror_write(|| self.write_mirror_raw(&entry.raw_relative, &body.bytes)) {
             Ok(()) => {
                 self.shared.state.record_confirmed(path.clone(), body.etag);
                 Ok(Some(path))
@@ -1569,11 +1619,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         strict: bool,
     ) -> Result<bool, ObjectStoreException> {
         // Writes reach the bucket first, so applying its bytes cannot lose a durable edit.
-        // A mark for a write that never landed will drift-skip when reconciled. Boot scans the
-        // whole parent to catch stale NFC siblings the narrower poll sweep cannot name.
-        let result = Self::retry_mirror_write(|| {
-            self.write_mirror_raw(&entry.raw_relative, &body.bytes, true)
-        });
+        // A mark for a write that never landed will drift-skip when reconciled.
+        let result =
+            Self::retry_mirror_write(|| self.write_mirror_raw(&entry.raw_relative, &body.bytes));
         match result {
             Ok(()) => {
                 self.shared.state.record_confirmed(path, body.etag);
@@ -1611,14 +1659,8 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         Ok(generation)
     }
 
-    fn write_mirror_raw(
-        &self,
-        raw_relative: &str,
-        bytes: &[u8],
-        full_nfc_sweep: bool,
-    ) -> Result<(), MirrorWriteError> {
-        self.mirror_files()
-            .write_raw(raw_relative, bytes, full_nfc_sweep)
+    fn write_mirror_raw(&self, raw_relative: &str, bytes: &[u8]) -> Result<(), MirrorWriteError> {
+        self.mirror_files().write_raw(raw_relative, bytes)
     }
 
     #[must_use = "retain the recorded ETag when the mirror file could not be removed"]
@@ -2483,7 +2525,7 @@ pub(crate) mod tests {
         let path = TreePath::require("café.md").unwrap();
         let raw = "cafe\u{301}.md";
         let file = store.shared.mirror_root.join(raw);
-        store.mirror_files().write_raw(raw, b"body", false).unwrap();
+        store.mirror_files().write_raw(raw, b"body").unwrap();
         store
             .shared
             .state
@@ -2611,10 +2653,7 @@ pub(crate) mod tests {
     #[test]
     fn reconcile_files_refuse_listed_keys_that_name_one_file() {
         let (_temp, store) = mirror_store();
-        store
-            .mirror_files()
-            .write_raw("guide.md", b"body", false)
-            .unwrap();
+        store.mirror_files().write_raw("guide.md", b"body").unwrap();
         if !store.shared.mirror_root.join("Guide.md").exists() {
             eprintln!("skipping case alias assertion: this filesystem is case-sensitive");
             return;
@@ -2638,10 +2677,7 @@ pub(crate) mod tests {
     #[test]
     fn reconcile_files_refuse_listed_keys_hard_linked_to_one_file() {
         let (_temp, store) = mirror_store();
-        store
-            .mirror_files()
-            .write_raw("a.md", b"body", false)
-            .unwrap();
+        store.mirror_files().write_raw("a.md", b"body").unwrap();
         let root = &store.shared.mirror_root;
         fs::hard_link(root.join("a.md"), root.join("b.md")).unwrap();
         publish_raw_files(&store, &["a.md", "b.md"]);

@@ -10,6 +10,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use plainbase_domain::content::TreePath;
 use plainbase_fs::{IgnoreRules, close_file};
@@ -52,6 +53,27 @@ fn the_poll_re_derives_a_mirror_file_deleted_at_runtime_a_missing_file_is_a_diff
         hybrid.store.read(&deploy).unwrap().as_deref(),
         Some(bytes.as_slice())
     );
+}
+
+#[test]
+fn the_poll_rebuilds_a_mirror_whose_root_was_deleted_at_runtime() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("guides/deploy.md", b"deploy");
+    hybrid.fake.seed("top.md", b"top");
+    hybrid.hydrate(false).unwrap();
+    fs::remove_dir_all(&hybrid.mirror_root).unwrap();
+    let gets = hybrid.fake.get_count();
+
+    let polled = hybrid.poll_once(|_| Ok(()));
+
+    assert_eq!(hybrid.fake.get_count(), gets + 2, "{polled:?}");
+    polled.unwrap();
+    assert_eq!(
+        fs::read(hybrid.mirror_root.join("guides/deploy.md")).unwrap(),
+        b"deploy"
+    );
+    assert_eq!(fs::read(hybrid.mirror_root.join("top.md")).unwrap(), b"top");
+    assert!(hybrid.state.etag_of(&path("top.md")).is_some());
 }
 
 #[test]
@@ -509,6 +531,66 @@ fn hydrate_groups_undecodable_names_by_the_walk_key_and_removes_each_by_its_raw_
     assert_eq!(sorted_names(&hybrid.mirror_root), ["added.md"]);
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RefetchArm {
+    Ordinary,
+    Strict,
+    Dirty,
+}
+
+#[test]
+fn a_failed_refetch_leaves_a_twin_page_missing_never_stale() {
+    for arm in [RefetchArm::Ordinary, RefetchArm::Strict, RefetchArm::Dirty] {
+        let hybrid = HybridFixture::default();
+        if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+            return;
+        }
+        put(&hybrid, "caf\u{e9}/a.md", b"stale");
+        put(&hybrid, "cafe\u{301}/a.md", b"stale");
+        hybrid.fake.seed("caf\u{e9}/a.md", b"fresh");
+        hybrid.fake.fail_next_get_for("caf\u{e9}/a.md");
+        let page = path("caf\u{e9}/a.md");
+        if arm == RefetchArm::Dirty {
+            mark_dirty(&hybrid, "caf\u{e9}/a.md");
+        }
+
+        if arm == RefetchArm::Strict {
+            let failure = hybrid.hydrate(true).expect_err("a strict boot must refuse");
+            assert!(
+                matches!(failure, ObjectHydrateError::Strict(_)),
+                "{failure:?}"
+            );
+            assert_eq!(
+                failure.to_string(),
+                "strict hydrate (restore path): GET of 'caf\u{e9}/a.md' failed or 404'd while listed; the mirror would be incomplete for the boot reconcile"
+            );
+            continue;
+        }
+        hybrid.hydrate(false).unwrap();
+
+        assert!(sorted_names(&hybrid.mirror_root).is_empty(), "{arm:?}");
+        assert_no_issues(&hybrid);
+        assert_eq!(read(&hybrid, "caf\u{e9}/a.md"), None, "{arm:?}");
+        assert_eq!(hybrid.state.etag_of(&page), None);
+        if arm == RefetchArm::Dirty {
+            let mut delivered = Vec::new();
+            hybrid
+                .poll_once(|changed| {
+                    delivered.push(changed.clone());
+                    Ok(())
+                })
+                .unwrap();
+            assert_no_issues(&hybrid);
+            assert_eq!(
+                read(&hybrid, "caf\u{e9}/a.md").as_deref(),
+                Some(b"fresh".as_slice())
+            );
+            assert!(hybrid.dirty_paths.lock().unwrap().contains(&page));
+            assert_eq!(delivered, [page]);
+        }
+    }
+}
+
 #[test]
 fn a_record_for_a_file_the_collapse_removed_does_not_block_a_strict_boot() {
     let hybrid = HybridFixture::default();
@@ -637,4 +719,288 @@ fn hydrate_refuses_a_twin_it_cannot_read_and_deletes_nothing() {
         b"orphan"
     );
     assert_eq!(fs::read(sub.join("y.md")).unwrap(), b"y");
+}
+
+#[test]
+fn a_poll_never_adds_a_second_spelling_beside_a_mirror_entry() {
+    for folder_arm in [true, false] {
+        let hybrid = HybridFixture::default();
+        if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+            return;
+        }
+        let new_key = if folder_arm {
+            hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+            hybrid.hydrate(false).unwrap();
+            "caf\u{e9}/b.md"
+        } else {
+            put(&hybrid, "cafe\u{301}.md/draft.md", b"draft");
+            mark_dirty(&hybrid, "caf\u{e9}.md/draft.md");
+            hybrid.fake.seed("added.md", b"added");
+            hybrid.hydrate(false).unwrap();
+            "caf\u{e9}.md"
+        };
+        let gets = hybrid.fake.get_count();
+        hybrid.fake.seed(new_key, b"new");
+
+        hybrid.poll_once(|_| Ok(())).unwrap();
+
+        if folder_arm {
+            assert_eq!(sorted_names(&hybrid.mirror_root), [CAFE_DECOMPOSED]);
+        } else {
+            assert_eq!(
+                sorted_names(&hybrid.mirror_root),
+                ["added.md", "cafe\u{301}.md"]
+            );
+        }
+        assert_no_issues(&hybrid);
+        if folder_arm {
+            assert_eq!(
+                read(&hybrid, "caf\u{e9}/a.md").as_deref(),
+                Some(b"a".as_slice())
+            );
+        } else {
+            assert_eq!(
+                fs::read(hybrid.mirror_root.join("cafe\u{301}.md/draft.md")).unwrap(),
+                b"draft"
+            );
+        }
+        assert_eq!(hybrid.state.etag_of(&path(new_key)), None);
+        assert_eq!(hybrid.fake.get_count(), gets);
+    }
+}
+
+#[test]
+fn a_poll_keeps_a_dirty_page_whose_key_the_bucket_respelled() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    hybrid.fake.seed(NFC, b"v1");
+    hybrid.hydrate(false).unwrap();
+    write_raw(&hybrid.mirror_root.join(NFC), b"draft");
+    mark_dirty(&hybrid, NFC);
+    hybrid.fake.remove(NFC);
+    hybrid.fake.seed(NFD, b"v2");
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    assert_eq!(sorted_names(&hybrid.mirror_root), [NFC]);
+    assert_eq!(fs::read(hybrid.mirror_root.join(NFC)).unwrap(), b"draft");
+    assert_ne!(
+        hybrid.state.etag_of(&path(NFC)),
+        hybrid.fake.current_etag(NFD)
+    );
+}
+
+#[test]
+fn a_poll_apply_sweeps_every_nfc_equivalent_stale_leaf_spelling() {
+    for (stale, listed) in [
+        ("\u{e9}a\u{301}.md", "\u{e9}\u{e1}.md"),
+        ("\u{212B}.md", "\u{C5}.md"),
+    ] {
+        let hybrid = HybridFixture::default();
+        if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+            return;
+        }
+        put(&hybrid, stale, b"stale");
+        hybrid.fake.seed(listed, b"fresh");
+
+        hybrid.poll_once(|_| Ok(())).unwrap();
+
+        assert_eq!(sorted_names(&hybrid.mirror_root), [listed]);
+        assert_no_issues(&hybrid);
+        assert_eq!(read(&hybrid, listed).as_deref(), Some(b"fresh".as_slice()));
+    }
+}
+
+#[test]
+fn a_poll_skips_the_get_of_a_key_whose_mirror_spelling_it_cannot_check() {
+    let hybrid = HybridFixture::default();
+    put(&hybrid, "a.md", b"file");
+    hybrid.fake.seed("a.md", b"file");
+    hybrid.fake.seed("a.md/x.md", b"x");
+    let fetched = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&fetched);
+    hybrid
+        .fake
+        .set_on_get_key(move |key| log.lock().unwrap().push(key.to_owned()));
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    // The file `a.md` makes the check of `a.md/x.md` fail with ENOTDIR.
+    assert_eq!(*fetched.lock().unwrap(), ["a.md"]);
+    assert_eq!(hybrid.state.etag_of(&path("a.md/x.md")), None);
+    assert_eq!(fs::read(hybrid.mirror_root.join("a.md")).unwrap(), b"file");
+}
+
+#[test]
+fn a_poll_keeps_a_dirty_page_whose_folder_it_cannot_inspect() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("d/a.md", b"v1");
+    hybrid.hydrate(false).unwrap();
+    let recorded = hybrid.state.etag_of(&path("d/a.md"));
+    assert!(recorded.is_some());
+    mark_dirty(&hybrid, "d/a.md");
+    hybrid.fake.seed("d/a.md", b"v2");
+    let dir = hybrid.mirror_root.join("d");
+    let restore = RestorePermissions(&dir, fs::metadata(&dir).unwrap().permissions());
+    // Readable but not searchable, so the page cannot be checked. Lock it during the GET, after
+    // the pre-GET filter has checked the key.
+    let locked = dir.clone();
+    hybrid.fake.set_on_get_key(move |key| {
+        if key == "d/a.md" {
+            fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    });
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let bypassed = fs::symlink_metadata(dir.join("a.md")).is_ok();
+    drop(restore);
+
+    if bypassed {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+    assert_eq!(hybrid.state.etag_of(&path("d/a.md")), recorded);
+    assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"v1");
+}
+
+#[test]
+fn a_poll_keeps_a_dirty_page_beside_a_link_at_the_listed_spelling() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    put(&hybrid, NFD, b"draft");
+    symlink("elsewhere", hybrid.mirror_root.join(NFC)).unwrap();
+    mark_dirty(&hybrid, NFC);
+    hybrid.fake.seed(NFC, b"v2");
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    assert_eq!(
+        fs::read(hybrid.mirror_root.join(NFD)).ok().as_deref(),
+        Some(b"draft".as_slice())
+    );
+}
+
+#[test]
+fn a_poll_skips_the_get_of_a_key_under_a_linked_folder() {
+    let hybrid = HybridFixture::default();
+    let outside = hybrid.temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, hybrid.mirror_root.join("linked")).unwrap();
+    hybrid.fake.seed("linked/x.md", b"x");
+    let fetched = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&fetched);
+    hybrid
+        .fake
+        .set_on_get_key(move |key| log.lock().unwrap().push(key.to_owned()));
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    assert!(fetched.lock().unwrap().is_empty());
+    assert!(sorted_names(&outside).is_empty());
+}
+
+/// Collects the messages of warnings emitted on this thread.
+#[derive(Clone, Default)]
+struct Warnings(Arc<Mutex<Vec<String>>>);
+
+impl tracing::Subscriber for Warnings {
+    fn register_callsite(
+        &self,
+        _: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        // A thread-local subscriber must not let another thread's interest be cached.
+        tracing::subscriber::Interest::sometimes()
+    }
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() == tracing::Level::WARN
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message" {
+                    self.0.lock().unwrap().push(format!("{value:?}"));
+                }
+            },
+        );
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+#[test]
+fn a_poll_warns_once_for_every_key_one_respelled_folder_blocks() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove("cafe\u{301}/a.md");
+    for name in ["a.md", "b.md", "c.md"] {
+        hybrid.fake.seed(&format!("caf\u{e9}/{name}"), b"new");
+    }
+
+    let warnings = Warnings::default();
+    // Disable tracing's single-dispatch fast path, which consults the registering thread's default.
+    let _interest = tracing::Dispatch::new(warnings.clone());
+    tracing::subscriber::with_default(warnings.clone(), || {
+        hybrid.poll_once(|_| Ok(())).unwrap();
+    });
+
+    assert_eq!(
+        *warnings.0.lock().unwrap(),
+        [
+            "poll skipped 3 key(s), starting with 'caf\u{e9}/a.md': the mirror spells it 'cafe\u{301}'; retrying next cycle"
+        ]
+    );
+}
+
+#[test]
+fn a_poll_warns_once_per_linked_folder_and_once_per_folder_it_cannot_check() {
+    let hybrid = HybridFixture::default();
+    let outside = hybrid.temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, hybrid.mirror_root.join("linked")).unwrap();
+    for key in ["linked/x.md", "linked/sub/y.md"] {
+        hybrid.fake.seed(key, b"x");
+    }
+    // A file where the key needs a folder makes its spelling check fail with ENOTDIR.
+    for (file, below) in [("a.md", "a.md/x.md"), ("b.md", "b.md/y.md")] {
+        put(&hybrid, file, b"file");
+        hybrid.fake.seed(file, b"file");
+        hybrid.fake.seed(below, b"x");
+    }
+    hybrid.fake.seed("a.md/z.md", b"z");
+
+    let warnings = Warnings::default();
+    let _interest = tracing::Dispatch::new(warnings.clone());
+    tracing::subscriber::with_default(warnings.clone(), || {
+        hybrid.poll_once(|_| Ok(())).unwrap();
+    });
+
+    let mut warnings = warnings.0.lock().unwrap().clone();
+    // The scan also warns about the link itself.
+    warnings.retain(|warning| warning.starts_with("poll skipped"));
+    warnings.sort();
+    assert_eq!(warnings.len(), 3, "{warnings:#?}");
+    assert!(warnings[0].starts_with("poll skipped 1 key(s), starting with 'b.md/y.md': "));
+    assert!(
+        warnings[1].starts_with("poll skipped 2 key(s), starting with 'a.md/x.md': "),
+        "{}",
+        warnings[1]
+    );
+    assert!(
+        warnings[2].starts_with("poll skipped 2 key(s), starting with 'linked/"),
+        "{}",
+        warnings[2]
+    );
 }
