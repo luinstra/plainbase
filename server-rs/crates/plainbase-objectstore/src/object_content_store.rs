@@ -19,8 +19,8 @@ use arc_swap::ArcSwapOption;
 use indexmap::{IndexMap, IndexSet};
 use plainbase_domain::compat;
 use plainbase_domain::content::{
-    CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanResult, StoreRead,
-    TreePath, WatchCallbackResult, WatchCallbacks, WatchHandle,
+    CasResult, ContentEntry, ContentStat, ContentStore, CreateResult, ScanIssue, ScanResult,
+    StoreRead, TreePath, WatchCallbackResult, WatchCallbacks, WatchHandle,
 };
 use plainbase_domain::principal::EditGrant;
 use plainbase_domain::repository::StoreError;
@@ -39,7 +39,7 @@ use crate::{
     Cancelled, ClientError, FetchedObject, Listing, MirrorListedEntry, MirrorState,
     MirrorWriteError, ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo,
     ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException, PutCondition,
-    PutOutcome, Stored,
+    PutOutcome, Stored, TwinScan,
 };
 
 const MARKDOWN: &str = "text/markdown";
@@ -169,6 +169,9 @@ pub enum ObjectHydrateError {
     /// Restore cannot safely reconcile history with an incomplete mirror.
     #[error("{0}")]
     Strict(#[source] ObjectStoreException),
+    /// Twin spellings, in the bucket or the mirror, that hydrate cannot reconcile safely.
+    #[error("{0}")]
+    Twins(#[source] ObjectStoreException),
 }
 
 /// Reads the durable rows and their epoch together, before a generation's first LIST page.
@@ -1344,7 +1347,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     /// The first LIST doubles as the credential and transport self-check. A failed check refuses
     /// boot, with no degraded boot or trust-all retry. Restore uses strict hydration so history
     /// reconciliation cannot mistake missing mirror bytes for deletions.
-    /// Read the live dirty journal once, just before deleting bucket-absent files.
+    /// Read the live dirty journal once, just before the first mirror deletion.
     pub fn hydrate(
         &self,
         strict: bool,
@@ -1363,7 +1366,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
                 &self.shared.mirror_root,
                 || {},
             )))));
-        let before = self.shared.state.snapshot();
+        let mut before = self.shared.state.snapshot();
         let generation = self
             .list_generation(|prefix, token| {
                 self.shared
@@ -1372,6 +1375,52 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             })
             .map_err(|failure| ObjectHydrateError::List(self.boot_refusal(failure)))?;
         let listed = &generation.listed;
+        // Either spelling could serve the other's bytes, and no mirror can hold both on a
+        // folding volume. Refuse before any GET or mirror write.
+        if let Some(split) = &generation.split {
+            let prefix = &self.shared.key_prefix;
+            return Err(ObjectHydrateError::Twins(ObjectStoreException::new(
+                format!(
+                    "the bucket spells '{}' two ways ('{prefix}{}', '{prefix}{}') for different files; rename one of them, then start again",
+                    split.path, split.keys.0, split.keys.1
+                ),
+            )));
+        }
+        let dirty = dirty_paths()?;
+        // Drop every spelling of a twin so the listed paths under it refetch below.
+        let mirror_files = self.mirror_files();
+        let TwinScan {
+            groups: twins,
+            unread,
+        } = mirror_files
+            .find_twin_spellings(listed, &dirty)
+            .map_err(ObjectHydrateError::Twins)?;
+        // Retire every record a dropped spelling could vouch for, and refuse unless the state
+        // file records that, before deleting anything. A survivor of a failed deletion then
+        // refetches instead of keeping its ETag, and the orphan sweep never visits a record
+        // whose file the drop removed.
+        let dropped: Vec<_> = twins
+            .iter()
+            .filter_map(|group| TreePath::of(group.path()))
+            .collect();
+        if !dropped.is_empty() {
+            let covered = |path: &TreePath| {
+                dropped
+                    .iter()
+                    .any(|group| path.segments().starts_with(group.segments()))
+            };
+            before.retain(|path, _| !covered(path));
+            self.shared.state.invalidate_where(covered);
+            self.shared.state.try_persist().map_err(|error| {
+                ObjectHydrateError::Twins(ObjectStoreException::new(format!(
+                    "could not record that '{}' must be fetched again before dropping its twin spellings ({error}); fix the state directory, then start again",
+                    dropped[0]
+                )))
+            })?;
+        }
+        mirror_files
+            .drop_twin_spellings(&twins)
+            .map_err(ObjectHydrateError::Twins)?;
 
         // The mirror is deletable derived state. A surviving ETag cannot vouch for a missing
         // file, so refetch it even when the bucket generation hasn't changed.
@@ -1409,25 +1458,40 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             pending = deferred;
         }
 
-        let dirty = dirty_paths()?;
         // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
         // and sidecars even if their state entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
-        let orphan_paths = if strict {
-            let walked = self
-                .scan()
-                .and_then(|scanned| self.mirror_files().paths(scanned, true));
-            walked.map_err(|error| match error {
-                RootStoreError::IncompleteScan => {
-                    ObjectHydrateError::Strict(ObjectStoreException::new(
-                        "strict hydrate (restore path): the orphan sweep requires a complete mirror scan",
-                    ))
-                }
-                error => ObjectHydrateError::MirrorWalk(error),
-            })?
-        } else {
-            self.mirror_files().paths(self.scan()?, false)?
+        let walk_failure = |error| match error {
+            RootStoreError::IncompleteScan => {
+                ObjectHydrateError::Strict(ObjectStoreException::new(
+                    "strict hydrate (restore path): the orphan sweep requires a complete mirror scan",
+                ))
+            }
+            error => ObjectHydrateError::MirrorWalk(error),
         };
+        let scanned = self.scan().map_err(walk_failure)?;
+        // A twin here sits in a folder the check above could not read but the walk could: a
+        // collision, or a lone spelling only a reread of those folders finds. Refuse rather than
+        // sweep around it; the next boot drops it.
+        let late = scanned
+            .issues
+            .iter()
+            .map(|issue| match issue {
+                ScanIssue::PathCollision { path, .. } => path.to_string(),
+            })
+            .chain(mirror_files.twin_spellings_in(listed, &unread))
+            .next();
+        if let Some(path) = late {
+            return Err(ObjectHydrateError::Twins(ObjectStoreException::new(
+                format!(
+                    "the mirror spells '{path}' two ways in a folder hydrate could not read before; start again to remove the stale spelling"
+                ),
+            )));
+        }
+        let orphan_paths = self
+            .mirror_files()
+            .paths(scanned, strict)
+            .map_err(walk_failure)?;
         candidates.extend(orphan_paths);
         for path in candidates {
             // The write-ahead mark precedes the bucket write, so a live dirty mark protects a

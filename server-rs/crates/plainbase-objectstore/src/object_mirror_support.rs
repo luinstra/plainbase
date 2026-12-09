@@ -1,10 +1,12 @@
 //! Applies content changes to the local mirror and cleans up obsolete paths.
 
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use indexmap::{IndexMap, IndexSet, map::Entry as MapEntry};
 use plainbase_domain::compat;
@@ -343,6 +345,227 @@ impl<'a> ObjectMirrorFiles<'a> {
         true
     }
 
+    /// Finds every mirror entry hydrate must drop so each listed path keeps one spelling: a
+    /// directory's entries that share the scan's normalized key, and a lone entry that spells a
+    /// listed path differently from the listing. Reads raw names without following links and
+    /// changes nothing. Refuses when a group holds a link, an entry it cannot read, or a regular
+    /// file whose unlisted path is dirty, since dropping that file could lose a change. Reports
+    /// the directories it could not read for [`Self::twin_spellings_in`].
+    pub fn find_twin_spellings(
+        &self,
+        listed: &IndexMap<TreePath, MirrorListedEntry>,
+        dirty: &IndexSet<TreePath>,
+    ) -> Result<TwinScan, ObjectStoreException> {
+        let (mut groups, unread) =
+            self.walk_twin_spellings(listed, vec![(PathBuf::new(), String::new())]);
+        groups.sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
+        for group in &groups {
+            for member in &group.members {
+                self.check_droppable(member, listed, dirty)?;
+            }
+        }
+        Ok(TwinScan { groups, unread })
+    }
+
+    /// The normalized path of the first twin group in the directories
+    /// [`Self::find_twin_spellings`] could not read, read again now. Hydrate refuses such a group,
+    /// since it could not drop it in time.
+    pub fn twin_spellings_in(
+        &self,
+        listed: &IndexMap<TreePath, MirrorListedEntry>,
+        unread: &[(PathBuf, String)],
+    ) -> Option<String> {
+        if unread.is_empty() {
+            return None;
+        }
+        let (groups, _) = self.walk_twin_spellings(listed, unread.to_vec());
+        groups
+            .into_iter()
+            .map(|group| group.path)
+            .min_by(|left, right| RawByteOrder::compare(left, right))
+    }
+
+    /// Walks from each `(directory, normalized path)` start, returning the twin groups and the
+    /// directories whose entries it could not read or compare.
+    fn walk_twin_spellings(
+        &self,
+        listed: &IndexMap<TreePath, MirrorListedEntry>,
+        mut pending: Vec<(PathBuf, String)>,
+    ) -> (Vec<TwinSpellings>, Vec<(PathBuf, String)>) {
+        let mut spelled = HashMap::new();
+        for (path, entry) in listed {
+            for (spelled_path, segment) in spelled_paths(&entry.raw_relative, path) {
+                spelled.entry(spelled_path).or_insert(segment);
+            }
+        }
+        let mut groups = Vec::new();
+        let mut unread = Vec::new();
+        while let Some((dir, normalized_dir)) = pending.pop() {
+            let Ok(entries) = fs::read_dir(self.root.join(&dir))
+                .and_then(|entries| entries.collect::<io::Result<Vec<_>>>())
+            else {
+                unread.push((dir, normalized_dir));
+                continue;
+            };
+            // Group by the scan's own key, so every walk collision is a group here.
+            let mut by_key: IndexMap<String, Vec<(OsString, Option<fs::FileType>)>> =
+                IndexMap::new();
+            for entry in entries {
+                let name = entry.file_name();
+                let key = Nfc::normalize(&compat::decode_to_string(name.as_encoded_bytes()));
+                by_key
+                    .entry(key)
+                    .or_default()
+                    .push((name, entry.file_type().ok()));
+            }
+            let mut compared = true;
+            for (key, members) in by_key {
+                let normalized = if normalized_dir.is_empty() {
+                    key
+                } else {
+                    format!("{normalized_dir}/{key}")
+                };
+                let expected =
+                    TreePath::of(&normalized).and_then(|path| spelled.get(&path).copied());
+                let stale = match (members.as_slice(), expected) {
+                    ([_, _, ..], _) => Some(true),
+                    ([(name, _)], Some(spelling)) => {
+                        self.spells_another_entry(&dir, name, spelling)
+                    }
+                    _ => Some(false),
+                };
+                match stale {
+                    Some(true) => groups.push(TwinSpellings {
+                        path: normalized,
+                        members: members
+                            .into_iter()
+                            .map(|(name, _)| dir.join(name))
+                            .collect(),
+                    }),
+                    Some(false) => {
+                        let (name, file_type) = &members[0];
+                        // The mirror's own Git directory and other dot directories hold no content.
+                        if name.as_encoded_bytes().starts_with(b".") {
+                            continue;
+                        }
+                        match file_type {
+                            Some(file_type) if file_type.is_dir() => {
+                                pending.push((dir.join(name), normalized));
+                            }
+                            Some(_) => {}
+                            // It may be a directory the walk could not enter.
+                            None => compared = false,
+                        }
+                    }
+                    None => compared = false,
+                }
+            }
+            if !compared {
+                unread.push((dir, normalized_dir));
+            }
+        }
+        (groups, unread)
+    }
+
+    /// Whether the listing's spelling of a lone entry names a different entry or none at all.
+    /// On a folding volume both spellings reach the same entry. None when either cannot be read.
+    fn spells_another_entry(&self, dir: &Path, name: &OsStr, spelling: &str) -> Option<bool> {
+        if name.as_encoded_bytes() == spelling.as_bytes() {
+            return Some(false);
+        }
+        let member = entry_identity(&self.root.join(dir).join(name)).ok()?;
+        match entry_identity(&self.root.join(dir).join(spelling)) {
+            Ok(listed) => Some(listed != member),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    /// Walks a twin member without following links and refuses anything a drop could lose.
+    fn check_droppable(
+        &self,
+        member: &Path,
+        listed: &IndexMap<TreePath, MirrorListedEntry>,
+        dirty: &IndexSet<TreePath>,
+    ) -> Result<(), ObjectStoreException> {
+        let mut pending = vec![member.to_path_buf()];
+        while let Some(relative) = pending.pop() {
+            let shown = compat::decode_to_string(relative.as_os_str().as_encoded_bytes());
+            let unreadable = |error: io::Error| {
+                ObjectStoreException::new(format!(
+                    "cannot read '{shown}' in a twin spelling ({error}); fix its permissions, then start again"
+                ))
+            };
+            let absolute = self.root.join(&relative);
+            let metadata = absolute.symlink_metadata().map_err(unreadable)?;
+            if metadata.file_type().is_symlink() {
+                return Err(ObjectStoreException::new(format!(
+                    "a twin spelling holds the symbolic link '{shown}'; replace it with a real directory, then start again"
+                )));
+            }
+            if metadata.is_dir() {
+                for entry in fs::read_dir(&absolute).map_err(unreadable)? {
+                    pending.push(relative.join(entry.map_err(unreadable)?.file_name()));
+                }
+            } else if metadata.is_file()
+                && let Some(path) = TreePath::of(&shown)
+                && dirty.contains(&path)
+                && !listed.contains_key(&path)
+            {
+                return Err(ObjectStoreException::new(format!(
+                    "a twin spelling holds '{shown}', a change the bucket may not have; move it out of the mirror, then start again"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes every member of every group, continuing past a failure, and prunes empty parents.
+    /// Run [`Self::find_twin_spellings`] first: it proves no group holds a link or a change the
+    /// bucket may lack. Refuses afterwards, naming a member that could not be removed.
+    pub fn drop_twin_spellings(
+        &self,
+        groups: &[TwinSpellings],
+    ) -> Result<(), ObjectStoreException> {
+        let mut failed = None;
+        for group in groups {
+            let shown: Vec<_> = group
+                .members
+                .iter()
+                .map(|member| compat::decode_to_string(member.as_os_str().as_encoded_bytes()))
+                .collect();
+            tracing::warn!(
+                "dropping every mirror spelling of '{}' so the bucket's copy is fetched again: '{}'",
+                group.path,
+                shown.join("', '")
+            );
+            for (member, shown) in group.members.iter().zip(shown) {
+                let target = self.root.join(member);
+                let removed = match target.symlink_metadata() {
+                    // Sockets and FIFOs are unlinked without being opened.
+                    Ok(metadata) if metadata.is_dir() => fs::remove_dir_all(&target),
+                    Ok(_) => fs::remove_file(&target),
+                    Err(error) => Err(error),
+                };
+                match removed {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        tracing::warn!("could not remove twin spelling '{shown}' ({error})");
+                        failed.get_or_insert((shown, error));
+                    }
+                }
+                self.drop_empty_parents(target.parent());
+            }
+        }
+        match failed {
+            None => Ok(()),
+            Some((member, error)) => Err(ObjectStoreException::new(format!(
+                "could not remove the twin spelling '{member}' ({error}); fix its permissions, then start again"
+            ))),
+        }
+    }
+
     fn drop_empty_parents(&self, start: Option<&Path>) {
         let Some(dir) = start.and_then(|path| plainbase_fs::absolute_normalized(path).ok()) else {
             return;
@@ -361,6 +584,40 @@ impl<'a> ObjectMirrorFiles<'a> {
             }
         }
     }
+}
+
+/// What twin detection found: the groups to drop, and the `(directory, normalized path)` pairs
+/// it could not read, which hydrate reads again after its walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwinScan {
+    /// Groups in raw byte order of their normalized paths.
+    pub groups: Vec<TwinSpellings>,
+    /// Directories relative to the mirror root, with their normalized paths.
+    pub unread: Vec<(PathBuf, String)>,
+}
+
+/// Mirror entries that spell one normalized path, all of which hydrate drops and refetches.
+/// Only detection builds one, so a group handed to the drop is always one it validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwinSpellings {
+    /// The normalized mirror-relative path the members spell.
+    path: String,
+    /// Each member's raw path relative to the mirror root.
+    members: Vec<PathBuf>,
+}
+
+impl TwinSpellings {
+    /// The normalized mirror-relative path the members spell.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+}
+
+/// An entry's `(device, inode)`, without following a final link.
+fn entry_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let metadata = path.symlink_metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 fn has_folder_sidecar(dir: &Path) -> io::Result<bool> {
@@ -413,6 +670,8 @@ impl<'a> ObjectBucketLister<'a> {
         // Keep the epoch from the same boundary so a later rebind invalidates that evidence.
         let boundary = rows_at_start()?;
         let mut listed = IndexMap::new();
+        // Every eligible key, before deduplication can hide a second spelling.
+        let mut eligible = Vec::new();
         let mut token = None;
         loop {
             let page = list_page(self.key_prefix, token.as_deref())?;
@@ -425,6 +684,7 @@ impl<'a> ObjectBucketLister<'a> {
                 let Some(path) = self.mirror_files.eligible_tree_path(relative)? else {
                     continue;
                 };
+                eligible.push((relative.to_owned(), path.clone()));
                 // The path is NFC-normalized, but the raw UTF-8 spelling decides the winner
                 // and is retained for GET and mirror apply. Replacing the entry keeps its
                 // first-seen position, which determines fetch, apply and notification order.
@@ -458,13 +718,98 @@ impl<'a> ObjectBucketLister<'a> {
             }
             token = page.next_continuation_token;
         }
+        let (spellings, split) = spellings_and_split(&eligible);
+        if let Some(PathSplit { path, keys }) = &split {
+            let prefix = self.key_prefix;
+            tracing::warn!(
+                "bucket spells '{path}' two ways ('{prefix}{}', '{prefix}{}') for different files; the next start will refuse until one spelling is renamed",
+                keys.0,
+                keys.1
+            );
+        }
         Ok(ObjectGeneration {
             binding: self.binding.clone(),
             listed,
+            spellings,
+            split,
             rows_at_start: boundary.rows,
             binding_epoch: boundary.binding_epoch,
         })
     }
+}
+
+/// Each path a key spells, from its own path up to its top folder, with the raw segment it uses.
+/// The key funnel rejects empty segments, so raw and normalized segments align.
+fn spelled_paths<'a>(raw: &'a str, path: &TreePath) -> impl Iterator<Item = (TreePath, &'a str)> {
+    std::iter::successors(Some(path.clone()), TreePath::parent).zip(raw.rsplit('/'))
+}
+
+/// Records every spelling of each path and ancestor, and finds the shallowest path that keys
+/// spell two ways for different files. A path with two spellings is split exactly when the keys
+/// under it name more than one file.
+fn spellings_and_split(
+    keys: &[(String, TreePath)],
+) -> (HashMap<TreePath, Vec<String>>, Option<PathSplit>) {
+    let mut spellings: HashMap<TreePath, Vec<String>> = HashMap::new();
+    for (raw, path) in keys {
+        for (spelled, segment) in spelled_paths(raw, path) {
+            let known = spellings.entry(spelled).or_default();
+            if !known.iter().any(|spelling| spelling == segment) {
+                known.push(segment.to_owned());
+            }
+        }
+    }
+    for known in spellings.values_mut() {
+        known.sort_by(|left, right| RawByteOrder::compare(left, right));
+    }
+    // (spelling, key, file) for every key under a path with two spellings.
+    let mut under: HashMap<TreePath, Vec<(&str, &str, &TreePath)>> = HashMap::new();
+    for (raw, path) in keys {
+        for (spelled, segment) in spelled_paths(raw, path) {
+            if spellings.get(&spelled).is_some_and(|known| known.len() > 1) {
+                under.entry(spelled).or_default().push((segment, raw, path));
+            }
+        }
+    }
+    let shallowest = under
+        .iter()
+        .filter(|(_, members)| members.iter().any(|member| member.2 != members[0].2))
+        .min_by(|(left, _), (right, _)| {
+            left.segments()
+                .len()
+                .cmp(&right.segments().len())
+                .then_with(|| RawByteOrder::compare(&left.value(), &right.value()))
+        });
+    let split = shallowest.and_then(|(path, members)| {
+        let mut members = members.clone();
+        members.sort_by(|left, right| RawByteOrder::compare(left.1, right.1));
+        let known = &spellings[path];
+        let pairs = known
+            .iter()
+            .enumerate()
+            .flat_map(|(at, first)| known[at + 1..].iter().map(move |second| (first, second)));
+        // Keys are sorted, so the first match is the smallest key pair for the first spelling
+        // pair that names different files.
+        pairs
+            .flat_map(|(first, second)| {
+                let members = &members;
+                members
+                    .iter()
+                    .filter(move |left| left.0 == first)
+                    .flat_map(move |left| {
+                        members
+                            .iter()
+                            .filter(move |right| right.0 == second && right.2 != left.2)
+                            .map(move |right| (left.1, right.1))
+                    })
+            })
+            .next()
+            .map(|(first, second)| PathSplit {
+                path: path.clone(),
+                keys: (first.to_owned(), second.to_owned()),
+            })
+    });
+    (spellings, split)
 }
 
 /// A failed boundary read or LIST, with the original failure available to poll and boot.
@@ -492,6 +837,15 @@ pub struct MirrorListedEntry {
     pub declared_size: Option<i64>,
 }
 
+/// Two bucket keys that spell one normalized path differently and name different files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathSplit {
+    /// The normalized path spelled two ways.
+    pub path: TreePath,
+    /// Both keys relative to the prefix, the one under the smaller spelling first.
+    pub keys: (String, String),
+}
+
 /// The completed LIST and the durable binding boundary captured before it began.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectGeneration {
@@ -499,6 +853,10 @@ pub struct ObjectGeneration {
     pub binding: RootBinding,
     /// Eligible NFC paths in first-seen provider order, with their winning raw entries.
     pub listed: IndexMap<TreePath, MirrorListedEntry>,
+    /// Every raw spelling eligible keys give each listed path and ancestor, in raw byte order.
+    pub spellings: HashMap<TreePath, Vec<String>>,
+    /// A path that two keys spell differently for different files, which hydrate refuses.
+    pub split: Option<PathSplit>,
     /// Durable bindings observed before the first LIST request.
     pub rows_at_start: IndexSet<BindingRef>,
     /// The binding epoch from the same boundary as the rows.
@@ -709,6 +1067,7 @@ mod tests {
     use super::*;
     use crate::mirror_state::tests::Warnings;
     use crate::{Entry, Phase};
+    use plainbase_domain::content::PercentCoding;
     use plainbase_domain::page::PageId;
     use plainbase_fs::RealFileAtomics;
     use std::cell::{Cell, RefCell};
@@ -948,6 +1307,123 @@ mod tests {
                 ]
             );
         });
+    }
+
+    const CAFE_COMPOSED: &str = "caf\u{e9}";
+    const CAFE_DECOMPOSED: &str = "cafe\u{301}";
+
+    /// Lists `keys` under `prefix/` in one page and returns the generation and its warnings.
+    fn list_keys(keys: &[&str]) -> (ObjectGeneration, Vec<String>) {
+        let mut listed = None;
+        let warnings = Warnings::default();
+        with_mirror(&RealFileAtomics, |files| {
+            let binding = RootBinding::new("endpoint|bucket|prefix/");
+            let lister = ObjectBucketLister::new("prefix/", &binding, &files);
+            warnings.capture(|| {
+                listed = Some(
+                    lister
+                        .list_generation(empty_rows, |_, _| {
+                            Ok(list_page(
+                                keys.iter().map(|key| {
+                                    let wire =
+                                        PercentCoding::encode_segment(&format!("prefix/{key}"));
+                                    listed_entry(&wire, "etag", None)
+                                }),
+                                None,
+                            ))
+                        })
+                        .unwrap(),
+                );
+            });
+        });
+        let warnings = warnings.0.lock().unwrap().clone();
+        (listed.unwrap(), warnings)
+    }
+
+    fn split_of(path: &str, first: &str, second: &str) -> Option<PathSplit> {
+        Some(PathSplit {
+            path: TreePath::require(path).unwrap(),
+            keys: (first.to_owned(), second.to_owned()),
+        })
+    }
+
+    #[test]
+    fn a_listing_that_spells_one_folder_two_ways_for_different_files_is_split_and_warns() {
+        let (generation, warnings) = list_keys(&["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
+        assert_eq!(
+            generation.split,
+            split_of("caf\u{e9}", "cafe\u{301}/b.md", "caf\u{e9}/a.md")
+        );
+        assert_eq!(
+            warnings,
+            [
+                "bucket spells 'caf\u{e9}' two ways ('prefix/cafe\u{301}/b.md', 'prefix/caf\u{e9}/a.md') for different files; the next start will refuse until one spelling is renamed"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_key_cannot_hide_a_split_in_either_list_order() {
+        let mut keys = vec!["cafe\u{301}/a.md", "cafe\u{301}/b.md", "caf\u{e9}/b.md"];
+        for _ in 0..2 {
+            let (generation, _) = list_keys(&keys);
+            assert_eq!(
+                generation.split,
+                split_of("caf\u{e9}", "cafe\u{301}/a.md", "caf\u{e9}/b.md"),
+                "{keys:?}"
+            );
+            keys.reverse();
+        }
+    }
+
+    #[test]
+    fn a_split_below_the_root_names_the_inner_folder() {
+        let (generation, _) = list_keys(&["a/caf\u{e9}/x.md", "a/cafe\u{301}/y.md"]);
+        assert_eq!(
+            generation.split,
+            split_of("a/caf\u{e9}", "a/cafe\u{301}/y.md", "a/caf\u{e9}/x.md")
+        );
+    }
+
+    #[test]
+    fn one_file_under_two_spellings_is_tolerated_but_recorded() {
+        let (generation, warnings) = list_keys(&["caf\u{e9}/b.md", "cafe\u{301}/b.md"]);
+        assert_eq!(generation.split, None);
+        assert_eq!(
+            generation
+                .spellings
+                .get(&TreePath::require(CAFE_COMPOSED).unwrap()),
+            Some(&vec![CAFE_DECOMPOSED.to_owned(), CAFE_COMPOSED.to_owned()])
+        );
+        assert_eq!(
+            warnings,
+            [
+                "NFC key collision at 'caf\u{e9}/b.md': winner raw='cafe\u{301}/b.md', loser raw='caf\u{e9}/b.md'"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_split_reports_the_first_spelling_pair_that_names_different_files() {
+        let mut keys = vec!["A\u{30A}/a.md", "\u{C5}/a.md", "\u{212B}/b.md"];
+        for _ in 0..2 {
+            let (generation, _) = list_keys(&keys);
+            assert_eq!(
+                generation.split,
+                split_of("\u{C5}", "A\u{30A}/a.md", "\u{212B}/b.md"),
+                "{keys:?}"
+            );
+            keys.reverse();
+        }
+    }
+
+    #[test]
+    fn a_file_and_a_folder_spelled_differently_are_a_split() {
+        let (generation, _) = list_keys(&["caf\u{e9}.md", "cafe\u{301}.md/x.md"]);
+        assert_eq!(
+            generation.split,
+            split_of("caf\u{e9}.md", "cafe\u{301}.md/x.md", "caf\u{e9}.md")
+        );
     }
 
     #[test]

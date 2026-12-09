@@ -5,7 +5,6 @@ use std::error::Error;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
@@ -16,9 +15,13 @@ use plainbase_domain::content::{StoreRead, TreePath};
 use plainbase_domain::service::{CitationFactory, RootStoreError};
 use plainbase_fs::IgnoreRules;
 use plainbase_objectstore::{
-    ClientError, FETCH_PARALLELISM, ObjectHydrateError, ObjectListError, ObjectMirrorFiles,
+    ClientError, FETCH_PARALLELISM, MirrorState, ObjectHydrateError, ObjectListError,
+    ObjectMirrorFiles,
 };
-use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
+use support::hybrid_fixture::{
+    CAFE_COMPOSED, CAFE_DECOMPOSED, HybridFixture, HybridFixtureOptions, RestorePermissions,
+    keeps_nfc_twins_apart, sorted_names, twin_refusal,
+};
 
 fn path(value: &str) -> TreePath {
     TreePath::require(value).unwrap()
@@ -187,14 +190,6 @@ fn mirror_walk_includes_a_hydrated_root_sidecar() {
         strict_walk(&hybrid).unwrap(),
         IndexSet::from([path("_folder.yaml")])
     );
-}
-
-struct RestorePermissions<'a>(&'a Path, fs::Permissions);
-
-impl Drop for RestorePermissions<'_> {
-    fn drop(&mut self) {
-        let _ = fs::set_permissions(self.0, self.1.clone());
-    }
 }
 
 #[test]
@@ -863,4 +858,126 @@ fn a_failed_get_keeps_the_new_manifest_published_and_the_scan_incomplete() {
     assert_eq!(current.listed, HashSet::from([key.clone(), path("new.md")]));
     assert_eq!(hybrid.store.read(&key).unwrap().unwrap(), b"old bytes");
     assert!(!hybrid.store.scan().unwrap().complete);
+}
+
+#[test]
+fn a_partial_collapse_leaves_no_trusted_etag_behind() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let page = path("caf\u{e9}/a.md");
+    let etag = hybrid.fake.seed("caf\u{e9}/a.md", b"v2");
+    let composed = hybrid.mirror_root.join(CAFE_COMPOSED);
+    let decomposed = hybrid.mirror_root.join(CAFE_DECOMPOSED);
+    fs::create_dir(&composed).unwrap();
+    fs::create_dir(&decomposed).unwrap();
+    fs::write(composed.join("a.md"), b"v1").unwrap();
+    fs::write(decomposed.join("a.md"), b"v2").unwrap();
+    hybrid.state.record_confirmed(page.clone(), etag);
+    hybrid.state.persist();
+    let restore = RestorePermissions(&composed, fs::metadata(&composed).unwrap().permissions());
+    fs::set_permissions(&composed, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(composed.join("probe"), b"").is_ok() {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+
+    let message = twin_refusal(
+        hybrid
+            .hydrate(false)
+            .expect_err("a failed removal must refuse"),
+    );
+    drop(restore);
+
+    assert!(message.contains("'caf\u{e9}'"), "{message}");
+    assert!(!decomposed.exists());
+    assert_eq!(fs::read(composed.join("a.md")).unwrap(), b"v1");
+    assert_eq!(hybrid.state.etag_of(&page), None);
+    assert_eq!(
+        MirrorState::new(hybrid.state_file.clone()).etag_of(&page),
+        None
+    );
+
+    let gets = hybrid.fake.get_count();
+    hybrid.hydrate(false).unwrap();
+
+    let scan = hybrid.store.scan().unwrap();
+    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
+    assert_eq!(
+        hybrid.store.read(&page).unwrap().as_deref(),
+        Some(b"v2".as_slice())
+    );
+    assert_eq!(hybrid.fake.get_count(), gets + 1);
+    assert_eq!(sorted_names(&hybrid.mirror_root), [CAFE_COMPOSED]);
+}
+
+#[test]
+fn hydrate_refuses_a_twin_its_walk_finds_after_the_check_could_not_read_it() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let dir = hybrid.mirror_root.join("d");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("caf\u{e9}.md"), b"nfc").unwrap();
+    fs::write(dir.join("cafe\u{301}.md"), b"nfd").unwrap();
+    hybrid.fake.seed("added.md", b"added");
+    let restore = RestorePermissions(&dir, fs::metadata(&dir).unwrap().permissions());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+    let reopened = dir.clone();
+    hybrid.fake.set_on_get_key(move |key| {
+        if key == "added.md" {
+            fs::set_permissions(&reopened, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    });
+
+    let message = twin_refusal(hybrid.hydrate(false).expect_err("a late twin must refuse"));
+    drop(restore);
+
+    assert!(message.contains("'d/caf\u{e9}.md'"), "{message}");
+    assert_eq!(fs::read(dir.join("caf\u{e9}.md")).unwrap(), b"nfc");
+    assert_eq!(fs::read(dir.join("cafe\u{301}.md")).unwrap(), b"nfd");
+}
+
+#[test]
+fn hydrate_refuses_a_lone_stale_spelling_in_a_folder_the_check_could_not_read() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let dir = hybrid.mirror_root.join("p");
+    fs::create_dir_all(dir.join(CAFE_DECOMPOSED)).unwrap();
+    fs::write(dir.join(CAFE_DECOMPOSED).join("x.md"), b"stale").unwrap();
+    hybrid.fake.seed("p/caf\u{e9}/x.md", b"fresh");
+    let restore = RestorePermissions(&dir, fs::metadata(&dir).unwrap().permissions());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+    let reopened = dir.clone();
+    hybrid.fake.set_on_get_key(move |key| {
+        if key == "p/caf\u{e9}/x.md" {
+            fs::set_permissions(&reopened, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    });
+
+    let message = twin_refusal(
+        hybrid
+            .hydrate(false)
+            .expect_err("a late stale spelling must refuse"),
+    );
+    drop(restore);
+
+    assert!(message.contains("'p/caf\u{e9}'"), "{message}");
+    assert_eq!(sorted_names(&dir), [CAFE_DECOMPOSED]);
+    assert_eq!(
+        fs::read(dir.join(CAFE_DECOMPOSED).join("x.md")).unwrap(),
+        b"stale"
+    );
 }

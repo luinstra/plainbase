@@ -9,11 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use indexmap::IndexSet;
-use plainbase_domain::content::{TreePath, WatchCallbackResult, WatchCallbacks};
+use plainbase_domain::content::{ContentPathPolicy, TreePath, WatchCallbackResult, WatchCallbacks};
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::RootBinding;
 use plainbase_domain::service::RootStoreError;
-use plainbase_fs::{FileAtomics, LocalContentStore, RealFileAtomics};
+use plainbase_fs::{FileAtomics, IgnoreRules, LocalContentStore, RealFileAtomics};
 use plainbase_objectstore::{
     FETCH_BYTE_BUDGET, FETCH_PARALLELISM, MirrorState, ObjectContentStore,
     ObjectContentStoreOptions, ObjectDirtyCheck, ObjectHydrateError, ObjectIo, ObjectPollError,
@@ -38,6 +38,8 @@ pub struct HybridFixtureOptions {
     pub poll_interval: Duration,
     /// Override membership to count or fail individual path lookups.
     pub is_dirty: Option<Arc<ObjectDirtyCheck>>,
+    /// Builds the mirror and the store with these rules, as production does.
+    pub ignore_rules: Option<IgnoreRules>,
 }
 
 impl Default for HybridFixtureOptions {
@@ -53,6 +55,7 @@ impl Default for HybridFixtureOptions {
             fetch_parallelism: FETCH_PARALLELISM,
             poll_interval: Duration::from_secs(3600),
             is_dirty: None,
+            ignore_rules: None,
         }
     }
 }
@@ -98,11 +101,16 @@ impl HybridFixture {
         let mirror_atomics = options.mirror_atomics;
         let state_atomics = options.state_atomics;
         // Local writes and hybrid apply share the same mirror write fault seam.
-        let mirror = Arc::new(
-            LocalContentStore::new(mirror_root.clone())
-                .unwrap()
-                .with_atomics(mirror_atomics.clone()),
-        );
+        let mirror = match &options.ignore_rules {
+            None => LocalContentStore::new(mirror_root.clone()),
+            Some(rules) => LocalContentStore::with_options(
+                mirror_root.clone(),
+                rules.clone(),
+                &[],
+                Arc::new(ContentPathPolicy::legacy()),
+            ),
+        };
+        let mirror = Arc::new(mirror.unwrap().with_atomics(mirror_atomics.clone()));
         let state = Arc::new(MirrorState::with_atomics(
             state_file.clone(),
             state_atomics.clone(),
@@ -127,6 +135,9 @@ impl HybridFixture {
         store_options.atomics = mirror_atomics.clone();
         store_options.fetch_byte_budget = options.fetch_byte_budget;
         store_options.fetch_parallelism = options.fetch_parallelism;
+        if let Some(rules) = options.ignore_rules {
+            store_options.ignore_rules = rules;
+        }
         if let Some(rows_at_start) = options.rows_at_start {
             store_options.rows_at_start = rows_at_start;
         }
@@ -189,14 +200,70 @@ impl HybridFixture {
     }
 }
 
+pub const CAFE_COMPOSED: &str = "caf\u{e9}";
+pub const CAFE_DECOMPOSED: &str = "cafe\u{301}";
+pub const RESUME_COMPOSED: &str = "r\u{e9}sum\u{e9}";
+pub const RESUME_DECOMPOSED: &str = "re\u{301}sume\u{301}";
+
+/// Restores a path's permissions when dropped, so a failing test leaves a removable tree.
+pub struct RestorePermissions<'a>(pub &'a Path, pub fs::Permissions);
+
+impl Drop for RestorePermissions<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, self.1.clone());
+    }
+}
+
+/// The message of a twin refusal. Any other hydrate failure panics.
+pub fn twin_refusal(failure: ObjectHydrateError) -> String {
+    let ObjectHydrateError::Twins(refusal) = failure else {
+        panic!("expected a twin refusal, got {failure:?}");
+    };
+    refusal.to_string()
+}
+
+/// Whether the filesystem folds NFC and NFD names into one entry.
+pub fn folds_nfc_names(dir: &Path) -> bool {
+    let probe = dir.join("nfc-probe");
+    fs::create_dir(&probe).unwrap();
+    fs::create_dir(probe.join(CAFE_COMPOSED)).unwrap();
+    match fs::create_dir(probe.join(CAFE_DECOMPOSED)) {
+        Ok(()) => false,
+        Err(error) => {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            true
+        }
+    }
+}
+
+/// False, after saying so, where the filesystem folds NFC and NFD names into one entry.
+pub fn keeps_nfc_twins_apart(dir: &Path) -> bool {
+    let folds = folds_nfc_names(dir);
+    if folds {
+        eprintln!("skipping NFC twin assertion: this filesystem folds NFC and NFD names");
+    }
+    !folds
+}
+
+/// The entries of `dir`, lossily decoded, in byte order.
+pub fn sorted_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 type Fail = dyn Fn() -> bool + Send + Sync;
 type FailForTarget = dyn Fn(&Path) -> bool + Send + Sync;
 
-/// Injects atomic and copy failures without changing the operations that succeed.
+/// Injects atomic, copy and sync failures without changing the operations that succeed.
 pub struct FailableFileAtomics {
     delegate: Arc<dyn FileAtomics>,
     should_fail: Mutex<Option<Arc<Fail>>>,
     should_fail_for_target: Mutex<Option<Arc<FailForTarget>>>,
+    should_fail_fsync: Mutex<Option<Arc<FailForTarget>>>,
     /// Exercises the fallback on a filesystem where atomic rename is unavailable.
     pub atomic_move_unsupported: AtomicBool,
     pub copy_replace_calls: AtomicI32,
@@ -221,6 +288,7 @@ impl FailableFileAtomics {
             delegate,
             should_fail: Mutex::default(),
             should_fail_for_target: Mutex::default(),
+            should_fail_fsync: Mutex::default(),
             atomic_move_unsupported: AtomicBool::default(),
             copy_replace_calls: AtomicI32::default(),
         }
@@ -236,6 +304,11 @@ impl FailableFileAtomics {
         predicate: impl Fn(&Path) -> bool + Send + Sync + 'static,
     ) {
         *self.should_fail_for_target.lock().unwrap() = Some(Arc::new(predicate));
+    }
+
+    /// Fails each sync of a path the predicate selects. Moves and copies are unaffected.
+    pub fn fail_fsync_of(&self, predicate: impl Fn(&Path) -> bool + Send + Sync + 'static) {
+        *self.should_fail_fsync.lock().unwrap() = Some(Arc::new(predicate));
     }
 
     /// Lets a later reconcile heal an initially failed write.
@@ -294,6 +367,10 @@ impl FileAtomics for FailableFileAtomics {
     }
 
     fn fsync(&self, path: &Path) -> io::Result<()> {
+        let should_fail = self.should_fail_fsync.lock().unwrap().clone();
+        if should_fail.is_some_and(|predicate| predicate(path)) {
+            return Err(io::Error::other("simulated fsync failure"));
+        }
         self.delegate.fsync(path)
     }
 }
