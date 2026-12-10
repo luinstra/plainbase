@@ -651,8 +651,13 @@ fn a_commit_under_a_listed_folder_the_scan_has_not_seen_stages_the_listing_spell
 }
 
 /// Commits `tip` files Git-only, so the mirror starts without them as after a lost mirror, lists
-/// `listed` in the bucket and returns the reconcile commit's tree.
-fn reconcile_tree_after_lost_mirror(tip: &[&str], listed: &[&str]) -> Vec<String> {
+/// `listed` in the bucket and returns the reconcile commit's tree. With `mirror_keeps_tip`, the
+/// mirror holds the tip files instead, as stale entries a previous boot left behind.
+fn reconcile_tree_after_restore(
+    tip: &[&str],
+    listed: &[&str],
+    mirror_keeps_tip: bool,
+) -> Vec<String> {
     let hybrid = HybridFixture::default();
     let harness = DataDirHarness::new();
     let provider = provider_for(
@@ -665,7 +670,13 @@ fn reconcile_tree_after_lost_mirror(tip: &[&str], listed: &[&str]) -> Vec<String
     }
     let (bundle_dr, restored) = owe_reconcile(&hybrid, &harness);
     for name in tip {
-        assert!(!hybrid.mirror_root.join(name).exists());
+        let file = hybrid.mirror_root.join(name);
+        if mirror_keeps_tip {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"tip").unwrap();
+        } else {
+            assert!(!file.exists());
+        }
     }
     for name in listed {
         hybrid.fake.seed(name, b"listed");
@@ -681,7 +692,7 @@ fn reconcile_tree_after_lost_mirror(tip: &[&str], listed: &[&str]) -> Vec<String
 #[test]
 fn reconcile_replaces_a_tip_file_with_a_listed_folder_of_the_same_name() {
     assert_eq!(
-        reconcile_tree_after_lost_mirror(&["img.png"], &["img.png/x.md"]),
+        reconcile_tree_after_restore(&["img.png"], &["img.png/x.md"], false),
         ["img.png/x.md", "keep.md"]
     );
 }
@@ -689,7 +700,23 @@ fn reconcile_replaces_a_tip_file_with_a_listed_folder_of_the_same_name() {
 #[test]
 fn reconcile_replaces_a_tip_folder_with_a_listed_file_of_the_same_name() {
     assert_eq!(
-        reconcile_tree_after_lost_mirror(&["docs/x.md"], &["docs"]),
+        reconcile_tree_after_restore(&["docs/x.md"], &["docs"], false),
+        ["docs", "keep.md"]
+    );
+}
+
+#[test]
+fn restore_replaces_a_stale_mirror_file_with_a_listed_folder_of_the_same_name() {
+    assert_eq!(
+        reconcile_tree_after_restore(&["img.png"], &["img.png/x.md"], true),
+        ["img.png/x.md", "keep.md"]
+    );
+}
+
+#[test]
+fn restore_replaces_a_stale_mirror_folder_with_a_listed_file_of_the_same_name() {
+    assert_eq!(
+        reconcile_tree_after_restore(&["docs/x.md"], &["docs"], true),
         ["docs", "keep.md"]
     );
 }

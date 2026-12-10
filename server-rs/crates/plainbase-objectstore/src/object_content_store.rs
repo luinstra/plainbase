@@ -169,7 +169,8 @@ pub enum ObjectHydrateError {
     /// Restore cannot safely reconcile history with an incomplete mirror.
     #[error("{0}")]
     Strict(#[source] ObjectStoreException),
-    /// Twin spellings, in the bucket or the mirror, that hydrate cannot reconcile safely.
+    /// Twin spellings in the bucket, or mirror entries (twin spellings, or a file or folder of
+    /// the wrong kind at a listed path) that hydrate cannot replace safely.
     #[error("{0}")]
     Twins(#[source] ObjectStoreException),
 }
@@ -1660,8 +1661,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
         let dirty = dirty_paths()?;
         // Drop the spellings of a twin the listing does not use, keeping the one it spells
-        // exactly, so the listed paths under it refetch below. Only a strict boot refuses a
-        // dirty file in the kept spelling; an ordinary boot keeps it, as it would with no twin.
+        // exactly, and every entry of the wrong kind, so the listed paths at or under it refetch
+        // below. Only a strict boot refuses a dirty file in the kept spelling; an ordinary boot
+        // keeps it, as it would with no twin.
         let mirror_files = self.mirror_files();
         let TwinScan {
             groups: twins,
@@ -1669,7 +1671,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         } = mirror_files
             .find_twin_spellings(listed, &dirty, strict)
             .map_err(ObjectHydrateError::Twins)?;
-        // Retire every record under a twin, the kept spelling's included, since a kept file may
+        // Retire every record under a group, a kept spelling's included, since a kept file may
         // carry the other spelling's ETag, and refuse unless the state file records that, before
         // deleting anything. A survivor of a failed deletion then refetches instead of keeping
         // its ETag, and the orphan sweep never visits a record whose file the drop removed.
@@ -1687,7 +1689,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             self.shared.state.invalidate_where(covered);
             self.shared.state.try_persist().map_err(|error| {
                 ObjectHydrateError::Twins(ObjectStoreException::new(format!(
-                    "could not record that '{}' must be fetched again before dropping its twin spellings ({error}); fix the state directory, then start again",
+                    "could not record that '{}' must be fetched again before dropping its mirror entries ({error}); fix the state directory, then start again",
                     dropped[0]
                 )))
             })?;
@@ -1732,8 +1734,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             pending = deferred;
         }
 
-        // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
-        // and sidecars even if their state entries were lost.
+        // Keep the first occurrence from the state snapshot, which holds no record under a
+        // dropped entry, then visit orphaned mirror files and sidecars even if their state
+        // entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
         let walk_failure = |error| match error {
             RootStoreError::IncompleteScan => {
@@ -1744,9 +1747,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             error => ObjectHydrateError::MirrorWalk(error),
         };
         let scanned = self.scan().map_err(walk_failure)?;
-        // A twin here sits in a folder the check above could not read but the walk could: a
-        // collision, or a lone spelling only a reread of those folders finds. Refuse rather than
-        // sweep around it; the next boot drops it.
+        // A group here sits in a folder the check above could not read but the walk could: a
+        // collision, or a lone spelling or entry of the wrong kind only a reread of those folders
+        // finds. Refuse rather than sweep around it; the next boot drops it.
         let late = scanned
             .issues
             .iter()
@@ -1758,7 +1761,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         if let Some(path) = late {
             return Err(ObjectHydrateError::Twins(ObjectStoreException::new(
                 format!(
-                    "the mirror spells '{path}' two ways in a folder hydrate could not read before; start again to remove the stale spelling"
+                    "the mirror holds a stale entry at '{path}' in a folder hydrate could not read before; start again to remove it"
                 ),
             )));
         }
@@ -1771,6 +1774,12 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             // The write-ahead mark precedes the bucket write, so a live dirty mark protects a
             // file whose durable write may not be visible to this LIST yet.
             if listed.contains_key(&path) || dirty.contains(&path) {
+                continue;
+            }
+            // A record from when this path was a file, now a real folder the listing fills: the
+            // fetch above may just have created it. Forget the record and keep the folder.
+            if generation.spellings.contains_key(&path) && mirror_files.holds_folder(&path) {
+                self.shared.state.invalidate(&path);
                 continue;
             }
             if self.delete_mirror_file(&path) {
