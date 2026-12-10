@@ -833,6 +833,39 @@ fn entry_identity(path: &Path) -> io::Result<(u64, u64)> {
     Ok((metadata.dev(), metadata.ino()))
 }
 
+/// Logs a warning when the mirror root's volume folds case. Case-only name clashes are not
+/// supported there. Never fails: a probe failure is logged too.
+pub(crate) fn warn_if_mirror_folds_case(root: &Path) {
+    match folds_case(root) {
+        Ok(false) => {}
+        Ok(true) => tracing::warn!(
+            "the mirror at '{}' is on a case-insensitive volume; case-only name clashes (such as 'Guide.md' and 'guide.md') are unsupported there. Keep DATA_DIR on a case-sensitive volume",
+            root.display()
+        ),
+        Err(error) => tracing::warn!(
+            "could not check whether the mirror at '{}' is on a case-insensitive volume ({error})",
+            root.display()
+        ),
+    }
+}
+
+/// Whether a lowercased name reaches the same entry as its mixed-case original in `root`.
+fn folds_case(root: &Path) -> io::Result<bool> {
+    // The uppercase prefix keeps the name mixed-case whatever the random suffix is, and the dot
+    // keeps a crash leftover out of scans. The file is removed on drop.
+    let probe = tempfile::Builder::new()
+        .prefix(".pbCaseProbe")
+        .tempfile_in(root)?;
+    let Some(name) = probe.path().file_name() else {
+        return Ok(false);
+    };
+    match entry_identity(&root.join(name.to_ascii_lowercase())) {
+        Ok(lowered) => Ok(lowered == entry_identity(probe.path())?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn has_folder_sidecar(dir: &Path) -> io::Result<bool> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -2161,6 +2194,21 @@ mod tests {
             assert_eq!(fs::read(outside.join("note.md")).unwrap(), b"outside");
             assert!(link.is_symlink());
         });
+    }
+
+    #[test]
+    fn the_case_probe_warns_once_and_returns_when_it_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // A regular file as the root makes the probe's temp file fail with ENOTDIR, even for root.
+        let root = dir.path().join("not-a-directory");
+        fs::write(&root, b"file").unwrap();
+
+        let warnings = Warnings::default();
+        warnings.capture(|| warn_if_mirror_folds_case(&root));
+
+        let warnings = warnings.0.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("could not check"), "{}", warnings[0]);
     }
 
     #[test]

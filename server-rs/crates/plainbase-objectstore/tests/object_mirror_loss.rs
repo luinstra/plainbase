@@ -1562,3 +1562,31 @@ fn warm_hydrate_keeps_a_record_under_a_linked_folder() {
     assert_eq!(sorted_names(&outside), ["b"]);
     assert!(sorted_names(&outside.join("b")).is_empty());
 }
+
+#[test]
+fn hydrate_warns_when_the_mirror_volume_folds_case() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    // Decide independently of the probe whether this volume folds case.
+    write_raw(&hybrid.temp.path().join("Case-Oracle"), b"");
+    let folds = hybrid.temp.path().join("case-oracle").try_exists().unwrap();
+    println!("mirror volume folds case: {folds}");
+
+    let warnings = Warnings::default();
+    let _interest = tracing::Dispatch::new(warnings.clone());
+    tracing::subscriber::with_default(warnings.clone(), || {
+        hybrid.hydrate(false).unwrap();
+    });
+
+    let warnings = warnings.0.lock().unwrap().clone();
+    if folds {
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("case-insensitive") && warnings[0].contains("DATA_DIR"),
+            "{}",
+            warnings[0]
+        );
+    } else {
+        assert!(warnings.is_empty(), "{warnings:#?}");
+    }
+}

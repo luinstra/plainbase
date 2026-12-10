@@ -39,7 +39,7 @@ use crate::{
     Cancelled, ClientError, FetchedObject, Listing, MirrorListedEntry, MirrorState,
     MirrorWriteError, ObjectBucketLister, ObjectGeneration, ObjectHistoryBundleStore, ObjectIo,
     ObjectListError, ObjectMirrorFiles, ObjectStoreClient, ObjectStoreException, PutCondition,
-    PutOutcome, Stored, TwinScan,
+    PutOutcome, Stored, TwinScan, warn_if_mirror_folds_case,
 };
 
 const MARKDOWN: &str = "text/markdown";
@@ -1632,6 +1632,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Keep directory creation out of construction so preview never creates a mirror.
         fs::create_dir_all(&self.shared.mirror_root)
             .map_err(|source| mirror_directory_failure(&self.shared.mirror_root, source))?;
+        warn_if_mirror_folds_case(&self.shared.mirror_root);
         // Each hydrate binds liveness to the tree it is about to fill.
         self.shared
             .mirror_probe

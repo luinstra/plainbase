@@ -930,6 +930,13 @@ again. A bucket that lists both `docs` and `docs/x.md` still refuses restore boo
 A running server's poll does not do this replacement, so a stale folder holding a hidden entry
 blocks the listed file until the next start.
 
+<a id="case-only-clashes"></a>
+
+**Case-only clashes.** On a case-insensitive volume, such as a default macOS APFS volume, case-only
+name clashes (such as `Guide.md` and `guide.md`) are unsupported, and hydrate can delete or refuse
+such files. Every object-storage start logs a warning when `DATA_DIR/mirror` is on such a volume.
+Keep `DATA_DIR` on a case-sensitive volume.
+
 <a id="respelled-folders-on-linux"></a>
 
 **Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a
@@ -961,11 +968,11 @@ outright. An incomplete mirror walk during the strict hydrate orphan sweep also 
 recovery commit follows the bucket listing, plus unlisted files an interrupted save still protects, and
 the restore refuses when the mirror holds a symbolic link, when one of those files is missing, is not a
 regular file, or is reached through a link, or when two of them name one mirror file (for example
-`Guide.md` and `guide.md` on a case-insensitive volume). A persistent failure, such as an inaccessible
-bucket object, aborts every restart. With Plainbase stopped and a complete local `.git`, remove
-`DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the pending reconcile
-commit. The bucket remains authoritative for current content. The hatch does not bypass the
-[spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too, or the
+`Guide.md` and `guide.md` on a [case-insensitive volume](#case-only-clashes)). A persistent failure,
+such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete
+local `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops
+the pending reconcile commit. The bucket remains authoritative for current content. The hatch does
+not bypass the [spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too, or the
 [stale file and folder refusals](#stale-files-and-folders).
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
