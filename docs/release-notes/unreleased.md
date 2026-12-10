@@ -29,6 +29,13 @@
     its content back through Plainbase: the moved edit is in neither the bucket nor the mirror.
   - For permissions, fix them and start again.
   - For a link, replace links in `DATA_DIR/mirror` with real directories, as above.
+- **On every filesystem, object-store boots, restores and the offline commands that hydrate the
+  mirror also refuse** to replace a mirror file where the bucket lists a folder of that name, or a
+  mirror folder where it lists a file, when that entry is or holds an unlisted file with an
+  unconfirmed change, when it holds a symbolic link, when it cannot be read or removed, when the
+  boot cannot record that the listed pages must be fetched again, or when such an entry turns up in
+  a folder the boot could not read before. The remedies are the same as for twin spellings above.
+  These refusals apply to ordinary and offline starts too.
 
 ## Added
 
@@ -62,6 +69,9 @@
   dot-prefixed entries inside a twin spelling hydrate removes** along with its other entries.
   Hydrate skips such keys
   when it lists the bucket, so they are not fetched again.
+- **On every filesystem, object-store boots delete ignored and dot-prefixed entries inside a stale
+  mirror folder** where the bucket now lists a file of the same name. These local-only files used
+  to survive ordinary boots.
 - **Object-store mirror writes and deletes refuse a key under a symlinked mirror directory**,
   including the writes that apply a save or heal the mirror from the bucket. Such a key no longer
   counts as held by the mirror, and a strict restore boot aborts on it.
@@ -140,6 +150,14 @@
   respell no longer reports the page as deleted. A create no longer adds a second spelling, or a
   file where the bucket has a folder (or the reverse). A save made just after a new folder arrives
   no longer creates a second spelling of it.
+- Object-store restore boots no longer refuse on every start when the mirror holds a file where the
+  bucket lists a folder of the same name, or a folder where it lists a file, and ordinary boots now
+  serve those pages at boot. Restore boots also no longer refuse on a
+  remembered former file where the bucket now lists a folder, or on a remembered page inside a
+  former folder the bucket now lists as a file, even when the mirror folder was deleted and its
+  state survived. A bucket that lists both `docs` and `docs/x.md` still refuses restore boots, a
+  running server's poll does not do this replacement, and case-only name clashes stay unsupported
+  on a case-insensitive volume.
 - A page whose object-store fetch failed is fetched again by the running server, even with an
   unsaved change pending.
 - When the object-store mirror was lost, restore reconciles now replace a tip file with a listed
