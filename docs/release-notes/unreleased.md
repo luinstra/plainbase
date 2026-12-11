@@ -44,6 +44,13 @@
 - **Public read-only mode.** Set `PLAINBASE_PUBLIC=1` or `public = true` to serve pages, search,
   and the reader UI anonymously with writes, discussions, and history disabled. The `reindex` lock
   message now notes that the admin endpoint is not served in public mode.
+- **A macOS desktop app, built from source.** On Apple Silicon, `mise run desktop:build` bundles an
+  unsigned `Plainbase.app`: a window on Plainbase's own web page. It loads a remote URL from its
+  settings, or else attaches to the local server on the configured port or starts its bundled
+  `plainbase serve` and stops it on quit. In local mode, with nothing on the port, local storage, no
+  `plainbase.toml` or `plainbase.conf` and no `CONTENT_DIR`, its first run asks for a documents
+  folder and writes `DATA_DIR/plainbase.toml`. Releases do not include the app yet. See
+  `desktop/README.md` for its behavior and limitations.
 
 ## Changed
 

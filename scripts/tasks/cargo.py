@@ -3,8 +3,9 @@
 
 Usage: cargo.py --dist fixture|production <cargo subcommand> [args...]
 
-By convention, every Cargo call in mise.toml and scripts/tasks goes through this file, so each one gets the
-toolchain check and the build environment.
+By convention, every server-rs Cargo call in mise.toml and scripts/tasks goes through this file, plus the desktop
+lockfile check in rust:lint, so each one gets the toolchain check and the build environment. Desktop builds and
+tests go through desktop.py.
 """
 
 from __future__ import annotations

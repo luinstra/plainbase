@@ -1,0 +1,5 @@
+{
+  "identifier": "settings",
+  "windows": ["settings"],
+  "permissions": ["allow-settings-state", "allow-save-remote-url", "allow-choose-content-dir", "allow-retry"]
+}
