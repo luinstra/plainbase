@@ -64,6 +64,40 @@ export async function expandAllSidebarFolders(scope: Locator): Promise<void> {
   throw new Error("sidebar expansion exceeded 100 folders");
 }
 
+type Box = { left: number; right: number; width: number };
+
+/**
+ * Header layout boxes. The actions box is the union of the visible elements inside
+ * `.pb-header-actions`: the actions element itself stretches to its grid track, and a Range misses
+ * the buttons inside the `display: contents` page-actions wrapper. `searchTrack` is the middle grid
+ * column, from the resolved track sizes.
+ */
+export async function headerGeometry(
+  page: Page,
+): Promise<{ header: Box; paddingRight: number; search: Box; searchTrack: Box; logo: Box; actions: Box }> {
+  return page.locator("[data-pb-header]").evaluate((header) => {
+    const box = ({ left, right, width }: DOMRect) => ({ left, right, width });
+    const parts = [...header.querySelectorAll(".pb-header-actions *")]
+      .map((element) => element.getBoundingClientRect())
+      .filter((rect) => rect.width > 0 && rect.height > 0);
+    const left = Math.min(...parts.map((rect) => rect.left));
+    const right = Math.max(...parts.map((rect) => rect.right));
+    const style = getComputedStyle(header);
+    const headerBox = header.getBoundingClientRect();
+    const [logoTrack, searchTrack] = style.gridTemplateColumns.split(" ").map(Number.parseFloat);
+    const trackLeft =
+      headerBox.left + header.clientLeft + Number.parseFloat(style.paddingLeft) + logoTrack + Number.parseFloat(style.columnGap);
+    return {
+      header: box(headerBox),
+      paddingRight: Number.parseFloat(style.paddingRight),
+      search: box(header.querySelector("[data-pb-search-trigger]")!.getBoundingClientRect()),
+      searchTrack: { left: trackLeft, right: trackLeft + searchTrack, width: searchTrack },
+      logo: box(header.querySelector("[data-pb-home]")!.getBoundingClientRect()),
+      actions: { left, right, width: right - left },
+    };
+  });
+}
+
 /** Opens the themed root listbox and activates one configured root. */
 export async function selectSidebarRoot(page: Page, root: string): Promise<void> {
   const trigger = page.locator("[data-pb-root-selector]");
