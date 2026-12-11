@@ -7,9 +7,9 @@ use indexmap::IndexMap;
 use crate::compat;
 use crate::content::{ContentFolder, DiagramAsset, RawByteOrder, TreePath};
 use crate::model::PathSlugCollision;
-use crate::page::PageIndex;
+use crate::page::RootSection;
 use crate::render::HeadingSlugger;
-use crate::root::{RootName, RootedPath};
+use crate::root::RootName;
 
 /// Canonical-URL construction (frozen).
 ///
@@ -159,26 +159,30 @@ impl CanonicalUrlBuilder {
             .collect()
     }
 
-    /// Whether a folder with a page or browser-addressable diagram beneath it owns this URL.
-    pub fn is_live_folder_url(snapshot: &PageIndex, path: &RootedPath) -> bool {
-        let section = snapshot.section(&path.root);
-        let urls = Self::folder_url_paths(&section.folders);
-        let Some((folder, _)) = urls
+    /// The folder URLs in `section` that a folder with a page or browser-addressable diagram beneath it
+    /// owns. When two folders share a URL, the first in folder order decides it.
+    pub(crate) fn live_folder_urls(section: &RootSection) -> HashSet<TreePath> {
+        let assets = section
+            .assets
             .iter()
-            .find(|(_, url)| url.as_ref() == Some(&path.path))
-        else {
-            return false;
-        };
-        let prefix = folder.segments();
-        let under_folder = |candidate: &TreePath| {
-            let segments = candidate.segments();
-            segments.len() > prefix.len() && segments.starts_with(prefix)
-        };
-        section.pages.iter().any(|page| under_folder(&page.path))
-            || section
-                .assets
-                .iter()
-                .any(|asset| under_folder(asset) && DiagramAsset::is_browser_addressable(asset))
+            .filter(|asset| DiagramAsset::is_browser_addressable(asset));
+        let mut live_dirs: HashSet<&[String]> = HashSet::new();
+        for path in section.pages.iter().map(|page| &page.path).chain(assets) {
+            let segments = path.segments();
+            live_dirs.extend((1..segments.len()).map(|len| &segments[..len]));
+        }
+        let mut by_url: HashMap<TreePath, bool> = HashMap::new();
+        for (folder, url) in Self::folder_url_paths(&section.folders) {
+            if let Some(url) = url {
+                by_url
+                    .entry(url)
+                    .or_insert_with(|| live_dirs.contains(folder.segments()));
+            }
+        }
+        by_url
+            .into_iter()
+            .filter_map(|(url, live)| live.then_some(url))
+            .collect()
     }
 
     /// Converts a `redirect_from` frontmatter value (a file-path string like `/old/deployment.md`) to its

@@ -16,11 +16,11 @@ use plainbase_domain::root::{
     UnavailableCause,
 };
 use plainbase_domain::service::{
-    AbsenceClassifier, AmbiguousPageId, AssetReadOutcome, CanonicalUrlBuilder, CurrentIndex,
-    IdResolution, IndexBuilder, LinkChecker, LinkReport, Outcome as SearchOutcome, PageHtmlPayload,
-    PagePayload, PageRootResolver, PageService, PermalinkResolution, PolicyService, ReadFacade,
-    Retired, RootLossClassifier, RootStatus, RootUnavailable, RootedResource, SearchService,
-    ServiceError, UrlAliasRegistry,
+    AbsenceClassifier, AmbiguousPageId, AssetReadOutcome, CurrentIndex, IdResolution, IndexBuilder,
+    LinkChecker, LinkReport, Outcome as SearchOutcome, PageHtmlPayload, PagePayload,
+    PageRootResolver, PageService, PermalinkResolution, PolicyService, ReadFacade, Retired,
+    RootLossClassifier, RootStatus, RootUnavailable, RootedResource, SearchService, ServiceError,
+    UrlAliasRegistry,
 };
 
 use crate::tree_json_cache::TreeJsonCache;
@@ -334,7 +334,7 @@ impl ReadFacade for GuardedReadFacade {
                 path: path.clone(),
             };
             if let Some(target) = self.ports.alias_registry.find(&rooted)
-                && !CanonicalUrlBuilder::is_live_folder_url(&snapshot, &rooted)
+                && !snapshot.is_live_folder_url(&rooted)
                 && self.ports.registry.by_name(&target.root).is_some()
                 && self.ports.resolver.binds_live(&target.root, target.id)?
             {
@@ -631,7 +631,7 @@ impl ReadFacade for GuardedReadFacade {
         let Some(target) = self.ports.alias_registry.find(&rooted) else {
             return Ok(None);
         };
-        if CanonicalUrlBuilder::is_live_folder_url(&snapshot, &rooted) {
+        if snapshot.is_live_folder_url(&rooted) {
             return Ok(None);
         }
         if let Some(page) = snapshot

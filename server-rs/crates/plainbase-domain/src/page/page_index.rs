@@ -1,7 +1,7 @@
 //! The immutable page index snapshot and its per-root views.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use indexmap::{IndexMap, IndexSet};
@@ -12,6 +12,7 @@ use crate::model::PageLink;
 use crate::page::{EntryKind, Frontmatter, Heading, PageId, PageIndexView};
 use crate::render::{RenderedPage, RenderedSection, RendererFactory};
 use crate::root::{RootName, RootedPageId, RootedPath};
+use crate::service::CanonicalUrlBuilder;
 
 /// One root's slice of a snapshot, in the builder's per-root scan order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +78,7 @@ pub struct PageIndex {
     // These private maps are only looked up, so order is irrelevant. sections_by_root stores positions in sections.
     sections_by_root: HashMap<RootName, usize>,
     views_by_root: HashMap<RootName, Arc<SectionView>>,
+    live_folder_urls: HashSet<RootedPath>,
     renderer_factory: Option<RendererFactory>,
 }
 
@@ -190,6 +192,17 @@ impl PageIndex {
             .iter()
             .map(|section| (section.root.clone(), Arc::new(SectionView::new(section))))
             .collect();
+        let live_folder_urls = sections
+            .iter()
+            .flat_map(|section| {
+                CanonicalUrlBuilder::live_folder_urls(section)
+                    .into_iter()
+                    .map(|path| RootedPath {
+                        root: section.root.clone(),
+                        path,
+                    })
+            })
+            .collect();
         Ok(PageIndex {
             sections,
             pages,
@@ -198,6 +211,7 @@ impl PageIndex {
             by_url_path,
             sections_by_root,
             views_by_root,
+            live_folder_urls,
             renderer_factory,
         })
     }
@@ -215,6 +229,7 @@ impl PageIndex {
                 by_url_path: IndexMap::new(),
                 sections_by_root: HashMap::new(),
                 views_by_root: HashMap::new(),
+                live_folder_urls: HashSet::new(),
                 renderer_factory: None,
             })
         });
@@ -268,6 +283,11 @@ impl PageIndex {
             Some(view) => Arc::clone(view) as Arc<dyn PageIndexView>,
             None => empty_view(),
         }
+    }
+
+    /// Whether a folder with a page or browser-addressable diagram beneath it owns this URL.
+    pub fn is_live_folder_url(&self, path: &RootedPath) -> bool {
+        self.live_folder_urls.contains(path)
     }
 
     /// Renders the HTML of a page belonging to this snapshot.
@@ -545,11 +565,14 @@ impl IndexedPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::content::FolderMeta;
 
     const X: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
     const Y: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5b";
     const Z: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5c";
     const W: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5d";
+    const U: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5e";
+    const V: &str = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5f";
 
     fn path(raw: &str) -> TreePath {
         TreePath::require(raw).unwrap()
@@ -1188,5 +1211,124 @@ mod tests {
         assert!(empty.pages().is_empty());
         assert!(empty.sections().is_empty());
         assert!(empty.by_url_path().is_empty());
+    }
+
+    /// The per-call scan that defines a live folder URL: the oracle for the per-snapshot set.
+    fn oracle(snapshot: &PageIndex, path: &RootedPath) -> bool {
+        let section = snapshot.section(&path.root);
+        let urls = CanonicalUrlBuilder::folder_url_paths(&section.folders);
+        let Some((folder, _)) = urls
+            .iter()
+            .find(|(_, url)| url.as_ref() == Some(&path.path))
+        else {
+            return false;
+        };
+        let prefix = folder.segments();
+        let under_folder = |candidate: &TreePath| {
+            let segments = candidate.segments();
+            segments.len() > prefix.len() && segments.starts_with(prefix)
+        };
+        section.pages.iter().any(|page| under_folder(&page.path))
+            || section
+                .assets
+                .iter()
+                .any(|asset| under_folder(asset) && DiagramAsset::is_browser_addressable(asset))
+    }
+
+    #[test]
+    fn live_folder_urls_agree_with_the_scan_definition() {
+        let docs = RootName::PRIMARY;
+        let ops = root("ops");
+        let mut docs_section = section_with(
+            &docs,
+            vec![
+                page_with_url(id(X), &docs, "a-b/lost.md", None),
+                page_with_url(id(Y), &docs, "deep/mid/leaf.md", Some("deep/mid/leaf")),
+                page_with_url(id(Z), &docs, "v2 docs/setup.md", Some("version-two/setup")),
+                page_with_url(id(W), &docs, "c/lost.md", None),
+                page_with_url(id(U), &docs, "x/x/p.md", Some("x/x/p")),
+            ],
+            &[
+                // "a b" sorts first by raw bytes, so it wins the shared "a-b" segment.
+                "a-b",
+                "a b",
+                "diagrams",
+                "charts",
+                "charts/sub",
+                "images",
+                "odd",
+                "deep",
+                "deep/mid",
+                "c",
+                // Without "X" or "x" folders both slugify to "x/x"; the empty first one decides.
+                "X/x",
+                "x/x",
+            ],
+            &[
+                "diagrams/flow.mmd",
+                "charts/sub/flow.mmd",
+                "images/pixel.png",
+                "odd/x\\y.mmd",
+            ],
+        );
+        docs_section.folders.push(ContentFolder {
+            meta: Some(FolderMeta {
+                slug: Some("Version Two".to_owned()),
+                ..FolderMeta::default()
+            }),
+            ..ContentFolder::new(path("v2 docs"))
+        });
+        let ops_section = section_with(
+            &ops,
+            vec![page_with_url(
+                id(V),
+                &ops,
+                "runbooks/r.md",
+                Some("runbooks/r"),
+            )],
+            &["runbooks"],
+            &[],
+        );
+        let index = PageIndex::new(vec![docs_section, ops_section]).unwrap();
+
+        let mut probes: IndexSet<TreePath> = IndexSet::new();
+        for section in index.sections() {
+            let folder_urls = CanonicalUrlBuilder::folder_url_paths(&section.folders);
+            probes.extend(folder_urls.into_values().flatten());
+            probes.extend(section.folders.iter().map(|folder| folder.path.clone()));
+            for page in &section.pages {
+                probes.extend(page.url_path.clone());
+                probes.insert(page.path.clone());
+            }
+        }
+        probes.insert(path("nowhere"));
+        for root in [&docs, &ops, &root("ghost")] {
+            for probe in &probes {
+                let rooted = RootedPath {
+                    root: root.clone(),
+                    path: probe.clone(),
+                };
+                assert_eq!(
+                    index.is_live_folder_url(&rooted),
+                    oracle(&index, &rooted),
+                    "{root}:{probe}"
+                );
+            }
+        }
+
+        let expected: HashSet<RootedPath> = [
+            "diagrams",
+            "charts",
+            "charts/sub",
+            "deep",
+            "deep/mid",
+            "version-two",
+            "c",
+        ]
+        .into_iter()
+        .map(|raw| rooted_path(&docs, raw))
+        .chain([rooted_path(&ops, "runbooks")])
+        .collect();
+        assert_eq!(index.live_folder_urls, expected);
     }
 }
