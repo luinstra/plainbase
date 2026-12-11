@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod auth_config;
+mod bind_address;
 mod config_boot_inspector;
 mod config_decoder;
 mod config_input_catalog;
@@ -23,6 +24,8 @@ mod transport_security_policy;
 pub mod net;
 
 pub use auth_config::*;
+
+pub use bind_address::*;
 
 pub use config_boot_inspector::*;
 

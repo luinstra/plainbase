@@ -1,9 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { render, waitFor } from "@testing-library/react";
+import { useLayoutEffect } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { diagramSourceQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { TreeResponse } from "../api/types";
+import { DiagramView } from "../components/DiagramView";
 import { createAppRouter } from "../router";
 
 const mermaidMock = vi.hoisted(() => ({
@@ -130,6 +132,36 @@ describe("standalone Mermaid viewer", () => {
     await waitFor(() => expect(view.container.querySelector("[data-pb-mermaid] svg title")?.textContent).toBe("viewer"));
     expect(view.container.textContent).not.toContain("stale");
     expect(view.container.querySelector("[data-pb-mermaid-scratch]")).toBeNull();
+    view.unmount();
+  });
+
+  it("hides Mermaid source before the browser can paint it", async () => {
+    const source = "flowchart LR\n  A --> B";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("/assets/") ? sourceResponse(source) : jsonResponse({}, 200),
+    ));
+    // A later sibling's layout effect runs after the viewer's and before any paint.
+    const samples: (HTMLElement["hidden"] | undefined)[] = [];
+    function LayoutProbe() {
+      useLayoutEffect(() => {
+        samples.push(document.querySelector<HTMLElement>("[data-pb-diagram] pre")?.hidden);
+      }, []);
+      return null;
+    }
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    queryClient.setQueryData(treeQuery.queryKey, tree);
+    queryClient.setQueryData(sessionQuery.queryKey, session);
+    queryClient.setQueryData(diagramSourceQuery("docs", "flow.mmd").queryKey, source);
+    const rootRoute = createRootRoute({ component: () => <><DiagramView /><LayoutProbe /></> });
+    const router = createRouter({ routeTree: rootRoute, history: createMemoryHistory({ initialEntries: ["/browse/docs/flow.mmd"] }) });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <RouterProvider router={router as never} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(view.container.querySelector("[data-pb-mermaid] svg")).not.toBeNull());
+    expect(samples[0]).toBe(true);
     view.unmount();
   });
 

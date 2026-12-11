@@ -1,5 +1,24 @@
-import { expect, test } from "./smoke-fixtures";
-import { gotoExpectStatus } from "./helpers";
+import { expect, test, type Page } from "./smoke-fixtures";
+import { gotoExpectStatus, headerGeometry } from "./helpers";
+
+/** Signed-in header at narrow widths: the search stays capped and the logo and actions stay whole. */
+async function expectNarrowHeader(page: Page, required: string[], widths: number[]) {
+  for (const selector of required) await expect(page.locator(`[data-pb-header] ${selector}`)).toHaveCount(1);
+  const logoWidth = (await headerGeometry(page)).logo.width;
+  for (const width of widths) {
+    await page.setViewportSize({ width, height: 720 });
+    const { header, paddingRight, search, searchTrack, logo, actions } = await headerGeometry(page);
+    for (const selector of required) await expect(page.locator(`[data-pb-header] ${selector}`)).toBeVisible();
+    expect(Math.abs(logo.width - logoWidth), `logo width at ${width}`).toBeLessThanOrEqual(0.5);
+    expect(search.left, `search inside its track at ${width}`).toBeGreaterThanOrEqual(searchTrack.left - 0.5);
+    expect(search.right, `search inside its track at ${width}`).toBeLessThanOrEqual(searchTrack.right + 0.5);
+    expect(search.width, `search width at ${width}`).toBeLessThanOrEqual(480);
+    expect(logo.right, `logo before search at ${width}`).toBeLessThanOrEqual(search.left);
+    expect(search.right, `search before actions at ${width}`).toBeLessThanOrEqual(actions.left);
+    expect(actions.right, `actions whole at ${width}`).toBeLessThanOrEqual(header.right - paddingRight + 0.5);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+}
 
 /**
  * P4 review-queue E2E against a fresh REAL server in ENFORCED builtin mode.
@@ -42,6 +61,11 @@ test("agent proposes → reviewer approves → applied; a drifted proposal block
   await gotoExpectStatus(page, "/review");
   await expect(page.locator("[data-pb-sidebar] [data-pb-review-nav]")).toBeVisible(); // the session-gated workspace link
   await expect(page.locator(`[data-pb-review-row]`).first()).toBeVisible();
+  await expectNarrowHeader(page, ["[data-pb-review-nav]"], [900, 375]);
+  // Edit and Review together are the widest signed-in header. At 375 the logo and these actions leave
+  // the search less than its minimum width, which is the deferred phone layout, so 375 is not checked.
+  await gotoExpectStatus(page, "/docs/guides/deploy-guide");
+  await expectNarrowHeader(page, ["[data-pb-edit-page]", "[data-pb-review-nav]"], [900]);
 
   await gotoExpectStatus(page, `/review/${changeA}`);
   await expect(page.locator("[data-pb-diff]")).toBeVisible();

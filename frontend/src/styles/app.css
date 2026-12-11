@@ -92,13 +92,16 @@ body {
   outline-offset: 2px;
 }
 
-/* Balanced outside columns keep search centered regardless of the available page actions. */
-.pb-header { grid-template-columns: minmax(0, 1fr) minmax(0, 480px) minmax(0, 1fr); }
+/* Equal flexible side columns center the 480px search. A bare 1fr never shrinks below its content's
+   min-content width: the nowrap actions give that floor, and the logo link sets it with min-width
+   because preflight's img max-width: 100% would let the image shrink to nothing. On a narrow header
+   the search drifts off-center, then shrinks. */
+.pb-header { grid-template-columns: 1fr minmax(0, 480px) 1fr; }
 .pb-search-trigger { width: 100%; }
-.pb-logo-home { justify-self: start; }
+.pb-logo-home { justify-self: start; min-width: max-content; }
 .pb-header-actions { white-space: nowrap; }
 @media (max-width: 1279px) {
-  .pb-header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 1rem; padding-inline: 1rem; }
+  .pb-header { gap: 1rem; padding-inline: 1rem; }
 }
 @media (max-width: 639px) {
   .pb-header { gap: 0.5rem; }

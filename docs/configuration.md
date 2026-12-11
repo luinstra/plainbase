@@ -69,7 +69,8 @@ default state, or a private default state directory; an explicit DATA_DIR must a
 restricted. Set `umask 077` in the creating/launching shell before creating new operator-owned state
 to mask group/other permissions on newly created files and directories, subject to filesystem/ACL
 semantics. Changing umask does **not** retroactively restrict existing files or directories; review
-their access separately.
+their access separately. The desktop app's first run creates a missing DATA_DIR with mode 0700 and
+writes `plainbase.toml` there with mode 0600.
 
 Without explicit `DATA_DIR`, any entry named `plainbase.db`, `plainbase.db-wal`, `plainbase.db-shm`,
 `plainbase.toml`, `roots.toml`, `plainbase.conf`, `roots.conf`, `roots.conf.bak`, `custom.css`,

@@ -1,7 +1,27 @@
 # Unreleased
 
+## Added
+
+- **A macOS desktop app, built from source.** On Apple Silicon, `mise run desktop:build` bundles an
+  unsigned `Plainbase.app`: a window on Plainbase's own web page. It loads a remote URL from its
+  settings, or else attaches to the local server on the configured port or starts its bundled
+  `plainbase serve` and stops it on quit. In local mode, with nothing on the port, local storage, no
+  `plainbase.toml` or `plainbase.conf` and no `CONTENT_DIR`, its first run asks for a documents
+  folder and writes `DATA_DIR/plainbase.toml`. Releases do not include the app yet. See
+  `desktop/README.md` for its behavior and limitations.
+
 ## Changed
 
+- **The sidebar can be resized, and long tree titles stay whole.** Drag the sidebar's right edge, or
+  focus the handle there and use the arrow keys, Home and End, to set a width from 224 to 480px. The
+  width is kept on the device across reloads and restarts. Long page and folder titles no longer end
+  in an ellipsis: the sidebar scrolls sideways to show them.
+- **The header search stays centered and at most 480px wide.** Below 1280px it no longer stretches
+  across the header or jumps at that width, and the logo and header buttons keep their full size. On
+  a narrow window it moves off center and then shrinks.
+- **Mermaid diagrams no longer show their source while they load.** The source stays hidden until the
+  diagram appears. If a diagram takes longer than about 3 seconds, its source is shown until the
+  diagram replaces it. A diagram that fails to render still shows its source with a notice.
 - **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in
@@ -55,3 +75,12 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+
+## Security
+
+- **serde_json 1.0.157.** The server updates serde_json for
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (deserializing `RawValue` from a
+  map skips JSON validation), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+  (parsing a `Value` from untrusted input can overflow the stack) and
+  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659) (a `bool` map key can produce a
+  non-UTF-8 error message).

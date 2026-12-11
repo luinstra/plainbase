@@ -1,0 +1,24 @@
+{
+  "productName": "Plainbase",
+  "identifier": "com.plainbase.desktop",
+  "build": {
+    "frontendDist": "ui"
+  },
+  "app": {
+    "windows": [],
+    "withGlobalTauri": true,
+    "security": {
+      "capabilities": ["settings"],
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "icon": ["icons/icon.png"],
+    "externalBin": ["binaries/plainbase"],
+    "macOS": {
+      "minimumSystemVersion": "14.0"
+    }
+  }
+}

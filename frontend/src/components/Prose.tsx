@@ -1,5 +1,5 @@
 import hljs from "highlight.js/lib/common";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import { useDeepLinkHighlight } from "../lib/deepLink";
 import { renderMermaidBlocks } from "../lib/mermaid";
 import { ReadingTools, type ReadingContext } from "./ReadingTools";
@@ -45,13 +45,18 @@ export function Prose({ html, metadata, title, reading }: { html: string; metada
       scroll.append(table);
       return { table, scroll };
     });
-    const cleanupMermaid = renderMermaidBlocks(container);
     return () => {
-      cleanupMermaid();
       for (const { table, scroll } of tables) {
         if (table.parentElement === scroll) scroll.replaceWith(table);
       }
     };
+  }, [html, parts?.title]);
+
+  // Hides pending diagram source before the first paint.
+  useLayoutEffect(() => {
+    const container = ref.current;
+    if (!container) return;
+    return renderMermaidBlocks(container);
   }, [html, parts?.title]);
 
   // `ready` is a synchronous derived value (NOT useState): the content for THIS html is
