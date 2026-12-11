@@ -5,10 +5,18 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState, type ReactNode } from "react";
+import { useLayoutEffect, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { highlightCodeBlocks, Prose } from "../components/Prose";
 import { captureSelectionAnchor } from "../lib/selectionAnchor";
+
+const mermaidMock = vi.hoisted(() => ({
+  initialize: vi.fn(),
+  render: vi.fn(async () => ({ svg: "<svg><title>diagram</title></svg>" })),
+}));
+
+vi.mock("mermaid", () => ({ default: mermaidMock }));
+vi.mock("../lib/mermaidColor", () => ({ toMermaidColor: (color: string) => color }));
 
 /**
  * `.pb-prose` stable-selector + presentation-enhancement checks. The HTML is what the
@@ -272,6 +280,20 @@ describe("Prose", () => {
     expect(code.classList.contains("hljs")).toBe(true);
     expect(code.querySelectorAll("span[class^='hljs-']").length).toBeGreaterThan(0);
     expect(code.parentElement?.getAttribute("data-pb-src")).toBe(sourceRange('```json\n{"key": "value"}\n```'));
+  });
+
+  it("hides Mermaid source before the browser can paint it", async () => {
+    // A later sibling's layout effect runs after Prose's and before any paint.
+    const samples: (HTMLElement["hidden"] | undefined)[] = [];
+    function LayoutProbe() {
+      useLayoutEffect(() => {
+        samples.push(document.querySelector<HTMLElement>(".pb-prose pre")?.hidden);
+      }, []);
+      return null;
+    }
+    const { container } = renderRouted(<><Prose html={'<pre><code class="language-mermaid">flowchart LR\nA --> B</code></pre>'} /><LayoutProbe /></>);
+    await waitFor(() => expect(container.querySelector("[data-pb-mermaid] svg")).not.toBeNull());
+    expect(samples[0]).toBe(true);
   });
 
   it("leaves canonical Mermaid fences untouched for the async renderer", () => {

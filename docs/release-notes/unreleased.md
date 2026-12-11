@@ -61,6 +61,9 @@
 - **The header search stays centered and at most 480px wide.** Below 1280px it no longer stretches
   across the header or jumps at that width, and the logo and header buttons keep their full size. On
   a narrow window it moves off center and then shrinks.
+- **Mermaid diagrams no longer show their source while they load.** The source stays hidden until the
+  diagram appears. If a diagram takes longer than about 3 seconds, its source is shown until the
+  diagram replaces it. A diagram that fails to render still shows its source with a notice.
 - **Read-only controls apply in every installation.** When every root is read-only, Plainbase hides
   **New** and **New page here**. For a read-only root, `/new` opens no dialog and `?mode=edit` shows
   the page in the reading view.
