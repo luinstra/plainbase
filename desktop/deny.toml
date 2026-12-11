@@ -1,0 +1,44 @@
+# Dependency policy checked by `cargo deny check` (CI job "Rust dependency policy"). It matches
+# server-rs/deny.toml except for the advisory ignores and the MPL-2.0 exceptions below.
+# A new crate, license or source is an explicit decision: extend the lists below in the same change.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec vulnerabilities fail the check; ignore one only with its advisory id and a reason.
+ignore = []
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+# MPL-2.0 only where needed: the CSS parser tauri-utils and wry reach through dom_query, and option-ext under dirs.
+exceptions = [
+    { crate = "cssparser", allow = ["MPL-2.0"] },
+    { crate = "cssparser-macros", allow = ["MPL-2.0"] },
+    { crate = "dtoa-short", allow = ["MPL-2.0"] },
+    { crate = "selectors", allow = ["MPL-2.0"] },
+    { crate = "option-ext", allow = ["MPL-2.0"] },
+]
+
+[licenses.private]
+# The workspace crates are not published.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

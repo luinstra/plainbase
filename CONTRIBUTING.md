@@ -30,9 +30,16 @@ unsigned commits fail the DCO check and can't merge.
 
 - **Verification floor:** `mise run build` must pass (frontend build and
   tests, Rust formatting, Clippy and tests). Changes under `server-rs/` also
-  need `mise run rust:dist-check`.
+  need `mise run rust:dist-check`. Changes under `desktop/`, to
+  `plainbase-config` or the path crates it depends on, or to
+  `server-rs/Cargo.toml` or `server-rs/rust-toolchain.toml` also need
+  `mise run desktop:check` on Apple Silicon macOS. The desktop tests also
+  exercise `serve` at run time (its `Responding at` startup line, plain log
+  format and `/healthz` response), so changes there also need
+  `mise run desktop:check`. See the [desktop README](desktop/README.md).
 - **Server dependencies default to NO.** Give a reason for any Cargo
-  addition. CI checks the dependency policy with `cargo-deny`.
+  addition. CI checks the dependency policy of both Cargo workspaces with
+  `cargo-deny` (`server-rs/deny.toml` and `desktop/deny.toml`).
 - **Formatting:** rustfmt (`cargo fmt --all` in `server-rs/`). The build fails
   on formatting drift, so let the tool do the arguing.
 - **Commits:** conventional style (`feat:`, `fix:`, `docs:`, `chore:`, ...),

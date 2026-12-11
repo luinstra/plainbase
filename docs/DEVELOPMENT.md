@@ -34,8 +34,10 @@ formatting, Clippy and tests. The Cargo checks use a fixture frontend. `rust:rel
 the production frontend and writes the host executable to `server-rs/target/release/plainbase`.
 `rust:dist-check` builds that executable, runs the bundle and shell checks, and smokes the binary.
 Build and test tasks never skip; only the npm install is skipped while its inputs are unchanged. Set
-`CARGO_NET_OFFLINE=true` to keep Cargo offline. `mise tasks` lists the tasks; see
-[`mise.toml`](../mise.toml) and the [verification guide](agents/verification.md) for required gates.
+`CARGO_NET_OFFLINE=true` to keep Cargo offline; `rust:lint`'s desktop lock check then needs the
+desktop crates already cached, for example by one `cargo fetch --locked` in `desktop/`. `mise tasks`
+lists the tasks; see [`mise.toml`](../mise.toml) and the [verification guide](agents/verification.md)
+for required gates.
 
 The server and offline commands default to real `$HOME/.plainbase`. Set up disposable state and content
 before launching a development build.
@@ -56,12 +58,13 @@ before running a command that needs the state lock.
 ## What CI checks
 
 The [PR and main workflow](../.github/workflows/ci.yml) runs its checks as parallel jobs: `frontend`
-runs `mise run frontend`, `rust-lint` runs `mise run rust:lint` for formatting and Clippy,
+runs `mise run frontend`, `rust-lint` runs `mise run rust:lint` for formatting, Clippy, desktop lock
+resolution and pins,
 `rust-test` runs `mise run rust:test`, `rust-production-dist` runs `mise run rust:dist-check`,
-`rust-deny` runs cargo-deny and `converter-test` runs the config converter tests. The enforced-auth,
-server-home, multi-root, startup, Playwright and Docker smokes run against the Rust release
-executable. The Dockerfile copies the Rust executable from `dist/docker/plainbase`. For a local image,
-stage it with the checkout's script.
+`rust-deny` runs cargo-deny on `server-rs/` and `desktop/`, and `converter-test` runs the config
+converter tests. The enforced-auth, server-home, multi-root, startup, Playwright and Docker smokes
+run against the Rust release executable. The Dockerfile copies the Rust executable from
+`dist/docker/plainbase`. For a local image, stage it with the checkout's script.
 
 ```sh
 bash scripts/ci/stage-docker-binary.sh amd64
@@ -89,14 +92,27 @@ only the `# Unreleased` heading for subsequent changes. When reconciling a long-
 a release, retain only its new unreleased bullets. The versioned notes must be present at the tagged
 commit.
 
-Set `[workspace.package].version` in [`server-rs/Cargo.toml`](../server-rs/Cargo.toml) to `X.Y.Z`.
+Set `[workspace.package].version` in [`server-rs/Cargo.toml`](../server-rs/Cargo.toml) to `X.Y.Z`,
+and `version` in [`desktop/Cargo.toml`](../desktop/Cargo.toml) to the same value.
 From `server-rs/`, run `cargo update --workspace` to refresh the workspace package versions in
-[`Cargo.lock`](../server-rs/Cargo.lock). Include both files in the release-preparation PR before
-running the gates, which use Cargo's `--locked` flag.
+[`Cargo.lock`](../server-rs/Cargo.lock). Then run it from `desktop/`, which refreshes the desktop
+package and the server crates it depends on in [`desktop/Cargo.lock`](../desktop/Cargo.lock).
+Include all four files in the release-preparation PR before running the gates, which use Cargo's
+`--locked` flag.
 The [release workflow](../.github/workflows/release.yml) accepts `vX.Y.Z` and `vX.Y.Z-rc.N` and
 requires the tag's base version to equal the workspace version. Both tags use `X.Y.Z.md`. A candidate
 stamps `X.Y.Z-rc.N` into the binary, uses the image `ghcr.io/luinstra/plainbase:X.Y.Z-rc.N`, and
 leaves the GitHub release as a draft.
+
+Keep `desktop/` in step with server-rs in the same PR outside releases too. `rust:lint` catches only
+toolchain pin, version and lockfile drift; a change that breaks the desktop build or its tests shows
+only in `desktop:check`. A change to `server-rs/rust-toolchain.toml` or the workspace `rust-version`
+also updates `desktop/rust-toolchain.toml` and `rust-version` in `desktop/Cargo.toml`. A dependency
+change that reaches `plainbase-config` or the path crates it depends on, including a workspace
+dependency in `server-rs/Cargo.toml`, needs `cargo update --workspace` from `desktop/` and the
+refreshed `desktop/Cargo.lock`. `desktop/Cargo.toml` repeats the exact indexmap, rustix,
+signal-hook, tempfile and toml_edit pins, so bumping one of those in server-rs needs the same edit
+in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`.
 
 The release attaches three executables (`plainbase-linux-x64`, `plainbase-linux-arm64` and
 `plainbase-macos-arm64`), the `plainbase-convert-config.py` converter, a `docker-compose.yml` pinned
@@ -114,9 +130,9 @@ workflow and artifacts afterward. Inspect post-merge CI separately.
 
 ## Pre-release checklist
 
-Run `mise run build` and `mise run rust:dist-check`. The tag workflow checks the
-release version, packaged executables and image separately. The object-storage checks below require
-real credentials and a real bucket.
+Run `mise run build`, `mise run rust:dist-check` and, on Apple Silicon macOS,
+`mise run desktop:check`. The tag workflow checks the release version, packaged executables and
+image separately. The object-storage checks below require real credentials and a real bucket.
 
 1. **Credentialed `plainbase s3-smoke` with the release executable on each release platform**,
    using R2 as the primary provider and AWS S3 when credentials are available. Use a scratch bucket
