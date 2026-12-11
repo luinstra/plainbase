@@ -53,3 +53,35 @@ export function writeSidebarPreferences(value: SidebarPreferences): void {
     // sessionValue carries the choice while this module remains mounted.
   }
 }
+
+const WIDTH_KEY = "pb-sidebar-width-v1";
+export const SIDEBAR_WIDTH_MIN = 224;
+export const SIDEBAR_WIDTH_MAX = 480;
+
+// Holds a width only while storage refuses it, so it wins over an older stored value.
+let widthValue: string | null = null;
+
+export function clampSidebarWidth(width: number): number {
+  return Math.min(SIDEBAR_WIDTH_MAX, Math.max(SIDEBAR_WIDTH_MIN, Math.round(width)));
+}
+
+export function readSidebarWidth(): number | null {
+  let stored = widthValue;
+  if (stored === null) {
+    try {
+      stored = localStorage.getItem(WIDTH_KEY);
+    } catch {
+      return null;
+    }
+  }
+  return stored !== null && /^\d+$/.test(stored) ? clampSidebarWidth(Number(stored)) : null;
+}
+
+export function writeSidebarWidth(width: number): void {
+  try {
+    localStorage.setItem(WIDTH_KEY, String(width));
+    widthValue = null;
+  } catch {
+    widthValue = String(width);
+  }
+}

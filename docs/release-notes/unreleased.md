@@ -12,6 +12,10 @@
 
 ## Changed
 
+- **The sidebar can be resized, and long tree titles stay whole.** Drag the sidebar's right edge, or
+  focus the handle there and use the arrow keys, Home and End, to set a width from 224 to 480px. The
+  width is kept on the device across reloads and restarts. Long page and folder titles no longer end
+  in an ellipsis: the sidebar scrolls sideways to show them.
 - **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in

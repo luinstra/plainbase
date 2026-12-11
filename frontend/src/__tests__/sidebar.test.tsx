@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
-import { fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { sessionQuery, treeQuery } from "../api/queries";
 import type { RootTree, TreeFolder, TreeDiagram } from "../api/types";
 import { ROOT_UNAVAILABLE } from "../components/ErrorView";
@@ -10,7 +10,9 @@ import { writeSidebarPreferences } from "../lib/sidebarPreferences";
 import { createAppRouter } from "../router";
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 /**
@@ -512,6 +514,14 @@ function renderShell(roots: RootTree[], initialEntry = "/docs") {
   );
 }
 
+function findResizeHandle(container: HTMLElement): Promise<HTMLElement> {
+  return waitFor(() => {
+    const element = container.querySelector<HTMLElement>('[role="separator"][aria-label="Resize sidebar"]');
+    expect(element).not.toBeNull();
+    return element!;
+  });
+}
+
 describe("Sidebar (the tree-fed parent)", () => {
   it("renders one selector and only the route-owned root's tree when multiple roots exist", async () => {
     const { container } = renderShell([DOCS, EXTRA]);
@@ -697,6 +707,124 @@ describe("Sidebar (the tree-fed parent)", () => {
     const one = renderShell([DOCS]);
     await waitFor(() => expect(one.container.querySelector("[data-pb-root-section]")).not.toBeNull());
     expect(one.container.querySelector("[data-pb-root-selector]")).toBeNull();
+  });
+
+  it("resizes from a labelled keyboard separator and keeps the width across a remount", async () => {
+    const first = renderShell([DOCS]);
+    const handle = await findResizeHandle(first.container);
+    const aside = first.container.querySelector<HTMLElement>("[data-pb-sidebar]")!;
+    expect(handle.getAttribute("aria-orientation")).toBe("vertical");
+    expect(handle.getAttribute("aria-valuemin")).toBe("224");
+    expect(handle.getAttribute("aria-valuemax")).toBe("480");
+    expect(handle.getAttribute("aria-valuenow")).toBe("256");
+    expect(handle.tabIndex).toBe(0);
+    expect(aside.id).toBe("pb:sidebar");
+    // Heading ids keep only letters, marks, digits, "_" and "-", so no heading can take the aside's id.
+    expect(aside.id).toMatch(/[^\p{L}\p{M}\p{Nd}_-]/u);
+    expect(handle.getAttribute("aria-controls")).toBe(aside.id);
+
+    expect(fireEvent.keyDown(handle, { key: "ArrowRight" })).toBe(false);
+    expect(handle.getAttribute("aria-valuenow")).toBe("272");
+    expect(aside.style.width).toBe("272px");
+    expect(localStorage.getItem("pb-sidebar-width-v1")).toBe("272");
+
+    const press = (key: string) => {
+      fireEvent.keyDown(handle, { key });
+      return handle.getAttribute("aria-valuenow");
+    };
+    expect(press("ArrowLeft")).toBe("256");
+    expect(press("End")).toBe("480");
+    expect(press("ArrowRight")).toBe("480");
+    expect(press("Home")).toBe("224");
+    expect(press("ArrowLeft")).toBe("224");
+    first.unmount();
+
+    const second = renderShell([DOCS]);
+    await waitFor(() => expect(second.container.querySelector('[role="separator"]')?.getAttribute("aria-valuenow")).toBe("224"));
+    expect(second.container.querySelector<HTMLElement>("[data-pb-sidebar]")!.style.width).toBe("224px");
+  });
+
+  it("steps from the measured sidebar width, not the default", async () => {
+    const { container } = renderShell([DOCS]);
+    const handle = await findResizeHandle(container);
+    const aside = container.querySelector<HTMLElement>("[data-pb-sidebar]")!;
+    aside.getBoundingClientRect = () => ({ width: 320 }) as DOMRect;
+
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("336");
+    expect(aside.style.width).toBe("336px");
+  });
+
+  it("leaves modified arrow keys to the browser", async () => {
+    const { container } = renderShell([DOCS]);
+    const handle = await findResizeHandle(container);
+
+    expect(fireEvent.keyDown(handle, { key: "ArrowLeft", altKey: true })).toBe(true);
+    expect(fireEvent.keyDown(handle, { key: "ArrowRight", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(handle, { key: "End", ctrlKey: true })).toBe(true);
+    expect(handle.getAttribute("aria-valuenow")).toBe("256");
+    expect(localStorage.getItem("pb-sidebar-width-v1")).toBeNull();
+  });
+
+  it("announces the measured width when it differs from the stored one", async () => {
+    let notify: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { notify = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    localStorage.setItem("pb-sidebar-width-v1", "480");
+    const { container } = renderShell([DOCS]);
+    const handle = await findResizeHandle(container);
+    expect(handle.getAttribute("aria-valuenow")).toBe("480");
+
+    // A user max-width keeps the sidebar narrower than the stored width.
+    container.querySelector<HTMLElement>("[data-pb-sidebar]")!.getBoundingClientRect = () => ({ width: 320 }) as DOMRect;
+    act(() => notify!());
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+  });
+
+  it("focuses the handle on pointerdown and lets only the pointer that started a drag move or end it", async () => {
+    const { container } = renderShell([DOCS]);
+    const handle = await findResizeHandle(container);
+    handle.setPointerCapture = vi.fn();
+    handle.releasePointerCapture = vi.fn();
+    const width = () => handle.getAttribute("aria-valuenow");
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 300 });
+    expect(document.activeElement).toBe(handle);
+    fireEvent.pointerDown(handle, { pointerId: 2, clientX: 500 });
+    expect(handle.setPointerCapture).toHaveBeenCalledTimes(1);
+    fireEvent.pointerMove(handle, { pointerId: 2, clientX: 600 });
+    expect(width()).toBe("256");
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 350 });
+    expect(width()).toBe("306");
+
+    fireEvent.lostPointerCapture(handle, { pointerId: 2 });
+    expect(localStorage.getItem("pb-sidebar-width-v1")).toBeNull();
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 360 });
+    expect(width()).toBe("316");
+
+    fireEvent.lostPointerCapture(handle, { pointerId: 1 });
+    expect(localStorage.getItem("pb-sidebar-width-v1")).toBe("316");
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 400 });
+    expect(width()).toBe("316");
+  });
+
+  it("saves a keyboard width set during a drag when the pointer is released", async () => {
+    const { container } = renderShell([DOCS]);
+    const handle = await findResizeHandle(container);
+    handle.setPointerCapture = vi.fn();
+
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 300 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 364 });
+    expect(handle.getAttribute("aria-valuenow")).toBe("320");
+    fireEvent.keyDown(handle, { key: "End" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("480");
+
+    fireEvent.lostPointerCapture(handle, { pointerId: 1 });
+    expect(localStorage.getItem("pb-sidebar-width-v1")).toBe("480");
   });
 
   it("shows a DOWN root's section as an outage, never as an empty tree", async () => {
