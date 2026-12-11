@@ -13,6 +13,7 @@ export function breadcrumbTrail(roots: RootTree[], root: string, path: string) {
     return { key: folderPath, label: folder ? folderTitle(folder) : name, url: folder?.url ?? null };
   });
   const parent = folders.get(segments.join("/"));
-  const pageIsLanding = parent ? landingPage(parent)?.path === path : false;
+  // A folder whose URL a page owns has a null url, so its index renders at its own URL, not as the landing.
+  const pageIsLanding = parent?.url ? landingPage(parent)?.path === path : false;
   return path === "" ? [] : [rootCrumb, ...(pageIsLanding ? ancestors.slice(0, -1) : ancestors)];
 }

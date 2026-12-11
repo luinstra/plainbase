@@ -588,10 +588,16 @@ pub fn serve_route_parts(
         recovery.ok_or("route construction did not collect the serving services")?;
     // Recovery needs the rebuilt index and precedes the first live write.
     (control.initial_rebuild)(&builder)?;
-    writes.reconcile_dirty_pages()?;
-    proposals.reconcile_applying()?;
+    if config.public && builder.current().pages().is_empty() {
+        return Err("public mode cannot serve an empty index".into());
+    }
+    if !config.public {
+        // Leave write-side recovery state for a writable boot.
+        writes.reconcile_dirty_pages()?;
+        proposals.reconcile_applying()?;
+    }
     plainbase_sys::release_free_memory();
-    // Boot signals still take the crash-safe boot path through the rebuild and both reconciles.
+    // Boot signals still take the crash-safe boot path through the rebuild and any recovery.
     if let Some(arm) = &control.arm {
         arm(Arc::clone(&latch));
     }
@@ -1822,11 +1828,15 @@ mod rust_only {
 
     fn capture_startup(
         port: i32,
+        public: bool,
         control: ServerRunControl,
     ) -> Result<(RunOutcome, Vec<String>), BoxError> {
         let fixture = tempfile::tempdir()?;
         let content = fixture.path().join("docs");
-        // A missing root still serves. It keeps this log witness independent of native watchers.
+        // The ordinary startup witnesses use a missing root to avoid native watchers.
+        if public {
+            std::fs::create_dir(&content)?;
+        }
         let mut config = PlainbaseConfig::new(
             content,
             fixture.path().join("data"),
@@ -1835,6 +1845,7 @@ mod rust_only {
         );
         config.auth.mode = AuthMode::Off;
         config.git.enabled = Some(false);
+        config.public = public;
         let output = crate::cli::system_command_output("plain")?;
         let capture = super::log_capture::LogCapture::new(tracing::Level::INFO, None);
         let outcome = tracing::subscriber::with_default(capture.clone(), || {
@@ -1871,6 +1882,7 @@ mod rust_only {
         let record_bound = Arc::clone(&bound);
         let (success, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(move |latch| {
                     let _ = stop.set(latch);
@@ -1902,6 +1914,7 @@ mod rust_only {
         let occupied = TcpListener::bind("127.0.0.1:0")?;
         let (failure, lines) = capture_startup(
             i32::from(occupied.local_addr()?.port()),
+            false,
             ServerRunControl::default(),
         )?;
         assert!(matches!(failure.primary,
@@ -1919,6 +1932,7 @@ mod rust_only {
     {
         let (failure, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 initial_rebuild: Box::new(|_| Err("first rebuild failed".into())),
                 ..ServerRunControl::default()
@@ -1932,6 +1946,7 @@ mod rust_only {
 
         let (stopped, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(|latch| {
                     latch.request(StopCause::StdinClosed);
@@ -1946,12 +1961,148 @@ mod rust_only {
     }
 
     #[test]
+    fn public_mode_refuses_an_empty_index_before_startup() -> Result<(), BoxError> {
+        let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let stop_at_ready = Arc::clone(&latch);
+        let (outcome, lines) = capture_startup(
+            0,
+            true,
+            ServerRunControl {
+                arm: Some(Box::new(move |stop| {
+                    latch.set(stop).expect("one latch per run");
+                })),
+                on_ready: Some(Box::new(move |_, _| {
+                    stop_at_ready
+                        .get()
+                        .ok_or("ready before arm")?
+                        .request(StopCause::StdinClosed);
+                    Ok(())
+                })),
+                ..ServerRunControl::default()
+            },
+        )?;
+        assert!(
+            matches!(&outcome.primary,
+                Some((RunFailureSource::Boot, LifecycleFailure::Error(error)))
+                if error.to_string().contains("empty index"))
+                && lines.is_empty(),
+            "expected an empty index boot failure without startup lines, got {outcome:?} and {lines:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn public_mode_preserves_write_side_recovery_state() -> Result<(), BoxError> {
+        use plainbase_domain::content::TreePath;
+        use plainbase_domain::page::ProposalId;
+        use plainbase_domain::repository::{
+            DirtyPageRepository, ProposalOperation, ProposalRepository, ProposalRow,
+            ProposalStatus, Stage,
+        };
+        use plainbase_domain::root::RootedPageId;
+        use plainbase_domain::service::CitationFactory;
+        use plainbase_store::app_db::{SqliteDirtyPageRepository, SqliteProposalRepository};
+
+        let fixture = tempfile::tempdir()?;
+        let content = fixture.path().join("docs");
+        let data = fixture.path().join("data");
+        fs::create_dir(&content)?;
+        fs::create_dir(&data)?;
+        let bytes = b"# Interrupted save\n";
+        fs::write(content.join("page.md"), bytes)?;
+        let mut config = PlainbaseConfig::new(content, data, "127.0.0.1".into(), 0);
+        config.auth.mode = AuthMode::Off;
+        config.git.enabled = Some(false);
+        config.public = true;
+
+        let path = RootedPath {
+            root: RootName::PRIMARY,
+            path: TreePath::require("page.md")?,
+        };
+        let page = RootedPageId {
+            root: RootName::PRIMARY,
+            id: PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a")?,
+        };
+        let db_path = config.app_database_path();
+        let db = Arc::new(DatabaseFactory::create_driver(&db_path)?);
+        SqliteIdMapRepository::new(Arc::clone(&db)).bind(
+            &path,
+            page.id,
+            true,
+            &Supersession::none(),
+        )?;
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db));
+        dirty.mark(
+            page.id,
+            &path,
+            &CitationFactory.content_hash(bytes),
+            Stage::Writing,
+        )?;
+        let expected = dirty.get(&page)?.expect("seeded dirty row");
+        let proposal_id = ProposalId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5b")?;
+        SqliteProposalRepository::new(Arc::clone(&db)).insert(ProposalRow {
+            id: proposal_id,
+            operation: ProposalOperation::Edit,
+            page_id: Some(page.id),
+            root: path.root.clone(),
+            base_hash: Some(CitationFactory.content_hash(b"# Before the apply\n")),
+            target_path: path.path.clone(),
+            proposed_content: bytes.to_vec(),
+            rationale: "Interrupted apply".into(),
+            diff_artifact: String::new(),
+            status: ProposalStatus::Applying,
+            author_issuer: "builtin".into(),
+            author_external_id: "author".into(),
+            author_label: "Author".into(),
+            approver_issuer: None,
+            approver_external_id: None,
+            decision_comment: None,
+            created_at: time::OffsetDateTime::UNIX_EPOCH,
+            decided_at: None,
+            applied_commit: None,
+            status_reason: None,
+        })?;
+        db.close()?;
+
+        let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
+        let stop_at_ready = Arc::clone(&latch);
+        let outcome = run_server(
+            &config,
+            &crate::cli::system_command_output("plain")?,
+            &ServerOpeners::default(),
+            ServerRunControl {
+                arm: Some(Box::new(move |stop| {
+                    latch.set(stop).expect("one latch per run");
+                })),
+                on_ready: Some(Box::new(move |_, _| {
+                    stop_at_ready
+                        .get()
+                        .ok_or("ready before arm")?
+                        .request(StopCause::StdinClosed);
+                    Ok(())
+                })),
+                ..ServerRunControl::default()
+            },
+        );
+        assert_eq!(exit_code(&outcome), 0, "{outcome:?}");
+        let db = Arc::new(DatabaseFactory::create_driver(&db_path)?);
+        let dirty = SqliteDirtyPageRepository::new(Arc::clone(&db));
+        assert_eq!(dirty.get(&page)?, Some(expected));
+        let proposal = SqliteProposalRepository::new(db)
+            .find_by_id(proposal_id)?
+            .expect("seeded applying proposal");
+        assert_eq!(proposal.status, ProposalStatus::Applying);
+        Ok(())
+    }
+
+    #[test]
     fn stop_at_start_seam_leaves_http_unbound_without_startup_lines() -> Result<(), BoxError> {
         let latch = Arc::new(OnceLock::<Arc<StopLatch>>::new());
         let armed = Arc::clone(&latch);
         let stop_at_start = Arc::clone(&latch);
         let (stopped, lines) = capture_startup(
             0,
+            false,
             ServerRunControl {
                 arm: Some(Box::new(move |stop| {
                     armed.set(stop).expect("one latch per run");

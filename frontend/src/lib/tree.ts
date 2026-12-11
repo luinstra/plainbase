@@ -27,27 +27,42 @@ export function pageHref(root: string, page: TreePage): string {
   return page.url ?? permalinkOf(root, page.id);
 }
 
+/** A comparison key for reader pathnames and server-issued URLs. */
+export function contentKey(url: string): string {
+  const path = url !== "/" && url.endsWith("/") ? url.slice(0, -1) : url;
+  return JSON.stringify(path.split("/").map((segment) => {
+    try {
+      const decoded = decodeURIComponent(segment);
+      if (!decoded.includes("/")) return decoded.normalize("NFC");
+    } catch {
+      // Malformed percent escapes keep their raw spelling.
+    }
+    // Tag raw segments so an escaped slash and a decoded literal "%2F" stay distinct.
+    return [segment.normalize("NFC")];
+  }));
+}
+
 /**
  * The folder paths that must be open to reveal [pathname] in one root's sidebar tree.
  * Includes an addressed folder so its contents are visible; the synthetic root has no row.
  */
 export function ancestorFolderPaths(tree: TreeFolder, root: string, pathname: string): string[] {
   const ancestors: string[] = [];
-  const normalizedPath = pathname.replace(/\/+$/, "");
+  const pathKey = contentKey(pathname);
   const parsedDiagram = parseDiagramPath(pathname);
   const activeDiagramPath = parsedDiagram?.root === root ? parsedDiagram.path : null;
 
   function containsActivePath(folder: TreeFolder): boolean {
     for (const child of folder.children) {
       if (child.type === "page") {
-        if (pageHref(root, child) === pathname) return true;
+        if (contentKey(pageHref(root, child)) === pathKey) return true;
         continue;
       }
       if (child.type === "diagram") {
         if (child.path === activeDiagramPath) return true;
         continue;
       }
-      if (child.url?.replace(/\/+$/, "") === normalizedPath) {
+      if (child.url !== null && contentKey(child.url) === pathKey) {
         ancestors.unshift(child.path);
         return true;
       }
@@ -195,15 +210,16 @@ export function foldersByPath(root: TreeFolder): Map<string, TreeFolder> {
 /**
  * The entry whose folder owns a root-content location, if any - the folder-landing resolution
  * (ADR-0003). Each entry's synthetic root folder is included (its `url` is the bare
- * root URL). Matched verbatim against the server-issued `url`: the server is the single URL
- * authority, so nothing is slugified or re-encoded client-side.
+ * root URL). The shared content key compares the pathname with the server-issued `url`.
+ * The server URL remains the navigation target.
  * There is no fallback that re-reads a rootless tail under the primary. An unknown first segment gets a 404 from
  * the server, so resolving it here would disagree with the address and silently move a folder URL to a new root.
  */
 export function folderByUrl(roots: RootTree[], pathname: string): FolderEntry | null {
+  const pathKey = contentKey(pathname);
   for (const entry of roots) {
     for (const node of walk([entry.tree])) {
-      if (node.type === "folder" && node.url !== null && node.url === pathname) {
+      if (node.type === "folder" && node.url !== null && contentKey(node.url) === pathKey) {
         return { root: entry.root, available: entry.available, folder: node };
       }
     }
@@ -312,10 +328,9 @@ export function nonLandingChildren(folder: TreeFolder): TreeNode[] {
 }
 
 /**
- * The entry whose folder's landing page (index/README) is the page `pageId` WITHIN [root], if any. A
- * landing page has one canonical home - the folder URL - so its own bare-page URL is redirected there;
- * this is the lookup that recognizes such a URL. Each entry's root folder is included (its landing
- * answers its server-issued root URL).
+ * The entry whose folder's landing page (index/README) is the page `pageId` within [root], if any.
+ * The bare-page URL redirects when the folder has a URL. If a page owns the folder address, the
+ * index or README keeps its own URL. The lookup includes the root folder.
  *
  * [root] is REQUIRED and is the caller's ALREADY-RESOLVED root (`PageResponse.root`), not a guess: a
  * page id can be held by more than one root (per-root identity), and two roots holding

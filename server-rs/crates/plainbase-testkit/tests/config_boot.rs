@@ -936,7 +936,9 @@ fn invalid_environment(setting: Setting) -> Option<&'static str> {
         | Setting::MaxWriteBodyBytes
         | Setting::MaxAssetBytes
         | Setting::S3PollSeconds => Some("not-an-integer"),
-        Setting::GitEnabled | Setting::InsecureHttp | Setting::S3PathStyle => Some("not-a-boolean"),
+        Setting::GitEnabled | Setting::InsecureHttp | Setting::S3PathStyle | Setting::Public => {
+            Some("not-a-boolean")
+        }
         Setting::AuthMode | Setting::StorageBackend => Some("unknown-mode"),
         Setting::TrustedProxy => Some("not-a-cidr"),
         Setting::AgentDirectCommitGlobs => Some("bad/../glob"),
@@ -1607,13 +1609,14 @@ fn real_subprocess_cwd_anchors_relative_state_and_content_independently_of_a_sep
 fn every_fixed_alias_has_a_behavioral_row_and_dynamic_families_have_real_decoder_assertions()
 -> TestResult {
     let cwd = std::env::current_dir()?;
-    // State selection and themes have their own decoder assertions instead of an input row.
+    // State selection, themes and public mode have their own decoder assertions.
     let explicit = [
         Setting::DataDir,
         Setting::Home,
         Setting::Theme,
         Setting::ThemeLight,
         Setting::ThemeDark,
+        Setting::Public,
     ];
     let covered: IndexSet<Setting> = input_rows(&cwd)
         .iter()

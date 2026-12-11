@@ -3,9 +3,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { pageByPathQuery, treeQuery } from "../api/queries";
+import { pageByPathQuery, pageHtmlQuery, treeQuery } from "../api/queries";
 import type { PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
+import { primePageDiscussionLists } from "./pageDiscussionFixture";
 
 const emptyTree: TreeResponse = { roots: [{ root: "docs", available: true, editable: true, primary: true, tree: { type: "folder", name: "", title: null, description: null, path: "", url: "/docs", page_count: 0, children: [] } }] };
 
@@ -119,6 +120,65 @@ describe("W6 editor", () => {
 
     await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("# Deploy Guide");
+  });
+
+  it("reads a page from a read-only root even with mode=edit", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
+    const url = "/handbook/guides/deploy-guide";
+    const page = { ...pageResponse(url), root: "handbook" };
+    const { view } = renderEditorAt(url + "?mode=edit", (qc) => {
+      const docs = emptyTree.roots[0];
+      qc.setQueryData(treeQuery.queryKey, { roots: [
+        docs, { ...docs, root: "handbook", primary: false, editable: false, tree: { ...docs.tree, url: "/handbook" } },
+      ] });
+      qc.setQueryData(pageByPathQuery("handbook/guides/deploy-guide").queryKey, page);
+      qc.setQueryData(pageHtmlQuery(page.id, page.root).queryKey, { ...page, html: "<h1>Deploy Guide</h1>", headings: [] });
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor], .pb-prose h1")).not.toBeNull());
+    expect(view.container.querySelector("[data-pb-editor]")).toBeNull();
+    expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
+  });
+
+  it("mounts the editor when a tree refresh makes the root editable", async () => {
+    const readOnly = { roots: [{ ...emptyTree.roots[0], editable: false }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(input === "/api/v1/tree" ? emptyTree : { html: "", headings: [] })));
+    const path = "docs/guides/deploy-guide";
+    const page = pageResponse(`/${path}`);
+    const { view, queryClient } = renderEditorAt(`/${path}?mode=edit`, (qc) => {
+      qc.setQueryData(treeQuery.queryKey, readOnly);
+      qc.setQueryData(pageByPathQuery(path).queryKey, page);
+      qc.setQueryData(pageHtmlQuery(page.id, page.root).queryKey, { ...page, html: "<h1>Deploy Guide</h1>", headings: [] });
+      primePageDiscussionLists(qc);
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toBe("Deploy Guide"));
+    expect(view.container.querySelector("[data-pb-editor]")).toBeNull();
+    expect(view.container.querySelector("[data-pb-new-page]")).toBeNull();
+
+    await act(async () => { await queryClient.refetchQueries({ queryKey: treeQuery.queryKey }); });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-new-page]")).not.toBeNull());
+
+    expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull();
+  });
+
+  it("keeps the editor and its draft when a tree refresh makes the root read-only", async () => {
+    const readOnly = { roots: [{ ...emptyTree.roots[0], editable: false }] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+      jsonResponse(input === "/api/v1/tree" ? readOnly : { html: "", headings: [] })));
+    const path = "docs/guides/deploy-guide";
+    const { view, queryClient } = renderEditorAt(`/${path}?mode=edit`, (qc) => {
+      qc.setQueryData(pageByPathQuery(path).queryKey, pageResponse(`/${path}`));
+    });
+    await appendToEditor(view, "Keep this draft.\n");
+    const editor = view.container.querySelector("[data-pb-editor]");
+    expect(editor).not.toBeNull();
+    expect(view.container.querySelector("[data-pb-new-page]")).not.toBeNull();
+
+    await act(async () => { await queryClient.refetchQueries({ queryKey: treeQuery.queryKey }); });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-new-page]")).toBeNull());
+
+    expect(view.container.querySelector("[data-pb-editor]")).toBe(editor);
+    expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("Keep this draft.");
   });
 
   it("renders the stable editor selectors", async () => {
@@ -386,6 +446,17 @@ describe("W6 editor", () => {
     await appendToEditor(view, "more.\n");
     await waitFor(() => expect(view.container.querySelector<HTMLButtonElement>("[data-pb-save]")?.disabled).toBe(false));
     expect(view.container.querySelector("[data-pb-uneditable]")).toBeNull();
+  });
+
+  it("replaces a non-ASCII alias with the canonical page URL while editing", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
+    const canonical = "/docs/caf%C3%A9/menu";
+    const { history, view } = renderEditorAt("/docs/ancien-caf%C3%A9?mode=edit", (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/ancien-café").queryKey, pageResponse(canonical));
+      qc.setQueryData(pageByPathQuery("docs/café/menu").queryKey, pageResponse(canonical));
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
+    await waitFor(() => expect(history.location.href).toBe(canonical + "?mode=edit"));
   });
 
   it("an alias edit URL canonicalizes the path while preserving ?mode=edit", async () => {

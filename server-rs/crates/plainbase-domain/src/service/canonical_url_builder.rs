@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use indexmap::IndexMap;
 
 use crate::compat;
-use crate::content::{ContentFolder, RawByteOrder, TreePath};
+use crate::content::{ContentFolder, DiagramAsset, RawByteOrder, TreePath};
 use crate::model::PathSlugCollision;
+use crate::page::RootSection;
 use crate::render::HeadingSlugger;
 use crate::root::RootName;
 
@@ -155,6 +156,32 @@ impl CanonicalUrlBuilder {
                 };
                 (folder.path.clone(), url_path)
             })
+            .collect()
+    }
+
+    /// The folder URLs in `section` that a folder with a page or browser-addressable diagram beneath it
+    /// owns. When two folders share a URL, the first in folder order decides it.
+    pub(crate) fn live_folder_urls(section: &RootSection) -> HashSet<TreePath> {
+        let assets = section
+            .assets
+            .iter()
+            .filter(|asset| DiagramAsset::is_browser_addressable(asset));
+        let mut live_dirs: HashSet<&[String]> = HashSet::new();
+        for path in section.pages.iter().map(|page| &page.path).chain(assets) {
+            let segments = path.segments();
+            live_dirs.extend((1..segments.len()).map(|len| &segments[..len]));
+        }
+        let mut by_url: HashMap<TreePath, bool> = HashMap::new();
+        for (folder, url) in Self::folder_url_paths(&section.folders) {
+            if let Some(url) = url {
+                by_url
+                    .entry(url)
+                    .or_insert_with(|| live_dirs.contains(folder.segments()));
+            }
+        }
+        by_url
+            .into_iter()
+            .filter_map(|(url, live)| live.then_some(url))
             .collect()
     }
 

@@ -57,10 +57,12 @@ Read for code, architecture, dependency, storage and configuration work. The
   adding them later can refuse existing installations. Check actual registrations and refusal paths.
   Update test names/rationale with the behavior, not just booleans. See
   [reserved root segments](../../server-rs/crates/plainbase-domain/src/root/reserved_segments.rs).
-- Reader addresses come from server-provided page/folder URLs. Match a folder URL verbatim after a
-  by-path 404; never slugify or invent it client-side. An authored index/README replaces the generated
-  listing, and its bare-page address canonicalizes to the folder. Preserve the current-address guard
-  before redirects so an outgoing page cannot undo a newer navigation. See the amendments in
+- Reader addresses come from server-provided page/folder URLs. After a by-path 404, compare the pathname
+  with folder URLs through the shared content key and use the server URL for navigation. An authored
+  index/README replaces the generated listing, and its bare-page address canonicalizes to the folder
+  when the folder URL is available. When a page owns the folder URL, the index keeps its own address.
+  Preserve the current-address guard before redirects so an outgoing page cannot undo a newer
+  navigation. See the amendments in
   [ADR-0003](../decisions/0003-folder-landing-pages.md) and `DocsPage`/`folderByUrl`.
 
 ## Dependencies and boundaries

@@ -138,6 +138,17 @@ impl<'a> ObjectMirrorFiles<'a> {
             ))
             .into());
         }
+        // The lexical check above cannot see a linked directory, which would carry the write
+        // outside the mirror. Missing components are fine: create_dir_all makes real ones.
+        if self.has_linked_parent(raw_relative) {
+            tracing::warn!(
+                "refusing mirror write of a key under a symlinked directory: '{raw_relative}'"
+            );
+            return Err(ObjectStoreException::new(format!(
+                "mirror key '{raw_relative}' resolves through a symlinked directory"
+            ))
+            .into());
+        }
         let target = self.root.join(raw_relative);
         let parent = target.parent().ok_or_else(|| {
             io::Error::new(
@@ -193,8 +204,9 @@ impl<'a> ObjectMirrorFiles<'a> {
         result
     }
 
-    /// Checks for a regular file at the raw location, without following a final symlink.
-    /// Directories and symlinks do not hold mirror bytes.
+    /// Checks for a regular file at the raw location, reached without following any link.
+    /// Directories and symlinks do not hold mirror bytes, and the scan never serves a file
+    /// behind a linked parent, so counting one as held would let a scan claim completeness.
     /// Pass the raw spelling of a key accepted by [`Self::eligible_tree_path`].
     #[must_use = "raw mirror presence must be checked before trusting the recorded bytes"]
     pub fn holds_raw(&self, raw_relative: &str) -> Result<bool, GlobPathError> {
@@ -203,39 +215,125 @@ impl<'a> ObjectMirrorFiles<'a> {
                 path: raw_relative.to_owned(),
             });
         }
-        Ok(self
-            .root
-            .join(raw_relative)
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file()))
+        Ok(self.holds_unlinked_raw(raw_relative))
+    }
+
+    /// Checks for a regular file at the raw location with no link below the mirror root.
+    /// Reading through a linked parent could reach a file outside the mirror.
+    #[must_use = "a missing or linked file must not be read as mirror content"]
+    pub fn holds_unlinked_raw(&self, raw_relative: &str) -> bool {
+        let mut target = self.root.to_path_buf();
+        let mut regular = false;
+        for segment in raw_relative.split('/') {
+            target.push(segment);
+            match target.symlink_metadata() {
+                Ok(metadata) if !metadata.file_type().is_symlink() => regular = metadata.is_file(),
+                _ => return false,
+            }
+        }
+        regular
+    }
+
+    fn has_linked_parent(&self, raw_relative: &str) -> bool {
+        let Some((parents, _)) = raw_relative.rsplit_once('/') else {
+            return false;
+        };
+        let mut dir = self.root.to_path_buf();
+        parents.split('/').any(|segment| {
+            dir.push(segment);
+            dir.symlink_metadata()
+                .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        })
     }
 
     /// Enumerates held bucket-managed files, including metadata sidecars, in scan order.
+    /// Strict callers need both the scan and sidecar discovery to be complete.
     pub fn paths(
         &self,
-        scan: impl FnOnce() -> Result<ScanResult, RootStoreError>,
+        scanned: ScanResult,
+        require_complete: bool,
     ) -> Result<IndexSet<TreePath>, RootStoreError> {
-        let scanned = scan()?;
+        if require_complete && !scanned.complete {
+            return Err(RootStoreError::IncompleteScan);
+        }
         // Delete callers visit this set in order. Keep first occurrence, with files before sidecars.
         let mut paths: IndexSet<_> = scanned.files.into_iter().map(|file| file.path).collect();
-        for folder in scanned
-            .folders
-            .into_iter()
-            .filter(|folder| folder.meta.is_some())
-        {
-            let sidecar = folder
-                .path
-                .resolve_child(FOLDER_META_NAME)
-                .map_err(|error| RootStoreError::Other(Box::new(error)))?;
-            paths.insert(sidecar);
+        let folders =
+            std::iter::once(None).chain(scanned.folders.iter().map(|folder| Some(&folder.path)));
+        for folder in folders {
+            let dir = if let Some(folder) = folder {
+                let dir = self
+                    .root
+                    .join(self.mirror.resolve_repo_relative_path(folder));
+                if !self.mirror.allows_folder_metadata(folder, &dir) {
+                    continue;
+                }
+                dir
+            } else {
+                // The root has no folder TreePath. Apply the same key policy as hydration.
+                if MirrorKeyFunnel::eligible(FOLDER_META_NAME, self.root, self.ignore_rules)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?
+                    .is_none()
+                {
+                    continue;
+                }
+                self.root.to_path_buf()
+            };
+            match has_folder_sidecar(&dir) {
+                Ok(true) => {
+                    let sidecar = TreePath::child_of(folder, FOLDER_META_NAME)
+                        .map_err(|error| RootStoreError::Other(Box::new(error)))?;
+                    paths.insert(sidecar);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(directory = %dir.display(), %error, "could not inspect folder sidecar");
+                    if require_complete {
+                        return Err(RootStoreError::IncompleteScan);
+                    }
+                }
+            }
         }
         Ok(paths)
     }
 
-    /// Deletes the retained raw file and its empty parents. False means the caller must keep state.
+    /// The first link directly inside the mirror root or a folder `scanned` entered. That walk
+    /// skips every such link, and any of them could hide content from it.
+    pub fn first_skipped_link(&self, scanned: &ScanResult) -> io::Result<Option<String>> {
+        let folders = scanned
+            .folders
+            .iter()
+            .map(|folder| self.mirror.resolve_repo_relative_path(&folder.path));
+        for relative in std::iter::once(String::new()).chain(folders) {
+            for entry in fs::read_dir(self.root.join(&relative))? {
+                let entry = entry?;
+                if entry.file_type()?.is_symlink() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    return Ok(Some(if relative.is_empty() {
+                        name.into_owned()
+                    } else {
+                        format!("{relative}/{name}")
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// Deletes the retained raw file and its empty parents, refusing a key under a linked directory.
+    /// False means the caller must keep state.
     #[must_use = "the mirror can still serve the file when deletion fails"]
     pub fn delete(&self, path: &TreePath) -> bool {
-        let target = self.mirror.on_disk_target(path);
+        // One resolution feeds both the link check and the unlink, so they see the same components.
+        let raw_relative = self.mirror.resolve_repo_relative_path(path);
+        if self.has_linked_parent(&raw_relative) {
+            tracing::warn!(
+                "refusing mirror delete of a key under a symlinked directory: '{raw_relative}'"
+            );
+            return false;
+        }
+        let target = self.root.join(&raw_relative);
         tracing::info!("deleting mirror file absent from the bucket: {path}");
         if let Err(failure) = delete_if_exists(&target) {
             tracing::warn!("mirror delete of '{path}' failed ({failure}); keeping state");
@@ -250,7 +348,8 @@ impl<'a> ObjectMirrorFiles<'a> {
             return;
         };
         for dir in dir.ancestors() {
-            // Delete a parent link itself if it points to an empty directory.
+            // The delete guard refuses linked parents, so a link reaches this loop only if swapped in
+            // after that check; it is then removed itself when it points to an empty directory.
             // Parent pruning is best effort and stops before the mirror root.
             if dir == self.root
                 || !dir.starts_with(self.root)
@@ -262,6 +361,21 @@ impl<'a> ObjectMirrorFiles<'a> {
             }
         }
     }
+}
+
+fn has_folder_sidecar(dir: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        // A lookup by a synthesized name can match a differently cased file.
+        if entry.file_name() == FOLDER_META_NAME {
+            return match entry.path().symlink_metadata() {
+                Ok(metadata) => Ok(metadata.is_file()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            };
+        }
+    }
+    Ok(false)
 }
 
 /// Lists a complete generation for one configured bucket prefix and root binding.
@@ -1041,6 +1155,29 @@ mod tests {
     }
 
     #[test]
+    fn raw_write_refuses_a_symlinked_parent_below_the_mirror_root() {
+        with_mirror(&RealFileAtomics, |files| {
+            let outside = files.root.parent().unwrap().join("outside");
+            fs::create_dir(&outside).unwrap();
+            symlink(&outside, files.root.join("linked")).unwrap();
+            fs::create_dir(files.root.join("real")).unwrap();
+            symlink(&outside, files.root.join("real/linked")).unwrap();
+            for key in [
+                "linked/new.md",
+                "linked/deeper/new.md",
+                "real/linked/new.md",
+            ] {
+                let error = files.write_raw(key, b"escaped", true).unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    format!("mirror key '{key}' resolves through a symlinked directory")
+                );
+            }
+            assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        });
+    }
+
+    #[test]
     fn targeted_and_full_sweeps_keep_same_file_aliases_and_remove_distinct_stale_spellings() {
         with_mirror(&RealFileAtomics, |files| {
             let composed = "éá.md";
@@ -1195,7 +1332,7 @@ mod tests {
                 .map(|file| file.path.value())
                 .chain(std::iter::once(sidecar))
                 .collect();
-            let paths = files.paths(|| Ok(scanned)).unwrap();
+            let paths = files.paths(scanned, false).unwrap();
             assert_eq!(paths.len(), 3);
             assert_eq!(
                 paths.iter().map(TreePath::value).collect::<Vec<_>>(),
@@ -1231,7 +1368,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_prunes_a_directory_symlink_only_when_its_referent_is_empty() {
+    fn delete_refuses_a_key_under_a_directory_symlink_inside_the_mirror() {
         with_mirror(&RealFileAtomics, |files| {
             let referent = files.root.join("referent");
             let link = files.root.join("link");
@@ -1240,17 +1377,33 @@ mod tests {
             fs::write(referent.join("last.md"), b"last").unwrap();
             symlink(&referent, &link).unwrap();
 
-            assert!(files.delete(&TreePath::of("link/first.md").unwrap()));
-            assert!(
-                link.is_symlink(),
-                "parent link must survive while its referent contains a file"
-            );
-            assert!(files.delete(&TreePath::of("link/last.md").unwrap()));
+            assert!(!files.delete(&TreePath::of("link/first.md").unwrap()));
+            assert!(link.is_symlink());
+            assert_eq!(fs::read(referent.join("first.md")).unwrap(), b"first");
+            assert_eq!(fs::read(referent.join("last.md")).unwrap(), b"last");
+        });
+    }
+
+    #[test]
+    fn delete_refuses_a_key_under_a_link_to_outside_the_mirror() {
+        with_mirror(&RealFileAtomics, |files| {
+            let outside = files.root.parent().unwrap().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("note.md"), b"outside").unwrap();
+            let link = files.root.join("linked");
+            symlink(&outside, &link).unwrap();
+
+            let warnings = Warnings::default();
+            let mut deleted = None;
+            warnings
+                .capture(|| deleted = Some(files.delete(&TreePath::of("linked/note.md").unwrap())));
+            assert_eq!(deleted, Some(false));
             assert_eq!(
-                link.symlink_metadata().unwrap_err().kind(),
-                io::ErrorKind::NotFound
+                *warnings.0.lock().unwrap(),
+                ["refusing mirror delete of a key under a symlinked directory: 'linked/note.md'"]
             );
-            assert!(referent.is_dir());
+            assert_eq!(fs::read(outside.join("note.md")).unwrap(), b"outside");
+            assert!(link.is_symlink());
         });
     }
 

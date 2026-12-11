@@ -1380,6 +1380,7 @@ fn a_running_server_s_data_dir_lock_makes_reindex_refuse_with_exit_1_and_write_n
             config.data_dir.display()
         )));
         assert!(err.contains("POST /api/v1/admin/reindex"));
+        assert!(err.contains("public mode"), "{err}");
         // The lock is checked before opening the search engine underneath a running server.
         assert!(!config.search_database_path().try_exists()?);
         lock.release()?;

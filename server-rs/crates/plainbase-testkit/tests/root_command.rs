@@ -182,6 +182,54 @@ fn add_writes_roots_conf_exits_0_prints_the_absolute_path_and_restart_to_apply()
 }
 
 #[test]
+fn public_mode_refuses_managed_root_changes_and_preserves_the_file() {
+    let world = World::new(None, None).unwrap();
+    let notes = world.tmp("notes");
+    let extra = world.tmp("extra");
+    fs::create_dir(&notes).unwrap();
+    fs::create_dir(&extra).unwrap();
+    let capture = CommandOutputCapture::default();
+    assert_eq!(
+        world.root(
+            &["add", "notes", notes.to_str().unwrap(), "--editable"],
+            &capture
+        ),
+        0
+    );
+    let roots = world.config().unwrap().roots;
+    assert!(
+        roots
+            .extras()
+            .any(|root| root.name.value() == "notes" && root.editable)
+    );
+
+    write_config(&world.operator_config(), "public = true\n").unwrap();
+    let before = fs::read(world.managed_config()).unwrap();
+    for args in [
+        ["add", "extra", extra.to_str().unwrap()].as_slice(),
+        ["remove", "notes"].as_slice(),
+    ] {
+        let mut status = 0;
+        let error = capture.capture_stderr(|capture| status = world.root(args, capture));
+        let after = fs::read(world.managed_config()).unwrap();
+        assert!(
+            status == 1 && after == before,
+            "{args:?} exited {status} with {error:?}. Managed roots after the command:\n{}",
+            String::from_utf8_lossy(&after)
+        );
+        assert_eq!(
+            error.trim(),
+            "root: cannot change managed roots in public mode"
+        );
+    }
+
+    let listed = capture.capture_stdout(|capture| {
+        assert_eq!(world.root(&["list"], capture), 0);
+    });
+    assert!(listed.contains("notes"), "{listed}");
+}
+
+#[test]
 fn plainbase_conf_is_byte_identical_before_and_after_every_add_and_remove_comments_and_all() {
     let world = World::new(
         Some(include_str!(concat!(

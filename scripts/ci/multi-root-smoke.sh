@@ -81,6 +81,8 @@ printf '# Refused\n\nA real tree for the refused-add rows, so the refusal is the
 export DATA_DIR="$tmp/data"
 export PLAINBASE_HOST=127.0.0.1
 export PLAINBASE_PORT="$PORT"
+# Public mode refuses root changes, so an inherited switch would fail `root add`.
+unset PLAINBASE_PUBLIC
 
 expect_exit 0 "paths --json" "$BIN" paths --json
 jq -se --arg operator "$DATA_DIR/plainbase.toml" 'length == 1 and .[0].configFiles.operator == $operator' "$tmp/cli.out" >/dev/null \

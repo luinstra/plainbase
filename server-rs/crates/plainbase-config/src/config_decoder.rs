@@ -42,6 +42,7 @@ impl ConfigDecoder {
     ) -> Result<DecodedConfiguration, DecoderInputError> {
         use Setting::{
             ContentDir, GitEnabled, Host, InsecureHttp, MaxAssetBytes, MaxWriteBodyBytes, Port,
+            Public,
         };
 
         let mut inputs = DecoderInputs::new(env, &sources.operator, invocation_cwd);
@@ -62,13 +63,25 @@ impl ConfigDecoder {
         )?;
         let content_dir = inputs.path(ContentDir, content_dir_raw)?;
         let storage = build_storage(&mut inputs, insecure_http)?;
-        let roots = RootsConfigParser::parse(sources, &content_dir, &storage, &mut inputs)?;
+        let public = inputs.pick(
+            Public,
+            inputs.bool(Public)?.filter(|on| *on),
+            |inputs| inputs.file_bool(Public),
+            false,
+        )?;
+        let roots = RootsConfigParser::parse(sources, &content_dir, &storage, public, &mut inputs)?;
+        if public && storage.backend == StorageBackend::Object {
+            return Err(DecoderInputError::PublicWithObjectStorage);
+        }
         let git_enabled = inputs.pick(
             GitEnabled,
             inputs.bool(GitEnabled)?.map(Some),
             |inputs| inputs.file_bool(GitEnabled).map(|value| value.map(Some)),
             None,
         )?;
+        if public && git_enabled == Some(true) {
+            return Err(DecoderInputError::PublicWithGitEnabled);
+        }
         RootsConfigParser::require_coherent_main_history(&roots, git_enabled)?;
         let config = PlainbaseConfig {
             content_dir,
@@ -99,7 +112,8 @@ impl ConfigDecoder {
             max_asset_bytes: inputs
                 .positive_size(MaxAssetBytes, PlainbaseConfig::DEFAULT_MAX_ASSET_BYTES)?,
             git: build_git(&mut inputs, git_enabled)?,
-            auth: build_auth(&mut inputs, insecure_http, &roots)?,
+            auth: build_auth(&mut inputs, insecure_http, &roots, public)?,
+            public,
             roots: Arc::new(roots),
             theme: parse_theme(&mut inputs)?,
         };
@@ -217,6 +231,7 @@ fn build_auth(
     inputs: &mut DecoderInputs<'_>,
     insecure_http: bool,
     roots: &RootsConfig,
+    public: bool,
 ) -> Result<AuthConfig, DecoderInputError> {
     use Setting::{
         AuthMode as Mode, McpAllowedHosts, McpAllowedOrigins, ProxyIdentityHeader, ProxySecret,
@@ -224,13 +239,21 @@ fn build_auth(
     };
 
     // Keep this read order because the first invalid input is the one reported to the operator.
+    let mode = AuthMode::parse(inputs.pick(
+        Mode,
+        inputs.env(Mode).map(Some),
+        |inputs| inputs.string(Mode).map(|value| value.map(Some)),
+        None,
+    )?)?;
+    if public {
+        match mode {
+            AuthMode::Off => {}
+            AuthMode::Builtin => return Err(DecoderInputError::PublicWithBuiltinAuth),
+            AuthMode::Proxy => return Err(DecoderInputError::PublicWithProxyAuth),
+        }
+    }
     Ok(AuthConfig {
-        mode: AuthMode::parse(inputs.pick(
-            Mode,
-            inputs.env(Mode).map(Some),
-            |inputs| inputs.string(Mode).map(|value| value.map(Some)),
-            None,
-        )?)?,
+        mode,
         trusted_proxy_cidrs: require_parseable_cidrs(inputs.pick(
             TrustedProxy,
             inputs.env(TrustedProxy).map(to_comma_list),
@@ -906,6 +929,7 @@ impl<'a> DecoderInputs<'a> {
                 };
                 optional_text(leaf.map(|leaf| leaf.value()))
             }
+            Public => InputValue::Bool(config.public),
         }
     }
 }
@@ -1055,19 +1079,32 @@ impl RootsConfigParser {
         sources: &ConfigSources,
         content_dir: &Path,
         storage: &StorageConfig,
+        public: bool,
         inputs: &mut DecoderInputs<'_>,
     ) -> Result<RootsConfig, DecoderInputError> {
         let operator = inputs.file();
         let declared_present = operator.has_path(ConfigInputCatalog::ROOTS_PATH);
-        let mut declared = Self::parse_root_block(operator, inputs, InputSource::OperatorFile)?;
+        let mut declared =
+            Self::parse_root_block(operator, inputs, InputSource::OperatorFile, public)?;
         let managed = Self::parse_root_block(
             FileInputs::new(&sources.managed),
             inputs,
             sources.managed_source,
+            public,
         )?;
         // An empty managed table has the same topology as an absent managed document.
         if !declared_present && managed.is_empty() {
-            return Ok(RootsConfig::synthesized(content_dir, storage));
+            let synthesized = RootsConfig::synthesized(content_dir, storage);
+            if !public {
+                return Ok(synthesized);
+            }
+            let primary = Self::apply_public_mode(synthesized.primary().clone(), public);
+            return Ok(RootsConfig::of(
+                vec![primary],
+                RootsOrigin::Synthesized,
+                false,
+                IndexSet::new(),
+            )?);
         }
         if storage.backend == StorageBackend::Object {
             return Err(DecoderInputError::RootsWithObjectStorage);
@@ -1089,11 +1126,12 @@ impl RootsConfigParser {
             return Err(DecoderInputError::OverlappingRoots(overlap.join(", ")));
         }
         if !declared_present {
-            declared.push(
+            declared.push(Self::apply_public_mode(
                 RootsConfig::synthesized(content_dir, storage)
                     .primary()
                     .clone(),
-            );
+                public,
+            ));
         }
         declared.extend(managed);
         Ok(RootsConfig::of(
@@ -1102,6 +1140,19 @@ impl RootsConfigParser {
             declared_present,
             managed_names,
         )?)
+    }
+
+    fn apply_public_mode(root: Root, public: bool) -> Root {
+        if public {
+            Root {
+                editable: false,
+                discussions_enabled: false,
+                history: HistoryMode::Off,
+                ..root
+            }
+        } else {
+            root
+        }
     }
 
     fn require_coherent_main_history(
@@ -1121,6 +1172,7 @@ impl RootsConfigParser {
         file: FileInputs<'_>,
         inputs: &mut DecoderInputs<'_>,
         source: InputSource,
+        public: bool,
     ) -> Result<Vec<Root>, DecoderInputError> {
         let Some(table) = file.table(ConfigInputCatalog::ROOTS_PATH)? else {
             return Ok(Vec::new());
@@ -1128,7 +1180,7 @@ impl RootsConfigParser {
         // The document's first-appearance order defines rank, even when docs is not first.
         table
             .iter()
-            .map(|(key, node)| Self::parse_root(key, node, file, inputs, source))
+            .map(|(key, node)| Self::parse_root(key, node, file, inputs, source, public))
             .collect()
     }
 
@@ -1138,6 +1190,7 @@ impl RootsConfigParser {
         file: FileInputs<'_>,
         inputs: &mut DecoderInputs<'_>,
         source: InputSource,
+        public: bool,
     ) -> Result<Root, DecoderInputError> {
         use RootField::*;
 
@@ -1208,6 +1261,7 @@ impl RootsConfigParser {
             folder_labels: Self::parse_folder_labels(&mut fields)?,
             discussions_enabled: fields.boolean(DiscussionsEnabled)?.unwrap_or(true),
         };
+        let root = Self::apply_public_mode(root, public);
         inputs.root(&root, &fields.selected, source, invocation_base(path))?;
         Ok(root)
     }
@@ -1556,6 +1610,18 @@ pub enum DecoderInputError {
          the other forces it on. Set exactly one of them."
     )]
     OffHistoryWithGitEnabled,
+    /// Public mode requires auth to be off.
+    #[error("public mode cannot be combined with auth.mode=builtin")]
+    PublicWithBuiltinAuth,
+    /// Public mode requires auth to be off.
+    #[error("public mode cannot be combined with auth.mode=proxy")]
+    PublicWithProxyAuth,
+    /// Public mode requires local storage.
+    #[error("public mode cannot be combined with storage.backend=object")]
+    PublicWithObjectStorage,
+    /// Public mode turns off Git history.
+    #[error("public mode cannot be combined with git.enabled=true")]
+    PublicWithGitEnabled,
     /// A root name resembling a page ID would make bare page permalinks ambiguous.
     #[error(
         "roots.{0}: a root name may not look like a page id (a 32-hex or UUID string) - \
@@ -1847,6 +1913,172 @@ mod tests {
         let mut env = env.clone();
         env.insert("DATA_DIR".to_owned(), "state".to_owned());
         ConfigDecoder::decode(&env, &sources, Path::new("/invocation"))
+    }
+
+    #[test]
+    fn public_switch_false_environment_allows_the_file_to_enable_public() {
+        let env = IndexMap::from([("PLAINBASE_PUBLIC".to_owned(), "false".to_owned())]);
+        let decoded = decode_sources("public = true", "", &env).unwrap();
+        assert!(
+            decoded.config.public,
+            "decoded public as {}",
+            decoded.config.public
+        );
+        let selected = record(&decoded.provenance, Setting::Public);
+        assert_eq!(selected.source(), InputSource::OperatorFile);
+        assert_eq!(selected.value(), &InputValue::Bool(true));
+    }
+
+    #[test]
+    fn public_switch_guards_environment_one_and_default_off() {
+        let enabled = IndexMap::from([("PLAINBASE_PUBLIC".to_owned(), "1".to_owned())]);
+        for (env, expected, source) in [
+            (enabled, true, InputSource::Environment),
+            (IndexMap::new(), false, InputSource::Default),
+        ] {
+            let decoded = decode_sources("", "", &env).unwrap();
+            assert_eq!(decoded.config.public, expected);
+            let selected = record(&decoded.provenance, Setting::Public);
+            assert_eq!(selected.source(), source);
+            assert_eq!(selected.value(), &InputValue::Bool(expected));
+        }
+    }
+
+    #[test]
+    fn public_switch_validates_the_environment_before_the_file() {
+        let env = IndexMap::from([("PLAINBASE_PUBLIC".to_owned(), "not-a-boolean".to_owned())]);
+        let error = decode_sources("public = true", "", &env).unwrap_err();
+        assert!(
+            matches!(error, DecoderInputError::InvalidBoolean { label, raw }
+            if label == "PLAINBASE_PUBLIC" && raw == "not-a-boolean")
+        );
+    }
+
+    fn root_access(root: &Root) -> (bool, bool, HistoryMode) {
+        (root.editable, root.discussions_enabled, root.history)
+    }
+
+    fn assert_public_root_provenance(decoded: &DecodedConfiguration) {
+        for root in decoded.config.roots.list() {
+            for (root_field, expected) in [
+                (RootField::Editable, InputValue::Bool(false)),
+                (RootField::DiscussionsEnabled, InputValue::Bool(false)),
+                (RootField::History, InputValue::Text("off".to_owned())),
+            ] {
+                let input = ConfigInput::RootLeaf(RootLeaf {
+                    root: root.name.clone(),
+                    root_field,
+                });
+                let record = decoded
+                    .provenance
+                    .records()
+                    .iter()
+                    .find(|record| *record.input() == input)
+                    .unwrap();
+                assert_eq!(record.value(), &expected, "{}", input.id());
+            }
+        }
+    }
+
+    #[test]
+    fn public_forcing_applies_to_declared_roots_and_their_provenance() {
+        let operator = r#"
+public = true
+[roots.docs]
+path = "/docs"
+editable = true
+discussionsEnabled = true
+history = "native"
+[roots.notes]
+path = "/notes"
+editable = true
+history = "native"
+"#;
+        let decoded = decode_sources(operator, "", &IndexMap::new()).unwrap();
+        let roots = decoded
+            .config
+            .roots
+            .list()
+            .iter()
+            .map(root_access)
+            .collect::<Vec<_>>();
+        assert_eq!(roots, [(false, false, HistoryMode::Off); 2]);
+        assert_public_root_provenance(&decoded);
+    }
+
+    #[test]
+    fn public_forcing_applies_to_the_synthesized_primary_with_or_without_managed_roots() {
+        let operator = "public = true";
+        let synthesized = decode_sources(operator, "", &IndexMap::new()).unwrap();
+        let with_managed = decode_sources(
+            operator,
+            "[roots.notes]\npath = '/notes'\neditable = true\nhistory = 'native'",
+            &IndexMap::new(),
+        )
+        .unwrap();
+        let roots = synthesized
+            .config
+            .roots
+            .list()
+            .iter()
+            .chain(with_managed.config.roots.list())
+            .map(root_access)
+            .collect::<Vec<_>>();
+        assert_eq!(roots, [(false, false, HistoryMode::Off); 3]);
+        assert_eq!(synthesized.config.roots.origin, RootsOrigin::Synthesized);
+        assert_eq!(with_managed.config.roots.origin, RootsOrigin::Explicit);
+        assert_public_root_provenance(&synthesized);
+        assert_public_root_provenance(&with_managed);
+    }
+
+    fn assert_public_mode_refusal(operator: &str, env: &IndexMap<String, String>, expected: &str) {
+        let observed = decode_sources(operator, "", env).map(|_| ());
+        assert!(
+            matches!(&observed, Err(error) if error.to_string() == expected),
+            "expected {expected:?}, got {observed:?}"
+        );
+    }
+
+    #[test]
+    fn public_mode_refuses_builtin_auth() {
+        assert_public_mode_refusal(
+            "public = true\n[auth]\nmode = 'builtin'",
+            &IndexMap::new(),
+            "public mode cannot be combined with auth.mode=builtin",
+        );
+    }
+
+    #[test]
+    fn public_mode_refuses_proxy_auth() {
+        let env = IndexMap::from([(
+            "PLAINBASE_PROXY_SECRET".to_owned(),
+            "test-secret".to_owned(),
+        )]);
+        assert_public_mode_refusal(
+            "public = true\n[auth]\nmode = 'proxy'\ntrustedProxy = ['127.0.0.1/32']",
+            &env,
+            "public mode cannot be combined with auth.mode=proxy",
+        );
+    }
+
+    #[test]
+    fn public_mode_refuses_object_storage() {
+        let mut env = object_environment();
+        env.shift_remove("PLAINBASE_STORAGE_BACKEND");
+        assert_public_mode_refusal(
+            "public = true\n[storage]\nbackend = 'object'",
+            &env,
+            "public mode cannot be combined with storage.backend=object",
+        );
+    }
+
+    #[test]
+    fn public_mode_refuses_enabled_git_before_checking_primary_history() {
+        assert_public_mode_refusal(
+            "public = true\n[git]\nenabled = true",
+            &IndexMap::new(),
+            "public mode cannot be combined with git.enabled=true",
+        );
     }
 
     fn assert_roots_refusal(operator: &str, managed: &str, expected: &str) {
@@ -3747,7 +3979,7 @@ empty = []
         );
         assert_eq!(provenance.invocation_cwd(), Path::new("/invocation"));
         assert_eq!(provenance.path_mode(), "implicit_home");
-        assert_eq!(provenance.records().len(), 30 + 9);
+        assert_eq!(provenance.records().len(), 31 + 9);
         let settings = provenance
             .records()
             .iter()

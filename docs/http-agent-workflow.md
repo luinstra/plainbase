@@ -2,9 +2,10 @@
 
 Run the examples in Bash (arrays require Bash). It needs `curl` and `jq`, not an MCP client. Use a
 trusted HTTPS URL, or loopback HTTP for local development, and keep the bearer in `PLAINBASE_TOKEN`.
-Tokens work in every Plainbase auth mode, but a `pb_` credential over insecure non-loopback
-HTTP is refused with `421`. See the [deployment setup](deploy/reverse-proxy-sso.md) for TLS
-termination and proxy mode.
+Outside public read-only mode, tokens work in every Plainbase auth mode, but a `pb_` credential over
+insecure non-loopback HTTP is refused with `421`. See the [deployment setup](deploy/reverse-proxy-sso.md) for TLS termination and proxy mode.
+In [public read-only mode](configuration.md#public-read-only-mode), reads are anonymous, bearer
+tokens are ignored, and proposal endpoints return `404`.
 
 ## Builtin login, setup and reset requests
 
@@ -324,6 +325,7 @@ before that lookup refusal. A decision recorded as allowed on this missing targe
 
 Tree root entries add optional `discussionsEnabled`: false is emitted, true is omitted and defaults to enabled.
 The SPA hides discussions for explicit false regardless of backend or editability. Roots remain in ordinary navigation.
+The tree response carries a top-level `public: true` in public read-only mode and omits it otherwise.
 
 Preview is `{content_hash, byte_start, byte_end, selection, quote_text}`. Mutation is always
 `{id, comment_id, commit}`: start/reply return the new comment ID; every other mutation (comment

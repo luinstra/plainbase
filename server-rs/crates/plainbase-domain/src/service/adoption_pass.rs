@@ -231,6 +231,7 @@ impl From<RootStoreError> for AdoptionPassError {
             RootStoreError::Unavailable(unavailable) => Self::RootUnavailable(unavailable),
             RootStoreError::Io(cause) => Self::Io(cause),
             RootStoreError::Other(cause) => Self::Other(cause),
+            cause @ RootStoreError::IncompleteScan => Self::Other(Box::new(cause)),
         }
     }
 }

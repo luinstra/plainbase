@@ -384,13 +384,15 @@ local staging.
   has not surfaced, run
   `POST /api/v1/admin/rescan` to scan all available roots and update the published snapshot.
   Running-server reindex uses the existing published snapshot. Use rescan for a fresh disk edit.
+  In public mode, which does not serve the admin endpoints, restart: the boot rescan picks the edit up.
 
 ### Tree-size scaling caveat
 
 The 5-second figure is **scoped to small/mid trees.** End-to-end latency is debounce + a *full*
 index rebuild + the sync; at the 1,000-page corpus the rebuild budget alone is under 5 s, so the
 end-to-end promise holds only where the rebuild is roughly ≲ 4 s. **Large trees converge at rebuild
-speed, not in 5 seconds.** Manual reindex/rescan is always available, and an incremental indexer is
+speed, not in 5 seconds.** [Manual reindex/rescan](#manual-reindex-the-two-paths) is available
+outside public mode, and an incremental indexer is
 the named future path (not built today).
 
 ## Manual reindex: the two paths
@@ -398,7 +400,8 @@ the named future path (not built today).
 Both rebuild the search index; neither changes a content file, and neither is the tool for
 surfacing a *fresh* disk edit on a running server (that's `rescan` - above). The endpoint rebuilds
 from the live published snapshot; the offline CLI re-scans the tree itself (no server is running to
-hold a snapshot).
+hold a snapshot). In public read-only mode, `POST /api/v1/admin/reindex` and `/rescan` return 404:
+restart the server to rerun the boot rescan, or stop it and run `plainbase reindex` to rebuild search from scratch.
 
 ### `POST /api/v1/admin/reindex` - prefer this on a RUNNING instance
 
@@ -449,7 +452,8 @@ file-configured `storage.backend=object` makes them operate on the bucket mirror
 content root, like the running server for the same `DATA_DIR`. An operator setting for
 `roots.docs.path` overrides `CONTENT_DIR`. The offline commands also use roots registered in `roots.toml`.
 
-**Do not run `plainbase reindex` against a live server** - use the endpoint instead. The CLI and a
+**Do not run `plainbase reindex` against a live server** - use the endpoint instead, or, in public mode,
+stop the server first. The CLI and a
 running server are separate processes with separate write monitors; while SQLite's own locking
 prevents *corruption*, it does not prevent the CLI silently publishing an *older* generation over the
 server's newer one (a freshness regression). To make this safe, both the server
@@ -457,7 +461,7 @@ and the CLI take an advisory lock on `DATA_DIR/plainbase.lock`: the server holds
 and the CLI **refuses to run while a server holds it**, exiting with:
 
 ```
-reindex: a Plainbase server is holding /abs/path/to/data - stop it, or use POST /api/v1/admin/reindex on the running server
+reindex: a Plainbase server is holding /abs/path/to/data - stop it, or use POST /api/v1/admin/reindex on the running server unless it is in public mode
 ```
 
 Exit codes: `0` success, `1` runtime failure (including the lock refusal), `2` usage error.
@@ -482,8 +486,10 @@ in object mode the bucket is authoritative. `DATA_DIR/plainbase.db` carries the 
 One clarification on the delete-and-rebuild path: **stop the server before deleting either derived
 database**, including its SQLite `-wal` and `-shm` sidecars when resetting it. Deleting a database under
 a running server unlinks it while the server's open connections keep reading and writing the unlinked
-copy, so the on-disk file only reappears on restart. On a *running* server, use
-`POST /api/v1/admin/reindex` to rebuild search in place instead of deleting `search.db`.
+copy, so the on-disk file only reappears on restart. On a *running* server outside public mode, use
+`POST /api/v1/admin/reindex` to rebuild search in place instead of deleting `search.db`. In public
+mode, restart to pick up edits, or stop the server and run `plainbase reindex` to rebuild search from
+scratch.
 
 ## Discussions
 
@@ -596,18 +602,19 @@ unavailable:
 root 'docs' is not available at /srv/docs: it will serve 503 until the path is restored and the server restarted (its pages, aliases and checkpoints are left untouched)
 ```
 
-Root-dependent API, agent, asset, and write surfaces answer 503 until the path is restored and the server
-is restarted. Browser navigation is the deliberate exception: it serves the SPA shell with 200 so the
-client can render its own outage UI. A missing `docs` path is not the same failure as a config declaring the reserved root name
+Mounted root-dependent API, agent, asset, and write surfaces answer 503 until the path is restored and the
+server is restarted (public mode mounts no agent or write routes, which answer 404). Browser navigation
+is the deliberate exception: it serves the SPA shell with 200 so the client can render its own outage UI. A missing `docs` path is not the same failure as a config declaring the reserved root name
 `main`: the latter refuses during config loading, before a path is checked. Offline commands have their
-own fail-closed path checks; `serve` uses the unavailable-root behavior above.
+own fail-closed path checks; `serve` uses the unavailable-root behavior above. Public mode refuses to bind
+when the resulting index has no pages.
 
 Everything else in this section applies to **all** configured roots.
 
 A configured root that is missing at boot, or whose directory vanishes while the server runs, is marked
 **unavailable**. Two things matter operationally.
 
-**1. Root-dependent API, agent, asset, and write surfaces answer 503, never 404 - and that distinction is for your agents.**
+**1. Mounted root-dependent API, agent, asset, and write surfaces answer 503, never 404 - and that distinction is for your agents.** Public mode mounts no agent or write routes, which answer 404.
 
 | answer | what it means to an agent |
 |---|---|
@@ -665,7 +672,7 @@ misconfigure in a proxy or health check:
 | surface | request shape | answer |
 |---|---|---|
 | Browser content (HTML/default) | `/{unknown-root}` or `/{unknown-root}/{path}` | 404 with the SPA shell body. An unknown first segment is not a path in `docs`; opted-in Markdown answers JSON 404 without a content lookup (see [HTTP API reference](http-api.md)). |
-| Browser content (HTML/default) | `/{root}` or `/{root}/{path}` for a registered root | 200 with the SPA shell, except a live alias redirects 301 within that root. Opted-in Markdown reads guarded source directly, aliases answer 200, and auth/lookup/outage failures answer structured JSON, including 503 (see [HTTP API reference](http-api.md)). |
+| Browser content (HTML/default) | `/{root}` or `/{root}/{path}` for a registered root | 200 with the SPA shell, except a readable live alias redirects 301 with `Cache-Control: no-store`. A live folder URL takes precedence over an alias at the same address, serving the shell for HTML and 404 for opted-in Markdown. Opted-in Markdown reads guarded source directly and returns 200 for readable aliases at uncontested addresses. Auth, lookup and outage failures return structured JSON, including 503 (see [HTTP API reference](http-api.md)). |
 | Asset files | `/assets` | 400 `invalid_path`, because an asset path is required. `/assets/{unknown-root}/...` and `/assets/{registered-root}` answer 404; a registered root plus a path is required, such as `/assets/docs/infra/assets/diagram.svg`. |
 | Embedded bundle | `/assets/index-<hash>.js` or the corresponding CSS path | 200 from the embedded bundle before the root split and before the content-asset read gate. The bundle check is root-blind. |
 | Markdown file-path lookup | `/browse/{root}/{path}.md` | 400 `invalid_path` for a missing or bare root, 404 for an unknown root or missing page, and 302 to the current Markdown page URL for a readable registered-root path. The redirect is read-gated. |
@@ -889,7 +896,11 @@ self-heals never accumulate unbounded debris.
 
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
-outright. Reconciling an incomplete mirror could remove that key from history. A persistent failure,
+outright. An incomplete mirror walk during the strict hydrate orphan sweep also aborts the boot. Git's
+recovery commit follows the bucket listing, plus unlisted files an interrupted save still protects, and
+the restore refuses when the mirror holds a symbolic link, when one of those files is missing, is not a
+regular file, or is reached through a link, or when two of them name one mirror file (for example
+`Guide.md` and `guide.md` on a case-insensitive volume). A persistent failure,
 such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
 `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
 pending reconcile commit. The bucket remains authoritative for current content.

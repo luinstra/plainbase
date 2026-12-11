@@ -53,12 +53,12 @@ fn rebind_forgets_old_etags_on_disk_without_changing_served_bytes() {
         hybrid.store.read_classified(&path).unwrap(),
         StoreRead::Bytes(bytes.to_vec())
     );
+    let scan = hybrid.store.scan().unwrap();
+    assert!(!scan.complete);
     assert_eq!(
-        hybrid
-            .store
-            .authoritative_mirror_paths()
-            .unwrap()
+        scan.files
             .into_iter()
+            .map(|file| file.path)
             .collect::<Vec<_>>(),
         [path]
     );

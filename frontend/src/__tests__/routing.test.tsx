@@ -501,6 +501,17 @@ describe("routing flows", () => {
     await waitFor(() => expect(history.location.pathname).toBe(canonical));
   });
 
+  it("replaces a non-ASCII alias with the canonical page URL", async () => {
+    const canonical = "/docs/caf%C3%A9/menu";
+    const { history, view } = renderAt("/docs/ancien-caf%C3%A9", (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/ancien-café").queryKey, pageResponse(WINNER_ID, canonical, "menu"));
+      qc.setQueryData(pageByPathQuery("docs/café/menu").queryKey, pageResponse(WINNER_ID, canonical, "menu"));
+      qc.setQueryData(pageHtmlQuery(WINNER_ID, "docs").queryKey, htmlResponse(WINNER_ID, canonical, "menu"));
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("menu"));
+    await waitFor(() => expect(history.location.pathname).toBe(canonical));
+  });
+
   it("seeds the canonical by-path cache from the alias response — no refetch after the replace", async () => {
     const fetchSpy = vi.fn(async () => new Response("{}", { status: 500 }));
     vi.stubGlobal("fetch", fetchSpy);
@@ -897,5 +908,162 @@ describe("review nav gating (F8 — session.authenticated, the only available si
     const { view } = renderAt("/docs", () => {});
     await waitFor(() => expect(view.container.querySelector("[data-pb-shell]")).not.toBeNull());
     expect(view.container.querySelector("[data-pb-review-nav]")).toBeNull();
+  });
+});
+
+describe("public installs close the screens whose APIs are not served", () => {
+  const readOnlyRoots = emptyTree.roots.map((entry) => ({ ...entry, editable: false, discussionsEnabled: false }));
+  const publicTree: TreeResponse = { public: true, roots: readOnlyRoots };
+  const CLOSED = ["/admin", "/review", "/review/abc", "/discussions", "/discussions/docs", "/discussions/docs/abc"];
+  const PRIVILEGED = ["/api/v1/changes", "/api/v1/discussions", "/api/v1/admin"];
+
+  /** Answers 500 for anything `answer` leaves alone, so no screen sees a 404 it would render as NotFound. */
+  function stubFetch(answer: (url: string) => Promise<Response | undefined> | Response | undefined = () => undefined) {
+    const spy = vi.fn(async (input: RequestInfo | URL) => (await answer(String(input))) ?? new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", spy);
+    return spy;
+  }
+  const requested = (spy: ReturnType<typeof stubFetch>, prefix: string) => spy.mock.calls.some(([url]) => String(url).startsWith(prefix));
+  const notFound = (view: ReturnType<typeof render>) => view.container.querySelector("[data-pb-not-found]");
+  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+  // Only the review screens would request here: Admin waits on a session and discussions are disabled.
+  it.each(CLOSED)("renders NotFound at %s", async (path) => {
+    const spy = stubFetch((url) => url === "/api/v1/session" ? new Response("{}", { status: 404 }) : undefined);
+    try {
+      const { view } = renderAt(path, (qc) => {
+        qc.setQueryData(treeQuery.queryKey, publicTree);
+        qc.removeQueries({ queryKey: sessionQuery.queryKey });
+      });
+      await waitFor(() => expect(notFound(view)).not.toBeNull());
+      await settle();
+      for (const prefix of PRIVILEGED) expect(requested(spy, prefix), prefix).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("holds the screen until a cold tree read settles, then renders NotFound", async () => {
+    let releaseTree!: () => void;
+    const heldTree = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let treeReads = 0;
+    const spy = stubFetch(async (url) => {
+      if (url !== "/api/v1/tree") return undefined;
+      treeReads++;
+      await heldTree;
+      return Response.json(publicTree);
+    });
+    try {
+      const { view } = renderAt("/review", (qc) => qc.removeQueries({ queryKey: treeQuery.queryKey }));
+      await waitFor(() => expect(treeReads).toBeGreaterThan(0));
+      await settle();
+      expect(requested(spy, "/api/v1/changes")).toBe(false);
+      await act(async () => releaseTree());
+      await waitFor(() => expect(notFound(view)).not.toBeNull());
+      expect(requested(spy, "/api/v1/changes")).toBe(false);
+    } finally {
+      releaseTree();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a screen mounted after a failed tree read and closes it when a refetch reports public", async () => {
+    let publicAnswer = false;
+    let releaseTree!: () => void;
+    const heldTree = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let treeReads = 0;
+    stubFetch(async (url) => {
+      if (url === "/api/v1/changes") return Response.json({ proposals: [] });
+      if (url !== "/api/v1/tree") return undefined;
+      treeReads++;
+      if (!publicAnswer) return new Response("{}", { status: 503 });
+      await heldTree;
+      return Response.json(publicTree);
+    });
+    try {
+      const { view, queryClient, history } = renderAt("/review", (qc) => qc.removeQueries({ queryKey: treeQuery.queryKey }));
+      await waitFor(() => expect(view.container.querySelector("[data-pb-review-queue]")).not.toBeNull());
+      const queue = view.container.querySelector("[data-pb-review-queue]");
+      await settle();
+      expect(view.container.querySelector("[data-pb-review-queue]")).toBe(queue);
+      expect(treeReads).toBeLessThanOrEqual(2);
+
+      const before = treeReads;
+      publicAnswer = true;
+      void queryClient.refetchQueries({ queryKey: treeQuery.queryKey });
+      await waitFor(() => expect(treeReads).toBe(before + 1));
+      await settle();
+      expect(view.container.querySelector("[data-pb-review-queue]")).toBe(queue);
+      expect(notFound(view)).toBeNull();
+
+      await act(async () => releaseTree());
+      await waitFor(() => expect(notFound(view)).not.toBeNull());
+      expect(view.container.querySelector("[data-pb-review-queue]")).toBeNull();
+      expect(history.location.pathname).toBe("/review");
+    } finally {
+      releaseTree();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ["/admin", "admin"],
+    ["/review", "/api/v1/changes"],
+    ["/review/abc", "/api/v1/changes/abc"],
+    ["/discussions", "chooser"],
+    ["/discussions/docs", "/api/v1/discussions"],
+    ["/discussions/docs/abc", "/api/v1/discussions"],
+  ])("still opens %s on a non-public install", async (path, evidence) => {
+    const spy = stubFetch();
+    try {
+      const { view } = renderAt(path, () => {});
+      if (evidence === "admin") await waitFor(() => expect(view.container.querySelector("[data-pb-admin]")).not.toBeNull());
+      else if (evidence === "chooser") await view.findByRole("heading", { name: "Discussions" });
+      else await waitFor(() => expect(requested(spy, evidence)).toBe(true));
+      expect(notFound(view)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("still opens review and the discussion chooser on an auth-off install with every root read-only", async () => {
+    const authOffTree: TreeResponse = { roots: readOnlyRoots };
+    const spy = stubFetch();
+    try {
+      const review = renderAt("/review", (qc) => qc.setQueryData(treeQuery.queryKey, authOffTree));
+      await waitFor(() => expect(requested(spy, "/api/v1/changes")).toBe(true));
+      expect(notFound(review.view)).toBeNull();
+      review.view.unmount();
+      const chooser = renderAt("/discussions", (qc) => qc.setQueryData(treeQuery.queryKey, authOffTree));
+      await chooser.view.findByRole("heading", { name: "Discussions" });
+      expect(notFound(chooser.view)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("opens a screen once when an enforced-mode tree read answers 401", async () => {
+    let treeReads = 0;
+    const spy = stubFetch((url) => {
+      if (url === "/api/v1/changes") return Response.json({ proposals: [] });
+      if (url !== "/api/v1/tree") return undefined;
+      treeReads++;
+      return new Response("{}", { status: 401 });
+    });
+    try {
+      const { view } = renderAt("/review", (qc) => {
+        qc.removeQueries({ queryKey: treeQuery.queryKey });
+        qc.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "builtin" });
+      });
+      await waitFor(() => expect(requested(spy, "/api/v1/changes")).toBe(true));
+      await waitFor(() => expect(view.container.querySelector("[data-pb-review-queue]")).not.toBeNull());
+      const queue = view.container.querySelector("[data-pb-review-queue]");
+      await settle();
+      expect(view.container.querySelector("[data-pb-review-queue]")).toBe(queue);
+      expect(treeReads).toBeLessThanOrEqual(2);
+      expect(notFound(view)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -20,6 +20,7 @@ import { pageDiscussionsQuery } from "../api/discussions";
  */
 
 const PAGE_ID = "0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a";
+const PAGE_URL = "/docs/infra/kubernetes";
 
 function htmlResponse(id: string, headings: PageHtmlResponse["headings"]): PageHtmlResponse {
   const title = "Kubernetes";
@@ -276,9 +277,9 @@ describe("doc reading metadata rail (chunk-4)", () => {
       throw new Error(`unexpected fetch: ${url}`);
     }));
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-    queryClient.setQueryData(pageByPathQuery("docs/infra/kubernetes").queryKey, pageResponse(PAGE_ID, { owner: "ops", status: "active" }));
-    queryClient.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, htmlResponse(PAGE_ID, []));
-    const history = createMemoryHistory({ initialEntries: ["/docs/infra/kubernetes"] });
+    queryClient.setQueryData(pageByPathQuery("docs/infra/kubernetes").queryKey, { ...pageResponse(PAGE_ID, { owner: "ops", status: "active" }), url: PAGE_URL });
+    queryClient.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, { ...htmlResponse(PAGE_ID, []), url: PAGE_URL });
+    const history = createMemoryHistory({ initialEntries: [PAGE_URL] });
     const router = createAppRouter(queryClient, history);
     const { container } = render(
       <QueryClientProvider client={queryClient}>
@@ -306,10 +307,10 @@ describe("doc reading metadata rail (chunk-4)", () => {
       { id: "a", level: 2, text: "Alpha" },
       { id: "b", level: 2, text: "Beta" },
     ];
-    queryClient.setQueryData(pageByPathQuery("docs/infra/kubernetes").queryKey, pageResponse(PAGE_ID, {}));
-    queryClient.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, htmlResponse(PAGE_ID, headings));
+    queryClient.setQueryData(pageByPathQuery("docs/infra/kubernetes").queryKey, { ...pageResponse(PAGE_ID, {}), url: PAGE_URL });
+    queryClient.setQueryData(pageHtmlQuery(PAGE_ID, "docs").queryKey, { ...htmlResponse(PAGE_ID, headings), url: PAGE_URL });
     primePageDiscussionLists(queryClient);
-    const history = createMemoryHistory({ initialEntries: ["/docs/infra/kubernetes"] });
+    const history = createMemoryHistory({ initialEntries: [PAGE_URL] });
     const router = createAppRouter(queryClient, history);
     const { container } = render(
       <QueryClientProvider client={queryClient}>

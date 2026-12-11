@@ -1290,28 +1290,31 @@ fn serving_policy(
     let discussions = Arc::clone(registry);
     let editable = Arc::clone(registry);
     let backend = Arc::clone(registry);
-    Arc::new(
-        PolicyService::new(
-            Arc::clone(&repositories.roles),
-            Arc::clone(&repositories.api_tokens),
-            Arc::clone(&repositories.audit),
-            Arc::clone(id_provider),
-            Arc::new(SystemClock),
-            config.auth.mode != AuthMode::Off,
-            move |root| {
-                discussions
-                    .by_name(root)
-                    .is_some_and(|root| root.discussions_enabled)
-            },
-        )
-        // An unknown root supplies neither write authority nor discussion support.
-        .with_editable_of(move |root| editable.by_name(root).is_some_and(|root| root.editable))
-        .with_object_backend_of(move |root| {
-            backend
+    let policy = PolicyService::new(
+        Arc::clone(&repositories.roles),
+        Arc::clone(&repositories.api_tokens),
+        Arc::clone(&repositories.audit),
+        Arc::clone(id_provider),
+        Arc::new(SystemClock),
+        config.auth.mode != AuthMode::Off,
+        move |root| {
+            discussions
                 .by_name(root)
-                .is_some_and(|root| matches!(root.backend, RootBackend::Object { .. }))
-        }),
+                .is_some_and(|root| root.discussions_enabled)
+        },
     )
+    // An unknown root supplies neither write authority nor discussion support.
+    .with_editable_of(move |root| editable.by_name(root).is_some_and(|root| root.editable))
+    .with_object_backend_of(move |root| {
+        backend
+            .by_name(root)
+            .is_some_and(|root| matches!(root.backend, RootBackend::Object { .. }))
+    });
+    Arc::new(if config.public {
+        policy.with_read_only()
+    } else {
+        policy
+    })
 }
 
 fn serving_auth(
@@ -1652,6 +1655,32 @@ mod tests {
         }
         lock_release.unwrap();
         assert!(report.is_clean(), "{:?}", report.failures());
+    }
+
+    #[test]
+    fn serving_policy_for_public_config_denies_manage_without_audit() {
+        with_rest_inputs(AuthMode::Off, |inputs, _| {
+            let mut config = inputs.config.clone();
+            config.public = true;
+            let policy = serving_policy(
+                &config,
+                inputs.repositories,
+                &inputs.index.registry,
+                &inputs.index.id_provider,
+            );
+            let result = policy.check_manage(&Principal::Anonymous).map(|_| ());
+            let rows = inputs.repositories.audit.recent(-1).unwrap();
+            assert!(
+                matches!(
+                    result,
+                    Err(ServiceError::Denied(AccessDenied {
+                        reason: DenyReason::Policy,
+                        ..
+                    }))
+                ) && rows.is_empty(),
+                "check_manage returned {result:?}, audit rows: {rows:?}"
+            );
+        });
     }
 
     #[test]

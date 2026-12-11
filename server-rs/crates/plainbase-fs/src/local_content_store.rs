@@ -484,17 +484,22 @@ impl LocalContentStore {
         Ok(winner)
     }
 
+    /// Checks metadata policy and containment using the scanned folder's raw directory path.
+    #[must_use]
+    pub fn allows_folder_metadata(&self, dir_path: &TreePath, dir: &Path) -> bool {
+        self.policy.allows_metadata(dir_path)
+            && self
+                .gates
+                .access_rejection_reason(dir_path, dir, true)
+                .is_none()
+    }
+
     fn read_folder_meta(
         &self,
         dir: &Path,
         dir_path: &TreePath,
     ) -> Result<Option<FolderMeta>, RootStoreError> {
-        if !self.policy.allows_metadata(dir_path)
-            || self
-                .gates
-                .access_rejection_reason(dir_path, dir, true)
-                .is_some()
-        {
+        if !self.allows_folder_metadata(dir_path, dir) {
             return Ok(None);
         }
         let meta_file =

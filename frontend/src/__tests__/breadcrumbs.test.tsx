@@ -77,9 +77,9 @@ const tree: TreeResponse = {
   ],
 };
 
-function renderCrumbs(path: string, title: string, root = "docs") {
+function renderCrumbs(path: string, title: string, root = "docs", data: TreeResponse = tree) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  queryClient.setQueryData(treeQuery.queryKey, tree);
+  queryClient.setQueryData(treeQuery.queryKey, data);
   return render(
     <QueryClientProvider client={queryClient}>
       <Breadcrumbs root={root} path={path} title={title} />
@@ -120,6 +120,40 @@ describe("Breadcrumbs", () => {
     expect(items.map((li) => li.textContent)).toEqual(["docs", "Runbooks", "Deploy"]);
     // The ancestor links to its folder landing.
     expect(container.querySelector('a[href="/docs/runbooks"]')?.textContent).toBe("Runbooks");
+  });
+
+  it("keeps an inert folder crumb on an index whose folder URL a page owns", () => {
+    // `ops.md` owns `/docs/ops`, so the folder's url is null and its index renders at its own page URL,
+    // not as the folder landing. The folder crumb stays, as a non-link.
+    const owned: TreeResponse = {
+      roots: [
+        {
+          ...tree.roots[0],
+          tree: {
+            ...tree.roots[0].tree,
+            children: [
+              { type: "page", id: "id-ops", title: "Ops Page", slug: "ops", path: "ops.md", url: "/docs/ops", status: "active", updated: null },
+              {
+                type: "folder",
+                name: "ops",
+                title: "Ops",
+                description: null,
+                path: "ops",
+                url: null,
+                page_count: 1,
+                children: [
+                  { type: "page", id: "id-ops-index", title: "Ops Home", slug: "index", path: "ops/index.md", url: "/docs/ops/index", status: "active", updated: null },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const { container } = renderCrumbs("ops/index.md", "Ops Home", "docs", owned);
+    const items = [...container.querySelectorAll("li")].filter((li) => li.textContent?.trim() !== "/");
+    expect(items.map((li) => li.textContent)).toEqual(["docs", "Ops", "Ops Home"]);
+    expect([...container.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["docs"]);
   });
 
   it("scopes the folder lookup BY root: the same relative path in another root gets ITS titles and urls", () => {

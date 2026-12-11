@@ -16,7 +16,10 @@ export interface TreeFolder {
   /** The `_folder.yaml` plaintext summary on the landing card — null when absent/blank (provisional, Chunk-3). */
   description: string | null;
   path: string;
-  /** The folder's server-issued root URL (percent-encoded, ready to use), or null for a collision-loser subtree. */
+  /**
+   * The folder's server-issued root URL (percent-encoded, ready to use).
+   * Null for a collision-loser subtree or a folder whose URL a page owns.
+   */
   url: string | null;
   /** Count of DIRECT child pages only (not recursive) — drives the `path/ · N pages` meta (provisional, Chunk-3). */
   page_count: number;
@@ -84,6 +87,8 @@ export interface RootTree {
 /** One entry per CONFIGURED root, in the server's registry (D7) order. */
 export interface TreeResponse {
   roots: RootTree[];
+  /** True on a public read-only install; the server omits it otherwise. */
+  public?: boolean;
 }
 
 // Discussion read DTOs (discussion_dtos.rs and plainbase-guard's discussion_read_projection.rs). These are

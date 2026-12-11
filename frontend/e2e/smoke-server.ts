@@ -191,6 +191,8 @@ export async function startSmokeServer(
       PLAINBASE_LOG_LEVEL: "INFO",
       PLAINBASE_PORT: String(port),
     };
+    // A developer's public-mode shell would refuse these Git and builtin-auth fixtures at startup.
+    delete env.PLAINBASE_PUBLIC;
 
     const seed = scenario.authMode === "builtin" ? await mintSeed(binary, env, startupDeadline) : undefined;
     const serverProcess = spawn(binary, ["serve"], { env, stdio: ["ignore", "pipe", "pipe"] });

@@ -14,6 +14,7 @@ pub struct TreeJsonCache {
     page_snapshot: CurrentIndex,
     registry: Arc<RootRegistry>,
     availability: Arc<RootAvailability>,
+    public: bool,
     memo: ArcSwapOption<Entry>,
 }
 
@@ -35,11 +36,13 @@ impl TreeJsonCache {
         index_builder: Arc<IndexBuilder>,
         registry: Arc<RootRegistry>,
         availability: Arc<RootAvailability>,
+        public: bool,
     ) -> Self {
         Self {
             page_snapshot: Box::new(move || index_builder.current()),
             registry,
             availability,
+            public,
             memo: ArcSwapOption::empty(),
         }
     }
@@ -90,7 +93,11 @@ impl TreeJsonCache {
             })
             .collect();
 
-        let json: Arc<str> = serde_json::to_string(&TreeResponse { roots })?.into();
+        let json: Arc<str> = serde_json::to_string(&TreeResponse {
+            roots,
+            public: self.public,
+        })?
+        .into();
         self.memo.store(Some(Arc::new(Entry {
             pages,
             availability,
@@ -127,6 +134,7 @@ mod tests {
             page_snapshot: Box::new(move || snapshots.load_full()),
             registry: Arc::new(registry),
             availability: Arc::new(RootAvailability::new(Arc::new(SystemClock))),
+            public: false,
             memo: ArcSwapOption::empty(),
         }
     }
@@ -213,6 +221,7 @@ mod tests {
             }),
             registry: Arc::new(registry),
             availability,
+            public: false,
             memo: ArcSwapOption::empty(),
         };
 

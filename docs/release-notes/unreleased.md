@@ -1,7 +1,33 @@
 # Unreleased
 
+## Before upgrading
+
+- **Object-store restore boots refuse more mirror states** (see Fixed): a listed file that is
+  missing, is not a regular file or is reached through a link, two listed keys that name one file,
+  or any symbolic link in the mirror. Remove the cause and restart. For two keys that name one file,
+  such as `Guide.md` and `guide.md` on a case-insensitive volume, rename or remove one key in the
+  bucket, or keep `DATA_DIR` on a case-sensitive volume. If it persists, stop Plainbase and, with a
+  complete local `.git`, remove `DATA_DIR/restore-pending`, which drops the pending recovery commit.
+- **Object-store restore boots also abort when the orphan sweep's mirror walk is incomplete**, for
+  example on an unreadable mirror directory or file. Fix the permissions under `DATA_DIR/mirror`
+  and restart.
+- **Object-store mirror writes and deletes refuse keys under a symlinked mirror directory** (see
+  Changed). Replace links in `DATA_DIR/mirror` with real directories.
+
+## Added
+
+- **Public read-only mode.** Set `PLAINBASE_PUBLIC=1` or `public = true` to serve pages, search,
+  and the reader UI anonymously with writes, discussions, and history disabled. The `reindex` lock
+  message now notes that the admin endpoint is not served in public mode.
+
 ## Changed
 
+- **Read-only controls apply in every installation.** When every root is read-only, Plainbase hides
+  **New** and **New page here**. For a read-only root, `/new` opens no dialog and `?mode=edit` shows
+  the page in the reading view.
+- **Object-store mirror writes and deletes refuse a key under a symlinked mirror directory**,
+  including the writes that apply a save or heal the mirror from the bucket. Such a key no longer
+  counts as held by the mirror, and a strict restore boot aborts on it.
 - **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in
@@ -55,3 +81,25 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+
+## Fixed
+
+- Reader links with non-ASCII names now open folder landings, highlight the sidebar, redirect
+  aliases, and enable New on editable pages.
+- Permanent redirects from old page URLs now send `Cache-Control: no-store`, so browsers can reach
+  pages created later at those URLs.
+- Object-store mirror scans now stay incomplete when a file cannot be inspected, preventing
+  the index from retiring pages based on a partial walk.
+- Object-store restore boots abort if the orphan sweep's mirror walk is incomplete. Git's
+  recovery commit follows the bucket listing, and the restore aborts when the mirror holds a
+  symbolic link, when a listed file is missing, is not a regular file, or is reached through a
+  link, or when two listed keys name one mirror file, such as `Guide.md` and `guide.md` on a
+  case-insensitive volume.
+- When the object-store mirror was lost, restore reconciles now replace a tip file with a listed
+  folder of the same name, or a folder with a listed file, instead of failing.
+- Git recovery commits include the bucket's `_folder.yaml` files, including at the root and
+  when their contents are invalid UTF-8.
+- Folder indexes keep their own address when a page owns the folder URL, and live folder URLs take
+  precedence over aliases.
+- Discussion threads show the local purge label and action help when authentication is off and the
+  session route returns 404.

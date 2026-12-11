@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   createRootRouteWithContext,
   createRoute,
@@ -15,7 +16,7 @@ import { EditorPage } from "./components/EditorPage";
 import { ErrorView } from "./components/ErrorView";
 import { History } from "./components/History";
 import { NotFoundView } from "./components/NotFound";
-import { DocsPage, FolderLanding, PermalinkPage } from "./components/PageView";
+import { DocsPage, FolderLanding, PagePending, PermalinkPage } from "./components/PageView";
 import { DiagramView } from "./components/DiagramView";
 import { ReviewDetail } from "./components/ReviewDetail";
 import { ReviewQueue } from "./components/ReviewQueue";
@@ -24,13 +25,14 @@ import { DiscussionsIndex } from "./components/DiscussionsIndex";
 import { DiscussionThread } from "./components/DiscussionThread";
 import { ApiError } from "./api/client";
 import { sessionQuery, treeQuery } from "./api/queries";
-import { entryFor, primaryEntry } from "./lib/tree";
+import { entryFor, primaryEntry, rootEntryOfUrl } from "./lib/tree";
+import { useFormEntry } from "./lib/useFormEntry";
 
 /**
  * SPA/in-app route table after the shell has loaded (a full HTTP GET / may redirect before React mounts):
  *
  *   /          → anonymous builtin and proxy stay at IndexHome; eligible loaded sessions follow the server-issued primary url
- *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` mounts the
+ *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` requests the
  *                editor, `?mode=history` is the W7 history seam; absent = the clean read view.
  *   /new       → new-page creation (no path exists pre-create — the server mints it)
  *   /p/$       → permalink route, BOTH forms: the rooted `/p/{root}/{id}` the server emits
@@ -39,6 +41,9 @@ import { entryFor, primaryEntry } from "./lib/tree";
  *                shell (200), so the SPA parses the splat (lib/permalink.ts), fetches by
  *                (root, id) and renders in place.
  *   anything else → 404 view (the server's static fallback returns the shell)
+ *
+ * /admin, /review and /discussions render the 404 view on a public install (tree `public: true`), whose server
+ * does not serve their APIs.
  */
 export interface RouterContext {
   queryClient: QueryClient;
@@ -115,24 +120,24 @@ function useHasEncodedSlash(): boolean {
   return /%2f/i.test(pathname);
 }
 
-/**
- * The `/$` dispatcher (D-1): a thin switch on `?mode=` delegating to sub-components that each own
- * their own `useQuery` (component-level data-fetching — no route loader, so the lifecycle separation
- * holds without separate routes). The editor lives UNDER the read route's canonical-redirect resolution
- * (which preserves the query string), so `?mode=edit` is rename-stable.
- */
+/** Dispatches by mode. Each view owns its page queries and canonical redirects. */
 function DocsSplat() {
   const { _splat } = splatRoute.useParams();
   const { mode, property } = splatRoute.useSearch();
   const encodedSlash = useHasEncodedSlash();
   const tree = useQuery(treeQuery);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  if (encodedSlash) return <NotFoundView />;
   const path = _splat ?? "";
   const normalizedPathname = pathname.endsWith("/") && pathname !== "/" ? pathname.slice(0, -1) : pathname;
   const landing = tree.data?.roots.find((entry) => entry.tree.url === normalizedPathname);
+  const editPath = mode === "edit" && path && !encodedSlash ? path : null;
+  const editAllowed = useFormEntry(editPath, editPath && !tree.isPending
+    ? !landing && rootEntryOfUrl(tree.data?.roots ?? [], pathname)?.editable !== false
+    : null);
+  if (encodedSlash) return <NotFoundView />;
+  if (editAllowed) return <EditorPage path={path} property={property} />;
+  if (editPath && editAllowed === null) return <PagePending />;
   if (landing?.tree.url) return <FolderLanding url={landing.tree.url} />;
-  if (mode === "edit" && path) return <EditorPage path={path} property={property} />;
   if (mode === "history" && path) return <History path={path} />;
   return <DocsPage path={path} />;
 }
@@ -167,38 +172,45 @@ function NewSplat() {
   return target?.tree.url ? <FolderLanding url={target.tree.url} /> : <div className="min-h-[60vh]" />;
 }
 
+function ClosedOnPublicInstall({ children }: { children: ReactNode }) {
+  const tree = useQuery(treeQuery);
+  // isFetched, not isPending: a data-less errored query returns to pending on every refetch.
+  if (!tree.isFetched) return <PagePending />;
+  return tree.data?.public ? <NotFoundView /> : children;
+}
+
 const adminRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/admin",
-  component: Admin,
+  component: () => <ClosedOnPublicInstall><Admin /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const reviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/review",
-  component: ReviewQueue,
+  component: () => <ClosedOnPublicInstall><ReviewQueue /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const reviewDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/review/$id",
-  component: ReviewDetailSplat,
+  component: () => <ClosedOnPublicInstall><ReviewDetailSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const discussionsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions",
-  component: () => <DiscussionsIndex />,
+  component: () => <ClosedOnPublicInstall><DiscussionsIndex /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 
 const discussionsRootRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions/$root",
-  component: DiscussionsRootSplat,
+  component: () => <ClosedOnPublicInstall><DiscussionsRootSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 
@@ -210,7 +222,7 @@ function DiscussionsRootSplat() {
 const discussionDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions/$root/$id",
-  component: DiscussionDetailSplat,
+  component: () => <ClosedOnPublicInstall><DiscussionDetailSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 

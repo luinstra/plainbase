@@ -226,7 +226,7 @@ fn serving_runtime_has_one_declaration_one_scoped_construction_and_a_concrete_pr
         cases,
         BTreeMap::from([
             ("assembly-order", 4),
-            ("guarded", 23),
+            ("guarded", 24),
             ("security", 9),
             ("route", 10)
         ])

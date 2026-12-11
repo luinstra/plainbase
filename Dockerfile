@@ -2,7 +2,7 @@
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 LABEL org.opencontainers.image.source="https://github.com/luinstra/plainbase" \
-      org.opencontainers.image.description="Plainbase is a filesystem-native, agent-native docs server. This image packages the Rust server and embedded SPA in one executable. The default is plaintext with authentication off. Use an authenticating TLS reverse proxy for multi-user or public deployments." \
+      org.opencontainers.image.description="Plainbase is a filesystem-native, agent-native docs server. This image packages the Rust server and embedded SPA in one executable. The default is plaintext with authentication off. Use an authenticating TLS reverse proxy for multi-user deployments. For anonymous publishing, see public read-only mode in docs/configuration.md." \
       org.opencontainers.image.licenses="Apache-2.0"
 
 RUN apt-get update \

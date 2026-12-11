@@ -77,6 +77,7 @@ pub struct TestRouteOptions {
     pub id_provider: Option<Arc<dyn IdProvider>>,
     pub enforced: bool,
     pub auth_mode: AuthMode,
+    pub public: bool,
     pub trusted_proxy_cidrs: Vec<String>,
     pub proxy_secret: Option<String>,
     pub proxy_identity_header: String,
@@ -109,6 +110,7 @@ impl Default for TestRouteOptions {
             id_provider: None,
             enforced: false,
             auth_mode: AuthMode::Builtin,
+            public: false,
             trusted_proxy_cidrs: Vec::new(),
             proxy_secret: None,
             proxy_identity_header: PlainbaseConfig::DEFAULT_PROXY_IDENTITY_HEADER.to_owned(),
@@ -133,6 +135,7 @@ impl fmt::Debug for TestRouteOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TestRouteOptions")
             .field("auth_mode", &self.auth_mode)
+            .field("public", &self.public)
             .field("enforced", &self.enforced)
             .finish_non_exhaustive()
     }
@@ -197,6 +200,7 @@ impl RestHarness {
                 self.index.builder.clone(),
                 self.index.root_registry.clone(),
                 self.index.availability.clone(),
+                false,
             )
         })
     }
@@ -265,26 +269,29 @@ pub fn test_route_context(
     let registry = &harness.root_registry;
     let discussion_roots = registry.clone();
     let editable_roots = registry.clone();
-    let policy = Arc::new(
-        PolicyService::new(
-            harness.role_repository.clone(),
-            harness.api_token_repository.clone(),
-            harness.audit_repository.clone(),
-            Arc::new(UuidV7IdProvider),
-            options.auth_clock,
-            options.enforced,
-            move |root| {
-                discussion_roots
-                    .by_name(root)
-                    .is_some_and(|root| root.discussions_enabled)
-            },
-        )
-        .with_editable_of(move |root| {
-            editable_roots
+    let policy = PolicyService::new(
+        harness.role_repository.clone(),
+        harness.api_token_repository.clone(),
+        harness.audit_repository.clone(),
+        Arc::new(UuidV7IdProvider),
+        options.auth_clock,
+        options.enforced,
+        move |root| {
+            discussion_roots
                 .by_name(root)
-                .is_some_and(|root| root.editable)
-        }),
-    );
+                .is_some_and(|root| root.discussions_enabled)
+        },
+    )
+    .with_editable_of(move |root| {
+        editable_roots
+            .by_name(root)
+            .is_some_and(|root| root.editable)
+    });
+    let policy = Arc::new(if options.public {
+        policy.with_read_only()
+    } else {
+        policy
+    });
 
     // Only sources the builder scans enter the route view. A configured root can still lack a store.
     let source_by_root: IndexMap<_, _> = harness
@@ -402,6 +409,7 @@ pub fn test_route_context(
         PlainbaseConfig::DEFAULT_PORT,
     );
     config.auth.mode = options.auth_mode;
+    config.public = options.public;
     config.auth.trusted_proxy_cidrs = options.trusted_proxy_cidrs;
     config.auth.proxy_secret = options.proxy_secret;
     config.auth.proxy_identity_header = options.proxy_identity_header;
@@ -575,6 +583,7 @@ pub struct NativeRestOptions<'a> {
     /// Username and password for a builtin admin inserted before requests run.
     pub seed_admin: Option<(&'a str, &'a str)>,
     pub auth_mode: AuthMode,
+    pub public: bool,
     pub seed_proxy_admin: Option<&'a str>,
     pub agent_direct_commit_globs: Vec<CommitGlob>,
 }
@@ -586,6 +595,7 @@ impl Default for NativeRestOptions<'_> {
             raw_pages: IndexMap::new(),
             seed_admin: None,
             auth_mode: AuthMode::Builtin,
+            public: false,
             seed_proxy_admin: None,
             agent_direct_commit_globs: Vec::new(),
         }
@@ -596,6 +606,7 @@ impl fmt::Debug for NativeRestOptions<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NativeRestOptions")
             .field("auth_mode", &self.auth_mode)
+            .field("public", &self.public)
             .finish_non_exhaustive()
     }
 }
@@ -696,6 +707,7 @@ fn native_rest_parts(
         PlainbaseConfig::DEFAULT_PORT,
     );
     config.auth.mode = options.auth_mode;
+    config.public = options.public;
     // The loopback test client is secure enough to present the proxy identity and secret.
     if options.auth_mode == AuthMode::Proxy {
         config.auth.proxy_secret = Some("native-proxy-secret".to_owned());
@@ -754,7 +766,7 @@ fn native_rest_parts(
     index.builder.rebuild()?;
 
     let credentials = security_module(Arc::clone(&repositories.api_tokens));
-    let policy = Arc::new(PolicyService::new(
+    let policy = PolicyService::new(
         Arc::clone(&repositories.roles),
         Arc::clone(&repositories.api_tokens),
         Arc::clone(&repositories.audit),
@@ -767,7 +779,12 @@ fn native_rest_parts(
                 .by_name(root)
                 .is_some_and(|root| root.discussions_enabled)
         },
-    ));
+    );
+    let policy = Arc::new(if options.public {
+        policy.with_read_only()
+    } else {
+        policy
+    });
     let auth = native_rest_auth(&repositories, &credentials, Arc::clone(&policy))?;
     if let Some((username, password)) = options.seed_admin {
         let now = SystemClock.now();

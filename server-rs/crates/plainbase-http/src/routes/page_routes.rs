@@ -52,7 +52,7 @@ impl PageRead {
     }
 }
 
-/// Register full page, rendered HTML, link validation and metadata reads. Wrap the assembled
+/// Register full page, rendered HTML and metadata reads. Wrap the assembled
 /// router with [`with_page_route_matching`] to preserve the API's path matching semantics.
 /// The listener supplies the socket peer as an `IpAddr` request extension.
 pub fn page_routes() -> Router<RouteState> {
@@ -68,13 +68,17 @@ pub fn page_routes() -> Router<RouteState> {
             PageRead::ById(PageProjection::Html).route(),
         )
         .route(
-            &path("{id}/validate-links"),
-            PageRead::ById(PageProjection::ValidateLinks).route(),
-        )
-        .route(
             &path("{id}/metadata"),
             PageRead::ById(PageProjection::Metadata).route(),
         )
+}
+
+/// Register the agent's per-page link validation check.
+pub fn validate_links_route() -> Router<RouteState> {
+    Router::new().route(
+        &format!("{}{{id}}/validate-links", PAGE_PREFIX.as_str()),
+        PageRead::ById(PageProjection::ValidateLinks).route(),
+    )
 }
 
 #[derive(Clone)]

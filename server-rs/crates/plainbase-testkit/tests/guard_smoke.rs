@@ -152,6 +152,7 @@ impl GuardedFacades {
                 .map(|source| (source.root.name.clone(), Arc::clone(&source.history)))
                 .collect(),
             policies: harness.policies.clone(),
+            public: false,
         });
         Self {
             mutate,
@@ -391,6 +392,7 @@ fn tree_json_is_memoized_per_snapshot_and_invalidated_by_a_rescan() -> TestResul
             harness.builder.clone(),
             harness.root_registry.clone(),
             harness.availability.clone(),
+            false,
         );
         let availability = harness.availability.current();
         let first = cache.current()?;

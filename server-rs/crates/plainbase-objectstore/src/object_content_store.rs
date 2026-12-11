@@ -1,8 +1,10 @@
 //! Serves bucket content from a local mirror and keeps it in sync with the bucket.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::future::{Future, poll_fn};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
@@ -489,7 +491,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // A complete walk is only one prerequisite for an absence proof. The index also
         // requires selected page bytes and passing binding and proof checks. An incomplete scan
         // still serves the files it did find and supplies no new retirement evidence.
-        scanned.complete = self.mirror_holds_generation()?;
+        scanned.complete &= self.mirror_holds_generation()?;
         Ok(scanned)
     }
 
@@ -1272,7 +1274,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Visit recorded keys first, then eligible orphaned mirror files and sidecars in
         // scan order. The mirror walk excludes hidden and ignored paths.
         let mut candidates: IndexSet<_> = before.keys().cloned().collect();
-        candidates.extend(self.authoritative_mirror_paths()?);
+        candidates.extend(self.mirror_files().paths(self.scan()?, false)?);
         let is_dirty = self.shared.is_dirty.as_ref();
         for path in candidates {
             if listed.contains_key(&path) {
@@ -1411,7 +1413,22 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // Keep the first occurrence from the state snapshot, then visit orphaned mirror files
         // and sidecars even if their state entries were lost.
         let mut candidates: IndexSet<_> = before.into_keys().collect();
-        candidates.extend(self.authoritative_mirror_paths()?);
+        let orphan_paths = if strict {
+            let walked = self
+                .scan()
+                .and_then(|scanned| self.mirror_files().paths(scanned, true));
+            walked.map_err(|error| match error {
+                RootStoreError::IncompleteScan => {
+                    ObjectHydrateError::Strict(ObjectStoreException::new(
+                        "strict hydrate (restore path): the orphan sweep requires a complete mirror scan",
+                    ))
+                }
+                error => ObjectHydrateError::MirrorWalk(error),
+            })?
+        } else {
+            self.mirror_files().paths(self.scan()?, false)?
+        };
+        candidates.extend(orphan_paths);
         for path in candidates {
             // The write-ahead mark precedes the bucket write, so a live dirty mark protects a
             // file whose durable write may not be visible to this LIST yet.
@@ -1421,7 +1438,7 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             if self.delete_mirror_file(&path) {
                 self.shared.state.invalidate(&path);
             } else if strict {
-                // A surviving stale file would masquerade as authoritative during reconciliation.
+                // The scan serves every mirror file, so a survivor would be served as if the bucket held it.
                 return Err(ObjectHydrateError::Strict(ObjectStoreException::new(
                     format!(
                         "strict hydrate (restore path): deleting bucket-absent mirror file '{path}' failed; \
@@ -1653,10 +1670,75 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         self.mirror_files().holds_raw(raw_relative)
     }
 
-    /// Enumerates the mirror, including folder sidecars. Git reconciles against these paths only after strict hydration, so
-    /// its remove set follows the bucket view, never raw disk absence.
-    pub fn authoritative_mirror_paths(&self) -> Result<IndexSet<TreePath>, RootStoreError> {
-        self.mirror_files().paths(|| self.scan())
+    /// The files Git's restore commit stages, as tree paths with the mirror-relative raw spelling
+    /// to read: each key of the current listing, plus unlisted files a live dirty mark protects.
+    /// Refuses without a listing or a complete mirror walk, when the mirror holds a link, when one
+    /// of those files is missing, not regular, or behind a link, or when two of them name one file.
+    pub fn reconcile_files(&self) -> Result<Vec<(TreePath, String)>, RootStoreError> {
+        let current = self.shared.generation.load();
+        let Some(current) = current.as_ref() else {
+            return Err(RootStoreError::IncompleteScan);
+        };
+        let mut files: Vec<_> = current
+            .listed
+            .iter()
+            .map(|(path, entry)| (path.clone(), entry.raw_relative.clone()))
+            .collect();
+        // The orphan sweep keeps these because their bucket write may not be listed yet. An
+        // incomplete walk could miss one, and Git would then commit its deletion. The walk
+        // skips links without counting itself incomplete, and mirror writes never make one.
+        let scanned = self.scan()?;
+        // `paths` refuses an incomplete scan, which may have no mirror directory to inspect.
+        if scanned.complete
+            && let Some(link) = self
+                .mirror_files()
+                .first_skipped_link(&scanned)
+                .map_err(RootStoreError::Io)?
+        {
+            tracing::warn!(
+                "restore reconcile refused: the mirror holds a symbolic link at '{link}'"
+            );
+            return Err(RootStoreError::IncompleteScan);
+        }
+        for path in self.mirror_files().paths(scanned, true)? {
+            if !current.listed.contains_key(&path)
+                && (self.shared.is_dirty)(&path)
+                    .map_err(|error| RootStoreError::Other(Box::new(error)))?
+            {
+                let raw = self.shared.mirror.resolve_repo_relative_path(&path);
+                files.push((path, raw));
+            }
+        }
+        // Strict hydrate left every listed key held without a link, and the walk never follows
+        // one, so this is a backstop for a link swapped in after the walk.
+        let mirror_files = self.mirror_files();
+        if let Some((_, raw)) = files
+            .iter()
+            .find(|(_, raw)| !mirror_files.holds_unlinked_raw(raw))
+        {
+            tracing::warn!(
+                "restore reconcile refused: '{raw}' is not a regular file reached without a link"
+            );
+            return Err(RootStoreError::IncompleteScan);
+        }
+        // A case-insensitive mirror reaches one file through distinct keys such as `Guide.md`
+        // and `guide.md`; staging both would give one key the other's bytes.
+        let mut inodes = HashMap::new();
+        for (_, raw) in &files {
+            let metadata = self
+                .shared
+                .mirror_root
+                .join(raw)
+                .symlink_metadata()
+                .map_err(RootStoreError::Io)?;
+            if let Some(first) = inodes.insert((metadata.dev(), metadata.ino()), raw) {
+                tracing::warn!(
+                    "restore reconcile refused: '{first}' and '{raw}' name the same file"
+                );
+                return Err(RootStoreError::IncompleteScan);
+            }
+        }
+        Ok(files)
     }
 
     /// Streams a history bundle to the target. Only a missing bundle returns false.
@@ -1969,6 +2051,7 @@ impl ObjectContentStore<crate::S3ObjectClient> {
 pub(crate) mod tests {
     use std::fs;
     use std::future::pending;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::time::Duration;
 
@@ -2308,15 +2391,15 @@ pub(crate) mod tests {
         }
     }
 
-    fn publish_list(store: &ObjectContentStore<S3ObjectClient>, entry: Option<(&str, &str)>) {
+    fn publish_list(store: &ObjectContentStore<S3ObjectClient>, entries: &[(&str, &str)]) {
         let generation = store
             .list_bucket(|prefix, token| {
                 assert_eq!(prefix, "");
                 assert_eq!(token, None);
                 Ok(Listing {
-                    contents: entry
-                        .into_iter()
-                        .map(|(path, etag)| Entry {
+                    contents: entries
+                        .iter()
+                        .map(|&(path, etag)| Entry {
                             key: PercentCoding::encode_segment(path),
                             etag: etag.into(),
                             size: None,
@@ -2341,7 +2424,7 @@ pub(crate) mod tests {
             .shared
             .state
             .record_confirmed(path.clone(), "old".into());
-        publish_list(&store, Some((raw, "current")));
+        publish_list(&store, &[(raw, "current")]);
 
         let manifest = ObjectManifestProvider::latest_manifest(&store).unwrap();
         assert_eq!(manifest.binding, store.shared.binding);
@@ -2363,6 +2446,242 @@ pub(crate) mod tests {
         assert!(!store.scan().unwrap().complete);
     }
 
+    struct RestorePermissions<'a>(&'a Path, fs::Permissions);
+
+    impl Drop for RestorePermissions<'_> {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(self.0, self.1.clone());
+        }
+    }
+
+    #[test]
+    fn an_incomplete_mirror_walk_stays_incomplete() {
+        let (_temp, store) = mirror_store();
+        let path = TreePath::require("listed.md").unwrap();
+        seed_cas_cache(&store, &path, b"body", "current");
+        publish_list(&store, &[("listed.md", "current")]);
+
+        let stray = store.shared.mirror_root.join("stray");
+        let note = stray.join("note.md");
+        fs::create_dir(&stray).unwrap();
+        fs::write(&note, b"stray").unwrap();
+        assert!(store.scan().unwrap().complete);
+
+        let _restore = RestorePermissions(&stray, fs::metadata(&stray).unwrap().permissions());
+        fs::set_permissions(&stray, fs::Permissions::from_mode(0o444)).unwrap();
+        match note.symlink_metadata() {
+            Ok(_) => {
+                eprintln!(
+                    "skipping permission assertion: this user bypasses directory search permissions"
+                );
+                return;
+            }
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::PermissionDenied),
+        }
+        let scanned = store.scan().unwrap();
+        assert!(!scanned.complete);
+        let error = store
+            .mirror_files()
+            .paths(scanned, true)
+            .expect_err("incomplete mirror walk supplied strict paths");
+        assert!(matches!(error, RootStoreError::IncompleteScan), "{error:?}");
+    }
+
+    /// Records each raw file as confirmed, publishes them, and checks that the raw-path proof
+    /// alone would call the scan complete.
+    fn publish_raw_files(store: &ObjectContentStore<S3ObjectClient>, raws: &[&str]) {
+        for raw in raws {
+            let path = TreePath::of(raw).unwrap();
+            store.shared.state.record_confirmed(path, "current".into());
+        }
+        let entries: Vec<_> = raws.iter().map(|&raw| (raw, "current")).collect();
+        publish_list(store, &entries);
+        let listed = ObjectManifestProvider::latest_manifest(store)
+            .unwrap()
+            .listed;
+        assert_eq!(listed.len(), raws.len());
+        assert!(store.scan().unwrap().complete);
+    }
+
+    /// Lists `linked/note.md` at its recorded ETag, with `linked` a link to an outside directory
+    /// holding that file.
+    fn publish_a_listed_file_behind_a_symlinked_parent(
+        temp: &tempfile::TempDir,
+        store: &ObjectContentStore<S3ObjectClient>,
+    ) {
+        use std::os::unix::fs::symlink;
+
+        let outside = temp.path().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("note.md"), b"body").unwrap();
+        symlink(&outside, store.shared.mirror_root.join("linked")).unwrap();
+        let path = TreePath::require("linked/note.md").unwrap();
+        store.shared.state.record_confirmed(path, "current".into());
+        publish_list(store, &[("linked/note.md", "current")]);
+    }
+
+    #[test]
+    fn a_listed_file_behind_a_symlinked_parent_is_not_held() {
+        let (temp, store) = mirror_store();
+        publish_a_listed_file_behind_a_symlinked_parent(&temp, &store);
+
+        // The walk skips the link, so a complete scan would supply absence evidence for a listed page.
+        let scanned = store.scan().unwrap();
+        assert!(scanned.files.is_empty());
+        assert!(!scanned.complete);
+        assert!(!store.mirror_has_raw("linked/note.md").unwrap());
+    }
+
+    #[test]
+    fn reconcile_files_refuse_a_listed_file_behind_a_symlinked_parent() {
+        let (temp, store) = mirror_store();
+        publish_a_listed_file_behind_a_symlinked_parent(&temp, &store);
+
+        let result = store.reconcile_files();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn reconcile_files_refuse_listed_keys_that_name_one_file() {
+        let (_temp, store) = mirror_store();
+        store
+            .mirror_files()
+            .write_raw("guide.md", b"body", false)
+            .unwrap();
+        if !store.shared.mirror_root.join("Guide.md").exists() {
+            eprintln!("skipping case alias assertion: this filesystem is case-sensitive");
+            return;
+        }
+        publish_raw_files(&store, &["Guide.md", "guide.md"]);
+
+        let warnings = crate::mirror_state::tests::Warnings::default();
+        let mut result = None;
+        warnings.capture(|| result = Some(store.reconcile_files()));
+        let result = result.unwrap();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            ["restore reconcile refused: 'Guide.md' and 'guide.md' name the same file"]
+        );
+    }
+
+    #[test]
+    fn reconcile_files_refuse_listed_keys_hard_linked_to_one_file() {
+        let (_temp, store) = mirror_store();
+        store
+            .mirror_files()
+            .write_raw("a.md", b"body", false)
+            .unwrap();
+        let root = &store.shared.mirror_root;
+        fs::hard_link(root.join("a.md"), root.join("b.md")).unwrap();
+        publish_raw_files(&store, &["a.md", "b.md"]);
+
+        let warnings = crate::mirror_state::tests::Warnings::default();
+        let mut result = None;
+        warnings.capture(|| result = Some(store.reconcile_files()));
+        let result = result.unwrap();
+        assert!(
+            matches!(result, Err(RootStoreError::IncompleteScan)),
+            "{result:?}"
+        );
+        assert_eq!(
+            *warnings.0.lock().unwrap(),
+            ["restore reconcile refused: 'a.md' and 'b.md' name the same file"]
+        );
+    }
+
+    #[test]
+    fn reconcile_files_take_listed_files_split_across_nfc_twin_directories() {
+        let (_temp, store) = mirror_store();
+        let nfc = store.shared.mirror_root.join("caf\u{e9}");
+        let nfd = store.shared.mirror_root.join("cafe\u{301}");
+        fs::create_dir(&nfc).unwrap();
+        if let Err(error) = fs::create_dir(&nfd) {
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            eprintln!(
+                "skipping NFC twin assertion: this filesystem folds NFC and NFD directory names"
+            );
+            return;
+        }
+        assert_eq!(fs::read_dir(&store.shared.mirror_root).unwrap().count(), 2);
+        fs::write(nfc.join("a.md"), b"a").unwrap();
+        fs::write(nfd.join("b.md"), b"b").unwrap();
+        publish_raw_files(&store, &["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
+
+        assert_eq!(
+            store.reconcile_files().unwrap(),
+            [
+                (
+                    TreePath::require("café/a.md").unwrap(),
+                    "caf\u{e9}/a.md".to_owned()
+                ),
+                (
+                    TreePath::require("café/b.md").unwrap(),
+                    "cafe\u{301}/b.md".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn mirror_walk_includes_an_undecodable_sidecar_and_excludes_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let (_temp, store) = mirror_store();
+        let folder = store.shared.mirror_root.join("cafe\u{301}");
+        let linked = store.shared.mirror_root.join("linked");
+        fs::create_dir(&folder).unwrap();
+        fs::create_dir(&linked).unwrap();
+        let sidecar = folder.join("_folder.yaml");
+        fs::write(&sidecar, [0xff]).unwrap();
+        symlink(&sidecar, linked.join("_folder.yaml")).unwrap();
+        publish_list(&store, &[]);
+
+        let scanned = store.scan().unwrap();
+        assert!(scanned.complete);
+        assert_eq!(scanned.folders.len(), 2);
+        assert!(scanned.folders.iter().all(|folder| folder.meta.is_none()));
+        let paths = store.mirror_files().paths(scanned, true).unwrap();
+        assert_eq!(
+            paths.into_iter().collect::<Vec<_>>(),
+            [TreePath::require("café/_folder.yaml").unwrap()]
+        );
+    }
+
+    #[test]
+    fn first_skipped_link_finds_links_inside_an_entered_folder() {
+        use std::os::unix::fs::symlink;
+
+        // One link per mirror: directory order is unspecified.
+        for (name, target_is_dir) in [("linked", true), ("note.md", false)] {
+            let (temp, store) = mirror_store();
+            let outside = temp.path().join("outside");
+            fs::create_dir(&outside).unwrap();
+            fs::write(outside.join("note.md"), b"body").unwrap();
+            let target = if target_is_dir {
+                outside
+            } else {
+                outside.join("note.md")
+            };
+            fs::create_dir(store.shared.mirror_root.join("real")).unwrap();
+            symlink(&target, store.shared.mirror_root.join("real").join(name)).unwrap();
+            publish_list(&store, &[]);
+
+            let scanned = store.scan().unwrap();
+            assert!(scanned.complete);
+            assert_eq!(
+                store.mirror_files().first_skipped_link(&scanned).unwrap(),
+                Some(format!("real/{name}"))
+            );
+        }
+    }
+
     #[test]
     fn a_bound_blank_mirror_uses_the_live_listing_and_a_lost_root_keeps_its_io_error() {
         let (_temp, store) = mirror_store();
@@ -2375,7 +2694,7 @@ pub(crate) mod tests {
                 &store.shared.mirror_root,
                 || {},
             )))));
-        publish_list(&store, Some(("deploy.md", "current")));
+        publish_list(&store, &[("deploy.md", "current")]);
         store.scan().unwrap();
         assert!(store.available().unwrap());
 
@@ -2383,7 +2702,7 @@ pub(crate) mod tests {
         fs::remove_file(store.shared.mirror_root.join("deploy.md")).unwrap();
         assert!(!store.available().unwrap());
         assert_eq!(store.read_classified(&path).unwrap(), StoreRead::RootDown);
-        publish_list(&store, None);
+        publish_list(&store, &[]);
         assert!(store.available().unwrap());
         assert!(store.scan().unwrap().complete);
 

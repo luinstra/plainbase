@@ -23,6 +23,7 @@ stderr in `json` mode, independent of the operational log level.
 ## Env-wins-over-file, restart-only
 
 Environment variables keep their existing names and take precedence over corresponding file settings.
+Either source can enable [public mode](#public-read-only-mode). `false` cannot override `true`.
 A set-but-blank `PLAINBASE_AUTH_MODE` selects `off`, including when the file selects another mode.
 Unset it to use the file's mode. Supply `PLAINBASE_PROXY_SECRET` via the service environment.
 Plainbase loads configuration once on startup.
@@ -104,6 +105,7 @@ Plainbase checks this placement before startup.
 | `PLAINBASE_PORT` | `port` | `8080` |
 | `PLAINBASE_MAX_WRITE_BODY_BYTES` | `maxWriteBodyBytes` | 1 MiB |
 | `PLAINBASE_MAX_ASSET_BYTES` | `maxAssetBytes` | 10 MiB |
+| `PLAINBASE_PUBLIC` | `public` | `false` |
 | `PLAINBASE_AUTH_MODE` | `auth.mode` | `off` |
 | `PLAINBASE_TRUSTED_PROXY` | `auth.trustedProxy` | `[]` (comma-separated numeric CIDRs in env) |
 | `PLAINBASE_PROXY_SECRET` | `auth.proxySecret` | none (required in `proxy` mode) |
@@ -220,7 +222,7 @@ Per-root keys:
 |---|---|---|---|
 | `backend` | backend for a declared root (`"local"`) | `"local"` | `"local"` |
 | `path` | the directory the root serves (**required**, non-blank) | - | - |
-| `editable` | whether pages in this root can be edited/created. **Topology, not authorization**: it is enforced in EVERY auth mode, `off` included, and a write to a read-only root answers 403 `root_not_editable` | `true` | `false` |
+| `editable` | Whether the root accepts page edits and creation. Mounted write routes enforce this setting in every auth mode, including `off`, and return 403 `root_not_editable` when this setting blocks a write. In public mode those routes are unmounted and return 404. | `true` | `false` |
 | `history` | `off` \| `auto` \| `native` git history mode | `auto` (today's repo auto-detection) | `off` (Plainbase never commits into a repo it does not own) |
 | `discussionsEnabled` | discussion topology: false disables access and hides discussion UI for this root; preserves files and history | `true` | `true` |
 | `displayName` | optional human-facing label for the root; the root name remains the URL and identity | omitted | omitted |
@@ -365,6 +367,9 @@ For `docs`, `history` and the `git.enabled` tri-state are two knobs on one thing
 default, and what every config without a `[roots]` table produces) is compatible with either
 `git.enabled` value. Setting them to CONTRADICT (`history = "native"` with `git.enabled = false`, or
 `history = "off"` with `git.enabled = true`) is a boot error naming both keys - never a silent winner.
+[Public mode](#public-read-only-mode) forces `history = "off"` before this check, so there
+`git.enabled = true` is refused as a public-mode conflict and `history = "native"` with
+`git.enabled = false` is accepted with history off.
 
 Validation and startup behavior (config faults are actionable `serve:` refusals; unavailable paths are warnings plus 503):
 
@@ -377,7 +382,7 @@ Validation and startup behavior (config faults are actionable `serve:` refusals;
 - `docs`'s path is checked at startup. If it is missing or not **readable and searchable** (`r-x`),
   `serve` marks `docs` unavailable and starts with 503 responses for that root until the path is restored
   and the server is restarted. The same rule applies to `CONTENT_DIR` when there is no `[roots]` table:
-  it is the `docs` root;
+  it is the `docs` root. Public mode refuses to bind instead when the resulting index has no pages;
 - a missing/unreadable extra path is a startup **warning**, never a boot error - the root serves 503
   until it is restored AND the server is restarted;
 - `history = "auto"` on an extra root is refused (see above);
@@ -505,8 +510,9 @@ Rules:
 ## When a root is not there
 
 The primary root is `docs`, but a missing or unreadable root is not a server-boot refusal. `serve` marks
-the root unavailable, logs the following warning, and starts. Root-dependent API, agent, asset, and write
-surfaces answer 503 until the path is restored and the server is restarted. Browser navigation is the
+the root unavailable, logs the following warning, and starts, except that public mode refuses to bind
+when the resulting index has no pages. Mounted root-dependent API, agent, asset, and write
+surfaces (public mode mounts no agent or write routes) answer 503 until the path is restored and the server is restarted. Browser navigation is the
 deliberate exception: it serves the SPA shell with 200 so the client can render its own outage UI:
 
 ```
@@ -523,7 +529,8 @@ Everything below applies to **all** configured roots.
 A configured root that is missing at boot, or whose directory vanishes while the server runs, is marked
 **unavailable** and:
 
-- root-dependent API, agent, asset, and write surfaces answer **503 `root_unavailable`** with a `Retry-After`,
+- mounted root-dependent API, agent, asset, and write surfaces (public mode mounts no agent or write
+  routes) answer **503 `root_unavailable`** with a `Retry-After`,
   **never a 404**. Browser navigation is the deliberate exception: it serves the SPA shell with **200** so
   the client can render its outage UI. A 404 is a miss in the requested visible scope; a root pin narrows that
   scope, and hidden or excluded content can also be 404. Do not infer physical deletion or erase historical
@@ -547,8 +554,8 @@ then restart the server.
 
 ## `auth.mode` - the three modes
 
-- **`off`** - no login, no auth. Loopback-dev only, and despite being the "no auth" mode it is
-  still subject to the fail-closed bind guard. A
+- **`off`** - no login, no auth. Loopback-dev only for writable installs, and despite being the
+  "no auth" mode it is still subject to the fail-closed bind guard. A
   non-loopback `off` bind is refused unless a trusted proxy or `PLAINBASE_INSECURE_HTTP` override
   is present, because `off` is the **most dangerous** mode if it ever reached a public interface.
 - **`builtin`** - password login; Plainbase manages its own users and sessions.
@@ -558,7 +565,39 @@ then restart the server.
   [`deploy/reverse-proxy-sso.md`](deploy/reverse-proxy-sso.md) for a worked deployment (Caddy +
   oauth2-proxy).
 
+## Public read-only mode
+
+Set `PLAINBASE_PUBLIC=1` in the environment or `public = true` in `DATA_DIR/plainbase.toml`.
+Restart Plainbase to apply it.
+Public mode sets `editable = false`, `discussionsEnabled = false`, and `history = "off"` for every
+root, including the automatically configured `docs` root. Page reads carry no Git commit. For each
+forced root field, configuration provenance records the effective value and keeps the original
+source (`plainbase.toml` or `roots.toml` for a supplied field, or the default for an omitted field).
+
+Public mode requires `auth.mode=off` and local storage. Configuration loading refuses `builtin`
+or `proxy` authentication, object storage, and `git.enabled=true`. `serve` refuses to bind if the
+initial index contains no pages. `plainbase root add` and `plainbase root remove` refuse to change
+managed roots.
+
+Plainbase serves page reads, the tree, search, the reader UI and its assets, content assets
+(`/assets/{root}/{path}`, the indexed non-page files under a root), health checks (`/healthz`),
+permalinks (`/p/`), browse routes (`/browse/`), and theme assets (`/_plainbase/`). Page reads return
+the complete Markdown source, frontmatter included. Everything indexed under a root, including
+frontmatter and non-page files, is public. Page and asset
+writes, `/new`, `validate-links`, proposals (`/api/v1/changes`) and review (`/review`), discussions,
+MCP, history, preview, admin, authentication, session and setup routes return HTTP 404. All
+requests are anonymous. Plainbase ignores credentials, including cookies and bearer tokens.
+A public boot leaves interrupted-save and applying-proposal recovery for the next writable boot.
+
+A non-loopback bind still requires trusted-proxy CIDRs (`PLAINBASE_TRUSTED_PROXY`) or
+`PLAINBASE_INSECURE_HTTP=1`. Configure rate limiting at the reverse proxy.
+
+Before deploying, run `plainbase adopt --write-ids` to save page IDs in the Markdown files so
+permalinks survive a fresh `DATA_DIR`.
+
 ## Discussions support and authorship
+
+This table applies when the discussion routes are mounted; in public read-only mode they return `404`.
 
 | Root configuration | Lists and root-pinned detail | Preview and mutations |
 |---|---|---|

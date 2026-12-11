@@ -19,8 +19,8 @@ use plainbase_protocol::{
 use serde::Serialize;
 
 use super::{
-    MalformedQueryComponent, RequestBodyError, decode_query_component, malformed_query_message,
-    receive_body_capped, respond_discussion_refusal,
+    CACHE_CONTROL_NO_STORE, MalformedQueryComponent, RequestBodyError, decode_query_component,
+    malformed_query_message, receive_body_capped, respond_discussion_refusal,
 };
 use crate::{
     CSRF_HEADER, CsrfGuard, CsrfOutcome, OriginRequest, PrincipalExtraction,
@@ -226,7 +226,15 @@ pub fn respond_redirect_preserving_query(
     } else {
         StatusCode::FOUND
     };
-    Ok((status, [(header::LOCATION, location)], Body::empty()).into_response())
+    let mut response = (status, [(header::LOCATION, location)], Body::empty()).into_response();
+    if permanent {
+        // Browsers must not keep it: a new page can reclaim the old URL.
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static(CACHE_CONTROL_NO_STORE),
+        );
+    }
+    Ok(response)
 }
 
 /// Disallow directional controls that can disguise a filename's extension or a folder name.

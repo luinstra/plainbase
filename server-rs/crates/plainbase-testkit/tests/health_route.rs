@@ -14,9 +14,10 @@ use plainbase_domain::{
     root::{RootName, ServerTopLevel},
 };
 use plainbase_http::mcp::MCP_PATH;
-use plainbase_http::routes::{EmbeddedFrontend, FrontendBundle};
+use plainbase_http::routes::{EmbeddedFrontend, FrontendBundle, SpaTopLevel};
 use plainbase_http::{
-    HttpAdmission, ManagedHttpPolicy, READ_TIMEOUT, mounted_top_level_segments, plainbase_module,
+    HttpAdmission, HttpModule, ManagedHttpPolicy, READ_TIMEOUT, mounted_top_level_segments,
+    plainbase_module,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -81,6 +82,48 @@ fn registrations_are_reached_in_enforced_proxy_mode() -> Result<(), BoxError> {
 }
 
 #[test]
+fn registrations_are_reached_in_public_mode() -> Result<(), BoxError> {
+    let off_routes = with_registration_module(AuthMode::Off, false, |module| {
+        let routes = registered_api_methods(module.registered_routes())?;
+        assert_non_public_anchors(&routes);
+        Ok(routes)
+    })?;
+    with_registration_module(AuthMode::Off, true, |module| {
+        let routes = registered_api_methods(module.registered_routes())?;
+        let reads = [Method::GET, Method::HEAD];
+        let expected: BTreeMap<_, _> = [
+            ("/api", [].as_slice()),
+            ("/api/", [].as_slice()),
+            ("/api/{*tail}", [].as_slice()),
+            ("/api/v1/pages/by-path", reads.as_slice()),
+            ("/api/v1/pages/by-path/", reads.as_slice()),
+            ("/api/v1/pages/by-path/{*path}", reads.as_slice()),
+            ("/api/v1/pages/{id}", reads.as_slice()),
+            ("/api/v1/pages/{id}/html", reads.as_slice()),
+            ("/api/v1/pages/{id}/metadata", reads.as_slice()),
+            ("/api/v1/search", reads.as_slice()),
+            ("/api/v1/tree", reads.as_slice()),
+        ]
+        .into_iter()
+        .map(|(path, methods)| (path.to_owned(), methods.to_vec()))
+        .collect();
+        let router = registration_router(module)?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                let auth = verify_auth_surface(&router, AuthMode::Off, true).await;
+                let closed = verify_closed_api_routes(&router, &off_routes, &expected).await;
+                assert!(
+                    routes == expected && auth.is_ok() && closed.is_ok(),
+                    "Public API routes: {routes:?}\nExpected: {expected:?}\nAuth surface: {auth:?}\nClosed probes: {closed:?}"
+                );
+                verify_api_routes(&router, &routes).await
+            })
+    })
+}
+
+#[test]
 fn managed_module_has_no_mcp_route() -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
         let policy = Arc::new(ManagedHttpPolicy::new("test-instance".to_owned()));
@@ -125,12 +168,18 @@ fn primary_root_redirect_preserves_the_query() -> Result<(), BoxError> {
 #[test]
 fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(), BoxError> {
     const OUTSIDE_INVENTORY: &str = "absent-root";
-    for auth_mode in [AuthMode::Off, AuthMode::Builtin, AuthMode::Proxy] {
-        let inventory = mounted_top_level_segments(auth_mode);
+    for (auth_mode, public) in [
+        (AuthMode::Off, false),
+        (AuthMode::Builtin, false),
+        (AuthMode::Proxy, false),
+        (AuthMode::Off, true),
+    ] {
+        let inventory = mounted_top_level_segments(auth_mode, public);
         assert!(!inventory.contains(OUTSIDE_INVENTORY));
         with_rest_services(
             NativeRestOptions {
                 auth_mode,
+                public,
                 ..NativeRestOptions::default()
             },
             |parts| {
@@ -174,6 +223,7 @@ fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(
                             }
                         }
                         let missing = router
+                            .clone()
                             .oneshot(
                                 Request::get(format!("/{OUTSIDE_INVENTORY}")).body(Body::empty())?,
                             )
@@ -181,10 +231,101 @@ fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(
                         assert_eq!(missing.status(), StatusCode::NOT_FOUND, "{auth_mode:?}");
                         // The root-content fallback negotiates a representation even for a miss.
                         assert_eq!(missing.headers()[header::VARY], "Accept");
+                        if public {
+                            let mut shells = Vec::new();
+                            for segment in SpaTopLevel::SEGMENTS {
+                                let path = format!("/{segment}");
+                                let (status, media_type) = shell_response(&router, &path).await?;
+                                shells.push((path, status, media_type));
+                            }
+                            assert!(
+                                shells.iter().all(|(_, status, media_type)| {
+                                    (*status, media_type.as_str()) == NOT_FOUND_SHELL
+                                }),
+                                "Public SPA paths: {shells:?}"
+                            );
+                        }
                         Ok(())
                     })
             },
         )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn public_mode_serves_content_assets_and_permalinks() -> Result<(), BoxError> {
+    const PAGE_ID: &str = "01900000-0000-7000-8000-00000000a001";
+    const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\npublic-pixel";
+    let page = format!("---\nid: {PAGE_ID}\ntitle: Public\n---\n\n# Public\n");
+    with_rest_services(
+        NativeRestOptions {
+            auth_mode: AuthMode::Off,
+            public: true,
+            pages: [("guides/public.md", page.as_str())].into_iter().collect(),
+            raw_pages: [("guides/pixel.png", PIXEL)].into_iter().collect(),
+            ..NativeRestOptions::default()
+        },
+        |parts| {
+            let router = module_client(parts, None)?;
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    let asset = router
+                        .clone()
+                        .oneshot(Request::get("/assets/docs/guides/pixel.png").body(Body::empty())?)
+                        .await?;
+                    assert_eq!(asset.status(), StatusCode::OK);
+                    assert_eq!(to_bytes(asset.into_body(), usize::MAX).await?, PIXEL);
+
+                    for path in [format!("/p/{PAGE_ID}"), format!("/p/docs/{PAGE_ID}")] {
+                        let permalink = router
+                            .clone()
+                            .oneshot(Request::get(&path).body(Body::empty())?)
+                            .await?;
+                        assert_eq!(permalink.status(), StatusCode::FOUND, "{path}");
+                        assert_eq!(
+                            permalink.headers()[header::LOCATION],
+                            "/docs/guides/public",
+                            "{path}"
+                        );
+                    }
+                    Ok(())
+                })
+        },
+    )
+}
+
+#[test]
+fn the_tree_carries_public_true_only_in_public_mode() -> Result<(), BoxError> {
+    for public in [true, false] {
+        let tree = with_rest_services(
+            NativeRestOptions {
+                auth_mode: AuthMode::Off,
+                public,
+                ..NativeRestOptions::default()
+            },
+            |parts| {
+                let router = module_client(parts, None)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        let response = router
+                            .oneshot(Request::get("/api/v1/tree").body(Body::empty())?)
+                            .await?;
+                        assert_eq!(response.status(), StatusCode::OK, "public={public}");
+                        let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+                        Ok(serde_json::from_slice::<Map<String, Value>>(&bytes)?)
+                    })
+            },
+        )?;
+        if public {
+            assert_eq!(tree.get("public"), Some(&Value::Bool(true)), "{tree:?}");
+        } else {
+            assert!(!tree.contains_key("public"), "{tree:?}");
+        }
     }
     Ok(())
 }
@@ -209,6 +350,25 @@ fn assert_root_redirect(path: &str, location: &str) -> Result<(), BoxError> {
 const HOST: &str = "127.0.0.1";
 
 fn verify_registrations(auth_mode: AuthMode) -> Result<(), BoxError> {
+    with_registration_module(auth_mode, false, |module| {
+        let routes = registered_api_methods(module.registered_routes())?;
+        assert_non_public_anchors(&routes);
+        let router = registration_router(module)?;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(async {
+                verify_auth_surface(&router, auth_mode, false).await?;
+                verify_api_routes(&router, &routes).await
+            })
+    })
+}
+
+fn with_registration_module<T>(
+    auth_mode: AuthMode,
+    public: bool,
+    check: impl FnOnce(HttpModule) -> Result<T, BoxError>,
+) -> Result<T, BoxError> {
     let content = tempfile::tempdir()?;
     let enforced = auth_mode != AuthMode::Off;
     let (harness, parts) = RestHarness::new(
@@ -217,6 +377,7 @@ fn verify_registrations(auth_mode: AuthMode) -> Result<(), BoxError> {
         TestRouteOptions {
             auth_mode,
             enforced,
+            public,
             ..TestRouteOptions::default()
         },
     )?;
@@ -239,19 +400,7 @@ fn verify_registrations(auth_mode: AuthMode) -> Result<(), BoxError> {
             None,
             CancellationToken::new(),
         )?;
-        let routes = registered_api_methods(module.registered_routes())?;
-        let admission = Arc::new(HttpAdmission::new());
-        assert!(admission.arm()?);
-        let router = module
-            .into_router(admission, READ_TIMEOUT)
-            .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(async {
-                verify_auth_surface(&router, auth_mode).await?;
-                verify_api_routes(&router, &routes).await
-            })
+        check(module)
     }));
     finish_rest_fixture(
         outcome,
@@ -261,6 +410,14 @@ fn verify_registrations(auth_mode: AuthMode) -> Result<(), BoxError> {
             content.close().map_err(Into::into),
         ],
     )
+}
+
+fn registration_router(module: HttpModule) -> Result<Router, BoxError> {
+    let admission = Arc::new(HttpAdmission::new());
+    assert!(admission.arm()?);
+    Ok(module
+        .into_router(admission, READ_TIMEOUT)
+        .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST))))
 }
 
 fn registered_api_methods(
@@ -292,6 +449,10 @@ fn registered_api_methods(
             .collect::<Result<Vec<_>, _>>()?;
         routes.insert(path.to_owned(), methods);
     }
+    Ok(routes)
+}
+
+fn assert_non_public_anchors(routes: &BTreeMap<String, Vec<Method>>) {
     for anchor in [
         "/api",
         "/api/",
@@ -314,10 +475,15 @@ fn registered_api_methods(
             "/api/v1/pages/{{id}} lost {method} in {page_methods:?}"
         );
     }
-    Ok(routes)
 }
 
-async fn verify_auth_surface(router: &Router, mode: AuthMode) -> Result<(), BoxError> {
+async fn verify_auth_surface(
+    router: &Router,
+    mode: AuthMode,
+    public: bool,
+) -> Result<(), BoxError> {
+    const BY_PATH: &str = "/api/v1/pages/by-path";
+    const BY_PATH_PUT: &str = "/api/v1/pages/by-path?ID=11111111-1111-4111-8111-111111111111";
     let builtin = mode == AuthMode::Builtin;
     let enforced = mode != AuthMode::Off;
     for (method, path, status) in [
@@ -361,19 +527,21 @@ async fn verify_auth_surface(router: &Router, mode: AuthMode) -> Result<(), BoxE
         (Method::GET, "/fonts/ibm-plex-sans-400.woff2", 200),
         (Method::GET, "/docs", 200),
         (Method::GET, "/admin", 200),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(_, path, _)| !public || !matches!(*path, MCP_PATH | "/admin"))
+    {
         let response = request(router, method.clone(), path, HOST).await?;
         assert_eq!(
             response.status, status,
             "{mode:?} {method} {path}: {response:?}"
         );
-        if status == 404 {
+        if status == 404 && path.starts_with("/api/") {
             assert_api_fallback(&response, path);
         }
     }
-    if mode == AuthMode::Off {
-        let path = "/api/v1/pages/by-path?ID=11111111-1111-4111-8111-111111111111";
-        let response = request(router, Method::PUT, path, HOST).await?;
+    if mode == AuthMode::Off && !public {
+        let response = request(router, Method::PUT, BY_PATH_PUT, HOST).await?;
         assert_eq!(
             response.status,
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -388,6 +556,81 @@ async fn verify_auth_surface(router: &Router, mode: AuthMode) -> Result<(), BoxE
         .await?;
     assert_eq!(shell.status(), StatusCode::OK);
     assert_shell_cache_policy(&shell);
+    if public {
+        let mcp = request(router, Method::GET, MCP_PATH, HOST).await?;
+        let put = request(router, Method::PUT, BY_PATH_PUT, HOST).await?;
+        let (status, media_type) = shell_response(router, "/admin").await?;
+        if !mcp.is_api_fallback()
+            || !put.is_api_fallback()
+            || (status, media_type.as_str()) != NOT_FOUND_SHELL
+        {
+            return Err(format!(
+                "GET {MCP_PATH}: {mcp:?}, GET /admin: {status} {media_type}, PUT {BY_PATH}: {put:?}"
+            )
+            .into());
+        }
+        assert_api_fallback(&mcp, MCP_PATH);
+        assert_api_fallback(&put, BY_PATH);
+    }
+    Ok(())
+}
+
+const NOT_FOUND_SHELL: (StatusCode, &str) = (StatusCode::NOT_FOUND, "text/html");
+
+async fn shell_response(router: &Router, path: &str) -> Result<(StatusCode, String), BoxError> {
+    let response = router
+        .clone()
+        .oneshot(Request::get(path).body(Body::empty())?)
+        .await?;
+    let media_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|value| value.to_str())
+        .transpose()?
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default();
+    Ok((response.status(), media_type.to_owned()))
+}
+
+async fn verify_closed_api_routes(
+    router: &Router,
+    off: &BTreeMap<String, Vec<Method>>,
+    public: &BTreeMap<String, Vec<Method>>,
+) -> Result<(), BoxError> {
+    let mut reached = Vec::new();
+    for (pattern, methods) in off {
+        let path = probe_path(pattern);
+        let public_methods = public.get(pattern).map_or(&[][..], Vec::as_slice);
+        let methods = if pattern == MCP_PATH {
+            &[Method::GET, Method::POST, Method::DELETE]
+        } else {
+            methods.as_slice()
+        };
+        for method in methods
+            .iter()
+            .filter(|method| !public_methods.contains(method))
+        {
+            let response = request(router, method.clone(), &path, HOST).await?;
+            if method == Method::HEAD {
+                assert_eq!(
+                    response.status,
+                    StatusCode::NOT_FOUND,
+                    "HEAD {path}: {response:?}"
+                );
+                assert!(!response.allow, "HEAD {path}: {response:?}");
+            } else if response.is_api_fallback() {
+                assert_api_fallback(&response, &path);
+            } else {
+                reached.push(format!(
+                    "{method} {path}: {} {:?}",
+                    response.status, response.code
+                ));
+            }
+        }
+    }
+    if !reached.is_empty() {
+        return Err(format!("Expected API fallback for {reached:?}").into());
+    }
     Ok(())
 }
 

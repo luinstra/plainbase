@@ -17,8 +17,8 @@ use crate::service::{CitationFactory, IndexBuilder, UrlAliasRegistry};
 /// - [`PageService::page_at`]: the exact `(root, id)` identity in the snapshot. A shape-valid unknown id is the caller's
 ///   `page_not_found`.
 /// - [`PageService::by_url_path`]: the decoded, NFC root-relative slug path (the tail after `/{root}/`; the route parses
-///   the root segment off first), matched case-sensitively against canonical paths first, then the alias registry. An alias
-///   hit returns the page whose payload carries the CURRENT canonical `url`, so clients self-correct.
+///   the root segment off first), matched case-sensitively. Canonical page paths and live folder URLs take precedence over
+///   aliases. An alias hit returns the page whose payload carries the current canonical `url`, so clients self-correct.
 pub struct PageService {
     index_builder: Arc<IndexBuilder>,
     alias_registry: Arc<UrlAliasRegistry>,
@@ -75,6 +75,7 @@ impl PageService {
         let page = snapshot.by_url_path().get(&rooted).or_else(|| {
             self.alias_registry
                 .find(&rooted)
+                .filter(|_| !snapshot.is_live_folder_url(&rooted))
                 .and_then(|target| snapshot.page_at(&target))
         })?;
         Some(self.payload(page))

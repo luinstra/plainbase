@@ -95,7 +95,8 @@ docker compose up -d
 ```
 
 Open http://localhost:8080. This single-user setup publishes plaintext HTTP on host loopback with auth
-off. For a public or multi-user deployment, see [Reverse-proxy SSO](docs/deploy/reverse-proxy-sso.md).
+off. For a multi-user deployment, see [Reverse-proxy SSO](docs/deploy/reverse-proxy-sso.md).
+For anonymous publishing, see [Public read-only mode](docs/configuration.md#public-read-only-mode).
 
 The repository's Compose file serves the demo docs from `fixtures/demo-docs` and builds its image
 from a staged binary. On amd64, run the staging command from the checkout. Build the image only
@@ -152,8 +153,9 @@ Plainbase from an HTTP agent](docs/http-agent-workflow.md).
 | `PLAINBASE_LOG_LEVEL` | `INFO` | Root log level (`ERROR`/`WARN`/`INFO`/`DEBUG`/`TRACE`/`OFF`). |
 
 Put file settings in `DATA_DIR/plainbase.toml`. The root CLI maintains `DATA_DIR/roots.toml`.
-Environment variables take precedence over file settings. See the [configuration reference](docs/configuration.md)
-for all keys, auth modes and proxy settings.
+Environment variables take precedence over file settings, except that `PLAINBASE_PUBLIC=false` cannot
+turn off `public = true`. See the [configuration reference](docs/configuration.md) for all keys, auth
+modes and proxy settings.
 
 Operational logs go to stderr. `PLAINBASE_LOG_FORMAT` selects readable text or JSON lines,
 `PLAINBASE_LOG_LEVEL` filters logs, and `PLAINBASE_COMMAND_EVENTS` controls one-shot command events.
@@ -170,7 +172,9 @@ stdout. See [logging and command channels](docs/configuration.md#logging-and-com
   the mirror.
 - `DATA_DIR` - app-owned identity, workflow and security state, plus any theme files you place there. Never canonical content.
 - Search indexes - fully derived. Stop Plainbase before deleting `search.db` and its SQLite
-  `-wal` and `-shm` sidecars. On a running instance, rebuild with `POST /api/v1/admin/reindex`.
+  `-wal` and `-shm` sidecars. On a running instance outside public mode, rebuild with
+  `POST /api/v1/admin/reindex`; in public mode, restart to pick up edits, or stop the server and run
+  `plainbase reindex` to rebuild search from scratch.
 
 ## Docs
 

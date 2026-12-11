@@ -27,10 +27,10 @@ const page = { id: "page", root: "extra", path: "note.md", url: "/extra/note", t
 const source = { ...page, slug: "note", citation: { page_id: page.id, heading_id: null, path: page.path,
   content_hash: page.content_hash, commit: null, uri: "plainbase://page/page" },
   html: '<p data-pb-src="0-14">banana 😀</p><p data-pb-src="16-26">Next quote</p>', headings: [] };
-function mount(fetcher: typeof fetch, at = "/discussions/extra/thread", strict = false, builtin = false, disabled = false, primeTree = true, session?: SessionResponse) {
+function mount(fetcher: typeof fetch, at = "/discussions/extra/thread", strict = false, builtin = false, disabled = false, primeTree = true, session?: SessionResponse | "unprimed") {
   vi.stubGlobal("fetch", fetcher);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  client.setQueryData(sessionQuery.queryKey, session ?? { authenticated: builtin, username: builtin ? "Admin" : null,
+  if (session !== "unprimed") client.setQueryData(sessionQuery.queryKey, session ?? { authenticated: builtin, username: builtin ? "Admin" : null,
     csrf_token: null, auth_mode: builtin ? "builtin" : "off" });
   if (primeTree) client.setQueryData(treeQuery.queryKey, { roots: ["extra", "docs"].map((root) => ({ root, ...(disabled && root === "extra" ? { discussionsEnabled: false } : {}), primary: root === "extra",
     available: true, editable: true, tree: { type: "folder" as const, name: "", title: null, description: null, path: "", url: `/${root}`, page_count: 0, children: [] } })) });
@@ -636,6 +636,28 @@ it("edits returned Markdown on a resolved thread, retains a dirty buffer on refr
   fireEvent.click(refreshedEdit);
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() => expect(screen.getByLabelText("Actions for Admin's comment")).toBe(document.activeElement));
+});
+
+it("shows local discussion actions when the session route is missing", async () => {
+  const base = fixture().fetcher;
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => String(input) === "/api/v1/session"
+    ? new Response(null, { status: 404 }) : base(input, init));
+  const { client } = mount(fetcher as typeof fetch, undefined, false, false, false, true, "unprimed");
+  await waitFor(() => {
+    expect(fetcher.mock.calls.some(([input]) => String(input) === "/api/v1/session")).toBe(true);
+    expect(client.getQueryState(sessionQuery.queryKey)?.status).toBe("error");
+  });
+
+  const actions = await screen.findByLabelText("Actions for Admin's comment");
+  fireEvent.click(actions);
+  const purge = within(actions.closest("details")!).getByRole("button", { name: /^Purge comment/ });
+  fireEvent.click(screen.getByText("Discussion details", { selector: "summary" }));
+  const help = screen.getByText("Who can take action?", { selector: "summary" });
+  fireEvent.click(help);
+  expect({ label: purge.textContent, help: help.closest("details")?.querySelector("p")?.textContent }).toEqual({
+    label: "Purge comment",
+    help: "Local access allows discussion actions without signing in.",
+  });
 });
 
 it.each(["retract", "purge"] as const)("requires explicit %s confirmation and suppresses old content after a confirmed write with failed refresh", async (action) => {

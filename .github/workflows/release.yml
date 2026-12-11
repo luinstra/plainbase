@@ -430,9 +430,11 @@ jobs:
           # corresponding Rust release binary. The repository compose file is the LOCAL DEV quickstart.
           #
           # This tier runs plaintext with auth.mode=off (no login) -- a knowing single-user dev posture,
-          # NOT production. For a real MULTI-USER / public deployment, do NOT publish this app directly:
+          # NOT production. For a multi-user deployment, do NOT publish this app directly:
           # front it with a TLS-terminating reverse proxy that authenticates users. See the reference SSO
           # topology in docs/deploy/reverse-proxy-sso.md.
+          # For anonymous publishing, see public read-only mode:
+          # https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/configuration.md#public-read-only-mode
           services:
             plainbase:
               image: $image
@@ -512,8 +514,9 @@ jobs:
             echo "\`ghcr.io/luinstra/plainbase@${DIGEST}\` contains the Rust release binaries for Linux amd64 and arm64."
             echo "The attached, digest-pinned \`docker-compose.yml\` targets this image and runs plaintext"
             echo "with \`auth.mode=off\` (no login) by default for local single-user development."
-            echo "For a multi-user or public deployment, front it with a TLS-terminating, authenticating"
+            echo "For a multi-user deployment, front it with a TLS-terminating, authenticating"
             echo "reverse proxy (see \`docs/deploy/reverse-proxy-sso.md\`)."
+            echo "For anonymous publishing, see [public read-only mode](https://github.com/${GITHUB_REPOSITORY}/blob/v${VERSION}/docs/configuration.md#public-read-only-mode)."
             echo
             echo "## Running the binaries"
             echo

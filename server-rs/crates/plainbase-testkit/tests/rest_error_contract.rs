@@ -21,6 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, get, post};
 use http::{Method, StatusCode, Uri, header};
 use hyper::body::{Body as HttpBody, Frame};
+use plainbase_config::AuthMode;
 use plainbase_domain::compat;
 use plainbase_http::routes::{
     AuthRequestError, EmbeddedFrontend, RequestBodyError, read_body_capped, take_media_range,
@@ -144,6 +145,34 @@ fn malformed_session_cookie_on_tree_answers_invalid_query() -> Result<(), BoxErr
 #[test]
 fn malformed_session_cookie_on_logout_answers_invalid_query() -> Result<(), BoxError> {
     malformed_session_cookie(Method::POST, "/api/v1/logout")
+}
+
+#[test]
+fn public_tree_ignores_a_malformed_session_cookie() -> Result<(), BoxError> {
+    rest_test(
+        demo_docs(),
+        |_| Ok(()),
+        TestRouteOptions {
+            public: true,
+            auth_mode: AuthMode::Off,
+            ..TestRouteOptions::default()
+        },
+        rest_module_client,
+        async |router, _| {
+            let request = Request::get("/api/v1/tree")
+                .header(header::HOST, "localhost")
+                .header(header::COOKIE, "pb_session=%zz")
+                .body(Body::empty())?;
+            let response = router.oneshot(request).await?;
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{}",
+                body_as_text(response).await?
+            );
+            Ok(())
+        },
+    )
 }
 
 struct FailedRequestStream {

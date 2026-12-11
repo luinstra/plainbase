@@ -17,7 +17,7 @@ pub struct GitPlumbing;
 
 impl GitPlumbing {
     /// Seeds a temp index from `read-tree <base_sha>`, or `read-tree --empty` when `base_sha` is `None`
-    /// (unborn HEAD).
+    /// (an empty index: for an unborn HEAD, or to build a tree from scratch).
     pub fn seed_index(
         exec: &GitExecutor,
         index_env: &[(&str, &str)],
@@ -63,10 +63,8 @@ impl GitPlumbing {
     }
 
     /// Removes `repo_relative_path` from the temp index (`update-index --force-remove`): an index-only op,
-    /// never a working-tree delete. `repo_relative_path` comes from the bundle DR's `ls-tree` walk over a
-    /// bucket-shipped bundle tree (HOSTILE input: `fetch.fsckObjects` does not reject a validly-tracked path that
-    /// happens to start with `-`, e.g. `--stdin`), so a literal `--` end-of-options separator is REQUIRED before
-    /// it; without it, such a path is reinterpreted as a flag (argument injection).
+    /// never a working-tree delete. The literal `--` end-of-options separator keeps a path that starts with `-`
+    /// (for example `--stdin`) from being read as a flag.
     pub fn remove_from_index(
         exec: &GitExecutor,
         index_env: &[(&str, &str)],

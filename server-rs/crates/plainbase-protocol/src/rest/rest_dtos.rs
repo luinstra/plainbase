@@ -24,10 +24,14 @@ pub struct PageHtmlResponse {
     pub citation: CitationDto,
 }
 
-/// One entry per configured root in registry order. Shape is frozen, child ordering is documented.
+/// One entry per configured root in registry order; child ordering is documented. Carries `public` only in
+/// public read-only mode.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct TreeResponse {
     pub roots: Vec<RootTreeDto>,
+    /// True on a public read-only install, so the client can close screens whose APIs are not served.
+    #[serde(skip_serializing_if = "is_false")]
+    pub public: bool,
 }
 
 /// An unavailable root remains listed with an empty subtree so clients distinguish it from an unknown root.
@@ -51,6 +55,10 @@ pub struct RootTreeDto {
 
 fn is_true(value: &bool) -> bool {
     *value
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl RootTreeDto {
@@ -92,7 +100,7 @@ pub struct Folder {
     /// Plaintext summary from `_folder.yaml`, present-null when missing or blank.
     pub description: Option<String>,
     pub path: String,
-    /// The folder URL prefix, present-null for a collision-loser subtree.
+    /// The folder URL prefix, present-null for a collision-loser subtree or a folder whose URL a page owns.
     pub url: Option<String>,
     /// Direct child pages only, never recursive descendants.
     pub page_count: i32,

@@ -191,6 +191,7 @@ settings! {
     Theme => (file "theme", Theme, Nonsecret),
     ThemeLight => (file "theme.light", Theme, Nonsecret),
     ThemeDark => (file "theme.dark", Theme, Nonsecret),
+    Public => (file "public" env "PLAINBASE_PUBLIC", Boolean, Nonsecret),
 }
 
 impl Setting {
@@ -361,10 +362,10 @@ mod tests {
     #[test]
     fn fixed_catalog_metadata_matches_the_oracle_dump_in_declaration_order() {
         let rows = oracle::rows("setting");
-        assert_eq!(rows.len(), Setting::ENTRIES.len());
-        for (setting, (label, expected)) in Setting::ENTRIES.iter().zip(rows) {
-            let input = ConfigInput::Setting(*setting);
-            let actual = format!(
+        let (jvm_settings, added_settings) = Setting::ENTRIES.split_at(rows.len());
+        let metadata = |setting: Setting| {
+            let input = ConfigInput::Setting(setting);
+            format!(
                 "{}|{}|{}|{}|{}|{}",
                 setting.env_name().unwrap_or("-"),
                 setting.file_path().unwrap_or("-"),
@@ -372,9 +373,16 @@ mod tests {
                 input.category().name(),
                 input.sensitivity().name(),
                 input.path_relevance().name()
-            );
-            assert_eq!(actual, expected, "{label:?}");
+            )
+        };
+        for (setting, (label, expected)) in jvm_settings.iter().zip(rows) {
+            assert_eq!(metadata(*setting), expected, "{label:?}");
         }
+        assert_eq!(added_settings, &[Setting::Public]);
+        assert_eq!(
+            metadata(Setting::Public),
+            "PLAINBASE_PUBLIC|public|public|BOOLEAN|NONSECRET|NONE"
+        );
     }
 
     #[test]

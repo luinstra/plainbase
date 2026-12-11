@@ -172,6 +172,8 @@ export DATA_DIR="$tmp/data"
 # Force git OFF for the measurement (do not inherit a production PLAINBASE_GIT_ENABLED=true): the drill
 # must measure the hydrate-only READ path and must never ship a bundle to the real bucket.
 export PLAINBASE_GIT_ENABLED=false
+# Public mode refuses object storage, so an inherited switch would abort every boot.
+unset PLAINBASE_PUBLIC
 
 # One log PER RUN, under the surviving LOG_DIR - never overwritten, never deleted by the EXIT trap. Named
 # from the label so the gate below can re-open a finished run's log without a second return channel.

@@ -9,18 +9,35 @@ import { approxSlug } from "../lib/slugPreview";
 import { breadcrumbTrail } from "../lib/breadcrumbs";
 import { entryFor, foldersByPath, rootAcceptsWrites, rootLabel } from "../lib/tree";
 
-/** Known folder addresses can differ from their file paths; only the unknown tail is approximate. */
+/** Prefer server-issued folder prefixes and approximate segments the tree cannot supply. */
 export function creationUrlPreview(target: RootTree | null, folder: string, titleOrSlug: string, section: boolean): string | null {
   if (!target) return null;
   const folders = new Map([["", target.tree], ...foldersByPath(target.tree)]);
   let ancestor = folder;
   while (!folders.has(ancestor) && ancestor) ancestor = ancestor.slice(0, Math.max(0, ancestor.lastIndexOf("/")));
-  const base = folders.get(ancestor)?.url;
+  const knownFolder = folders.get(ancestor);
+  // A canonical child URL supplies the prefix when a page owns the folder landing URL.
+  const childUrl = knownFolder?.url === null
+    ? knownFolder.children.find((node) => node.type !== "diagram" && node.url !== null)?.url
+    : null;
+  let base = knownFolder?.url ?? childUrl?.slice(0, childUrl.lastIndexOf("/"));
+  if (!base && knownFolder?.url === null) {
+    const parentPath = ancestor.slice(0, Math.max(0, ancestor.lastIndexOf("/")));
+    const parent = folders.get(parentPath);
+    if (parent?.url) {
+      const prefix = `${parent.url}/${encodePathSegment(approxSlug(knownFolder.name, "folder"))}`;
+      if (parent.children.some((node) => node.type === "page" && node.url === prefix)) base = prefix;
+    }
+  }
   if (!base) return null;
   const tail = folder.slice(ancestor.length).replace(/^\//, "");
   const segments = tail ? tail.split("/").map((segment) => encodePathSegment(approxSlug(segment, "folder"))) : [];
-  if (!section) segments.push(encodePathSegment(approxSlug(titleOrSlug)));
-  return [base, ...segments].join("/");
+  const url = [base, ...segments].join("/");
+  if (!section) return `${url}/${encodePathSegment(approxSlug(titleOrSlug))}`;
+  if (!tail && knownFolder?.url === null) return `${url}/index`;
+  const parentPath = folder.slice(0, Math.max(0, folder.lastIndexOf("/")));
+  const pageOwnsUrl = folders.get(parentPath)?.children.some((node) => node.type === "page" && node.url === url);
+  return pageOwnsUrl ? `${url}/index` : url;
 }
 
 export function NewPageDialog({ root, initialFolder, onClose, canLeave }: {

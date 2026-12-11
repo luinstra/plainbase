@@ -13,6 +13,7 @@ import { focusDiscussionElement } from "../lib/discussionFocus";
 import { useDiscussionSelection } from "../lib/useDiscussionSelection";
 import { parsePermalink, permalinkOf } from "../lib/permalink";
 import {
+  contentKey,
   folderByUrl,
   folderForLanding,
   folderTitle,
@@ -54,22 +55,25 @@ export function DocsPage({ path }: { path: string }) {
   // bar still shows it — during a click-navigation the outgoing page briefly observes the
   // incoming pathname, and an unguarded compare would snap the URL straight back.
   const resolvedFor = `/${encodeTreePath(path)}`;
+  const resolvedKey = contentKey(resolvedFor);
+  const atResolvedAddress = contentKey(pathname) === resolvedKey;
   const resolved = page.data;
-  // A folder's landing page (index/README) has ONE canonical home: the folder URL. Reaching it at
-  // its own bare-page URL redirects to the folder (the lookup needs the tree, kept warm by the
-  // Sidebar). Otherwise the canonical target is the page's own `url` (alias → canonical).
-  const landingEntry = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id) : null;
+  // Prefer the folder URL for its index or README, when that folder has its own address.
+  const folderUrl = resolved && tree.data ? folderForLanding(tree.data.roots, resolved.root, resolved.id)?.folder.url : null;
+  const treePending = tree.isPending;
   useEffect(() => {
-    if (!resolved || pathname !== resolvedFor) return;
-    if (landingEntry) {
-      if (landingEntry.folder.url && landingEntry.folder.url !== resolvedFor) {
-        router.history.replace(landingEntry.folder.url + window.location.search + window.location.hash);
+    if (!resolved || !atResolvedAddress) return;
+    if (folderUrl) {
+      if (contentKey(folderUrl) !== resolvedKey) {
+        router.history.replace(folderUrl + window.location.search + window.location.hash);
       }
       return;
     }
-    const canonicalUrl = resolved.url;
-    if (canonicalUrl && canonicalUrl !== resolvedFor) {
-      // The alias response IS the canonical page — seed its by-path key so the
+    // A page without a URL may be a landing page whose folder URL only the tree knows.
+    if (resolved.url === null && treePending) return;
+    const canonicalUrl = resolved.url ?? permalinkOf(resolved.root, resolved.id);
+    if (contentKey(canonicalUrl) !== resolvedKey) {
+      // The alias response IS the canonical page: seed its by-path key so the
       // post-replace render hits cache instead of refetching the same page.
       const canonicalPath = byPathKeyForUrl(canonicalUrl);
       if (canonicalPath !== null) {
@@ -77,9 +81,9 @@ export function DocsPage({ path }: { path: string }) {
       }
       router.history.replace(canonicalUrl + window.location.search + window.location.hash);
     }
-  }, [resolved, landingEntry, pathname, resolvedFor, router, queryClient]);
+  }, [resolved, folderUrl, treePending, atResolvedAddress, resolvedKey, router, queryClient]);
 
-  const folderAtAddress = pathname === resolvedFor && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
+  const folderAtAddress = atResolvedAddress && !!tree.data && !!folderByUrl(tree.data.roots, pathname);
   const confirmedFolder = page.error instanceof ApiError && page.error.isNotFound && folderAtAddress;
   useEffect(() => {
     // Remember only committed folder resolutions; a discarded render must not authorize retention.
@@ -99,23 +103,22 @@ export function DocsPage({ path }: { path: string }) {
     if (page.error instanceof ApiError && page.error.isNotFound) return <FolderLanding />;
     return <PageError error={page.error} root={rootEntryOfUrl(tree.data?.roots ?? [], pathname)?.root} />;
   }
-  // A landing page renders AS its folder (the index content replaces the generated listing); the effect canonicalizes the URL.
+  // A landing page with a folder URL renders as the folder, with its content replacing the listing.
   // The by-path response IS the page's PageResponse (frontmatter included) — hand it to the Rail
   // directly so it reads already-loaded metadata with no redundant /api/v1/pages/:id fetch.
   return <>
     {<RetainedReadNotice key={`path:${resolvedFor}`} error={page.isRefetchError ? page.error : null} subject="page" fetching={page.isFetching} retry={() => void page.refetch()} />}
-    {landingEntry?.folder.url ? <FolderLanding url={landingEntry.folder.url} /> :
+    {folderUrl ? <FolderLanding url={folderUrl} /> :
       <PageContent key={JSON.stringify([page.data.root, page.data.id])} id={page.data.id} root={page.data.root} page={page.data} />}
   </>;
 }
 
 /**
  * The `/$` 404 fallthrough (ADR-0003) and root landing body: by-path said no page owns
- * this location, but a folder might. The location is matched VERBATIM against the tree entries'
- * folder `url`s (the server stays the single URL authority; nothing is slugified here) and
- * nothing else: a location no entry owns is not-found here, the same answer the server gives
- * a tail whose first segment names no root. A README-preference child renders at the folder
- * URL; otherwise the generated listing. On the splat route by-path ran FIRST, so a page owning
+ * this location, but a folder might. The shared content key compares the pathname with the
+ * server-issued folder URLs. A location no entry owns is not-found here, the same answer the
+ * server gives a tail whose first segment names no root. A README-preference child renders at
+ * the folder URL; otherwise the generated listing. On the splat route by-path ran FIRST, so a page owning
  * the URL always shadows the folder view (the page-shadows-folder ordering, consistent with
  * ADR-0002).
  */
@@ -167,6 +170,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
   const entry = tree.data ? entryFor(tree.data.roots, root) : null;
   const title = folderTitle(folder) || (entry ? rootLabel(entry) : root);
   const readOnlyId = useId();
+  const showCreate = !tree.data || tree.data.roots.some((entry) => entry.editable);
   const canCreate = rootAcceptsWrites(tree.data?.roots, root);
   const folderCount = folder.children.filter((child) => child.type === "folder").length;
   const pageCount = folder.children.filter((child) => child.type === "page").length;
@@ -190,7 +194,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
               <h1 className="text-3xl font-bold text-ink">{title}</h1>
               <p className="pb-folder-counts" data-pb-folder-counts>{counts.join(" · ")}</p>
             </div>
-            {canCreate ? (
+            {showCreate && (canCreate ? (
               <NewPageLink className="pb-folder-create" root={root} folder={folder.path}>New page here</NewPageLink>
             ) : (
               <>
@@ -199,7 +203,7 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
                 </button>
                 <span id={readOnlyId} className="sr-only">This space is read-only.</span>
               </>
-            )}
+            ))}
           </header>
           <FolderListingGroups root={root} folder={folder} />
         </div>
@@ -268,7 +272,7 @@ function FolderListingGroups({ root, folder }: { root: string; folder: TreeFolde
   );
 }
 
-/** Page counts are direct; diagram counts include descendants. Collision losers remain inert. */
+/** Page counts are direct; diagram counts include descendants. Folders without a URL (collision losers, or a folder whose URL a page owns) remain inert. */
 function FolderCard({ folder }: { folder: TreeFolder }) {
   const name = folderTitle(folder);
   const diagramCount = folderDiagramCount(folder);
@@ -768,7 +772,7 @@ function DocFooter({
   );
 }
 
-function PagePending() {
+export function PagePending() {
   return (
     <p className="py-16 text-center text-faint" data-pb-loading>
       Loading…
@@ -786,7 +790,8 @@ function PageError({ error, root, discussionWorkspace = true }: { error: Error; 
 
 function DiscussionEscape({ root }: { root?: string | null }) {
   const tree = useQuery(treeQuery);
-  if (rootDiscussionsDisabled(tree.data?.roots, root ?? null)) return null;
+  const roots = tree.data?.roots;
+  if (root ? rootDiscussionsDisabled(roots, root) : roots?.every((entry) => entry.discussionsEnabled === false)) return null;
   return <p className="mt-4 text-center text-sm">{root ?
     <Link to="/discussions/$root" params={{ root }} className="text-link hover:underline">Discussions in {root}</Link> :
     <Link to="/discussions" className="text-link hover:underline">Browse discussions</Link>}</p>;

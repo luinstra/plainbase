@@ -10,6 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Extension, State};
 use axum::routing::get;
 use http::{HeaderMap, Request, StatusCode, header};
+use plainbase_config::AuthMode;
 use plainbase_domain::compat::{SystemClock, decode_to_string};
 use plainbase_domain::principal::Principal;
 use plainbase_domain::repository::{AgentMode, StoreError};
@@ -23,7 +24,8 @@ use plainbase_store::app_db::{DatabaseFactory, SqliteApiTokenRepository};
 use tower::ServiceExt;
 
 pub mod support;
-use support::rest::{BoxError, rest_client};
+use support::rest::{BoxError, TestRouteOptions, rest_client, rest_test};
+use support::rest_module::rest_module_client;
 use support::rest_multiroot::finish_rest_fixture;
 
 fn with_service(
@@ -243,4 +245,44 @@ fn the_http_extractor_resolves_a_minted_bearer_over_loopback() -> Result<(), Box
                 Ok(())
             })
     })
+}
+
+#[test]
+fn public_tree_ignores_a_valid_bearer_without_marking_it_used() -> Result<(), BoxError> {
+    let content = tempfile::tempdir()?;
+    rest_test(
+        content.path(),
+        |_| Ok(()),
+        TestRouteOptions {
+            public: true,
+            auth_mode: AuthMode::Off,
+            ..TestRouteOptions::default()
+        },
+        rest_module_client,
+        async |router, harness| {
+            let tokens = ApiTokenService::new(
+                Arc::new(ApiTokenMinter::default()),
+                Arc::new(TokenHasher),
+                harness.index.api_token_repository.clone(),
+                harness.index.token_clock.clone(),
+            );
+            let minted = tokens.mint("ci-bot", AgentMode::ReadOnly, None)?;
+            let request = Request::get("/api/v1/tree")
+                .header(header::HOST, "localhost")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", minted.plaintext),
+                )
+                .body(Body::empty())?;
+            let response = router.oneshot(request).await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let token = tokens
+                .list()?
+                .into_iter()
+                .find(|token| token.id == minted.id)
+                .expect("minted token is listed");
+            assert_eq!(token.last_used_at, None);
+            Ok(())
+        },
+    )
 }

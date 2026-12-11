@@ -54,7 +54,7 @@ impl From<RootStoreError> for ScanFailure {
         match failure {
             RootStoreError::Unavailable(unavailable) => Self::Unavailable(unavailable),
             RootStoreError::Io(cause) => Self::Io(cause),
-            rest @ RootStoreError::Other(_) => Self::Rest(rest),
+            rest @ (RootStoreError::Other(_) | RootStoreError::IncompleteScan) => Self::Rest(rest),
         }
     }
 }

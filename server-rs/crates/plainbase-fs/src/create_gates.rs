@@ -164,7 +164,7 @@ impl CreateGates {
     }
 
     #[must_use]
-    fn existing_ancestor_reason(&self, parent: Option<&Path>) -> Option<&'static str> {
+    pub(crate) fn existing_ancestor_reason(&self, parent: Option<&Path>) -> Option<&'static str> {
         let mut nearest_existing = None;
         let mut ancestor = parent;
         // Inspect only the root and its descendants. The first existing ancestor supplies real containment.

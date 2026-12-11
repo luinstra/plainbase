@@ -5,7 +5,8 @@ import { ApiError } from "../api/client";
 import { byPathKeyForUrl, pageByPathQuery, pageQuery, treeQuery } from "../api/queries";
 import { parseDiagramPath } from "../lib/diagramPath";
 import { parsePermalink, permalinkSplat } from "../lib/permalink";
-import { entryFor, folderByUrl, folderForLanding, primaryEntry, rootAcceptsWrites, rootOfLocation } from "../lib/tree";
+import { contentKey, entryFor, folderByUrl, folderForLanding, primaryEntry, rootAcceptsWrites, rootOfLocation } from "../lib/tree";
+import { useFormEntry } from "../lib/useFormEntry";
 import { NewPageDialog } from "./NewPageDialog";
 
 interface CreationEntry { sourceHref: string; root: string; folder: string; sessionKey: string }
@@ -58,7 +59,7 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const needsPage = !diagram && !rootHome && (splat !== null || addressedRoot !== null && location.pathname !== "/new" && !location.pathname.startsWith("/discussions"));
   const landing = page.data ? folderForLanding(roots, page.data.root, page.data.id) : null;
   const canonical = location.search.mode === "edit" ? page.data?.url : landing?.folder.url ?? page.data?.url;
-  const ready = !needsPage || (page.isSuccess && (!canonical || canonical === location.pathname))
+  const ready = !needsPage || (page.isSuccess && (!canonical || contentKey(canonical) === contentKey(location.pathname)))
     || (page.isError && page.error instanceof ApiError && page.error.isNotFound && folderEntry !== null);
   const root = addressedRoot ?? page.data?.root ?? primaryEntry(roots)?.root;
   const folder = folderEntry?.folder.path ?? (diagram ? parentFolder(diagram.path) : page.data ? parentFolder(page.data.path) : "");
@@ -66,7 +67,11 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const direct = location.pathname === "/new";
   const directRoot = typeof location.search.root === "string" && location.search.root ? location.search.root : primaryEntry(roots)?.root;
   const directFolder = typeof location.search.folder === "string" ? location.search.folder : "";
-  const isOpen = direct || marker !== null;
+  const openedRoot = marker?.root ?? directRoot;
+  const sessionKey = marker?.sessionKey ?? (direct ? location.state.__TSR_key ?? "direct" : null);
+  const isOpen = useFormEntry(sessionKey, sessionKey !== null && !tree.isPending
+    ? !openedRoot || entryFor(roots, openedRoot)?.editable !== false
+    : null) === true;
   const opener = useRef<{ element: HTMLElement; href: string } | null>(null);
   const opening = useRef(false);
   const leaveGuard = useRef<(() => boolean) | null>(null);
@@ -103,8 +108,8 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   }
   return <Creation.Provider value={{ isOpen, ready, root, folder, open, registerLeaveGuard }}>
     {children}
-    {isOpen && <NewPageDialog key={marker?.sessionKey ?? location.state.__TSR_key ?? "direct"}
-      root={marker?.root ?? directRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}
+    {isOpen && <NewPageDialog key={sessionKey}
+      root={openedRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}
       canLeave={() => leaveGuard.current?.() ?? true} />}
   </Creation.Provider>;
 }

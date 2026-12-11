@@ -62,6 +62,8 @@ pub struct GuardedReadFacadePorts {
     /// The provider for each registered root, including roots with Git disabled.
     pub histories: IndexMap<RootName, Arc<dyn HistoryProvider>>,
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
+    /// Public read-only mode, reported on the tree so the client can close screens it does not serve.
+    pub public: bool,
 }
 
 impl fmt::Debug for GuardedReadFacadePorts {
@@ -79,6 +81,7 @@ impl GuardedReadFacade {
             Arc::clone(&index_builder),
             Arc::clone(&ports.registry),
             Arc::clone(&ports.availability),
+            ports.public,
         );
         let root_loss = RootLossClassifier::new(Arc::clone(&ports.availability));
         Self {
@@ -334,6 +337,7 @@ impl ReadFacade for GuardedReadFacade {
                 path: path.clone(),
             };
             if let Some(target) = self.ports.alias_registry.find(&rooted)
+                && !snapshot.is_live_folder_url(&rooted)
                 && self.ports.registry.by_name(&target.root).is_some()
                 && self.ports.resolver.binds_live(&target.root, target.id)?
             {
@@ -623,14 +627,16 @@ impl ReadFacade for GuardedReadFacade {
             root: root.clone(),
             path: path.clone(),
         };
-        let target = self.ports.alias_registry.find(&rooted);
-        // A live canonical path takes precedence over an alias at the same address.
+        // A live canonical page or folder takes precedence over an alias at the same address.
         if snapshot.by_url_path().contains_key(&rooted) {
             return Ok(None);
         }
-        let Some(target) = target else {
+        let Some(target) = self.ports.alias_registry.find(&rooted) else {
             return Ok(None);
         };
+        if snapshot.is_live_folder_url(&rooted) {
+            return Ok(None);
+        }
         if let Some(page) = snapshot
             .page_at(&target)
             .filter(|page| self.allows_page(page))
@@ -1003,6 +1009,7 @@ mod tests {
                 stores: Arc::new(RootStores::new(IndexMap::new())),
                 histories: IndexMap::new(),
                 policies,
+                public: false,
             });
             let id = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").unwrap();
             Self {

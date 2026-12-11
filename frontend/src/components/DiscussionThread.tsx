@@ -68,6 +68,8 @@ export function DiscussionThread({ root, id, inPanel = false, source, creationPe
   const cancelButton = useRef<HTMLButtonElement>(null);
   const client = useQueryClient();
   const session = useQuery(sessionQuery);
+  const openAccess = session.data?.auth_mode === "off" ||
+    (session.error instanceof ApiError && session.error.status === 404);
   useEffect(() => { if (inPanel) focusDiscussionElement(heading.current); }, [inPanel, id]);
   useEffect(() => {
     alive.current = true;
@@ -330,7 +332,7 @@ export function DiscussionThread({ root, id, inPanel = false, source, creationPe
             </>}
             <button type="button" className="pb-discussion-action pb-discussion-quiet pb-discussion-danger" disabled={competing || !!accessDisabled || !!localDisabled}
               onClick={(event) => begin({ kind: "purge", comment }, event.currentTarget)}>
-              {session.data?.auth_mode === "off" ? "Purge comment" : "Purge comment (admin)"}</button>
+              {openAccess ? "Purge comment" : "Purge comment (admin)"}</button>
           </DiscussionActions>}
           </div>
           {suppressed[comment.id] ?
@@ -402,7 +404,7 @@ export function DiscussionThread({ root, id, inPanel = false, source, creationPe
           <p className="pb-discussion-hint">Reattached by {detail.reattachment.by.label} at <time dateTime={detail.reattachment.at} title={detail.reattachment.at}>{formatTime(detail.reattachment.at)}</time></p>
           <DiscussionAnchor label="Latest reattachment" anchor={detail.reattachment.anchor} inPanel={inPanel} />
         </section>}
-        <details><summary>Who can take action?</summary><p>{session.data?.auth_mode === "off" ? "Local access allows discussion actions without signing in." :
+        <details><summary>Who can take action?</summary><p>{openAccess ? "Local access allows discussion actions without signing in." :
           "Only the comment author can edit or retract. The starter or an editor, including an admin, can change status or reattach."}</p></details>
       </div>
     </details>}

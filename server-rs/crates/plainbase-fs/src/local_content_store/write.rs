@@ -37,6 +37,13 @@ impl LocalContentStore {
         // Retained raw names replace an indexed decomposed file rather than shadowing it with NFC.
         let target = self.resolve_on_disk(path, &self.current_snapshot());
         let parent = parent_of(&target)?;
+        // A linked parent would carry the write outside the mirror. Missing components are fine:
+        // create_dir_all makes real directories for them.
+        if let Some(reason) = self.gates.existing_ancestor_reason(Some(parent)) {
+            return Err(RootStoreError::Other(
+                format!("refusing mirror write of '{path}': {reason}").into(),
+            ));
+        }
         // Only derived mirrors may recreate parents. Doing this to an authoritative lost root would
         // strand a partial skeleton of the operator's tree at its former mount point.
         fs::create_dir_all(parent).map_err(|error| path_io_error(parent, error))?;
@@ -1250,6 +1257,31 @@ mod tests {
             store.read(&path("a/b/note.md")).unwrap(),
             Some(bytes("hello"))
         );
+    }
+
+    #[test]
+    fn mirror_write_refuses_a_symlinked_parent_below_the_root_nothing_is_written_through_the_link()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("real")).unwrap();
+        symlink(outside.path(), root.path().join("linked")).unwrap();
+        symlink(outside.path(), root.path().join("real/linked")).unwrap();
+        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
+        let refused: Vec<_> = ["linked/new.md", "real/linked/new.md"]
+            .into_iter()
+            .map(|key| {
+                (
+                    key,
+                    store.write_mirror(&path(key), &bytes("hello")).is_err(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [("linked/new.md", true), ("real/linked/new.md", true)]
+        );
+        assert!(names(outside.path()).is_empty());
     }
 
     #[test]

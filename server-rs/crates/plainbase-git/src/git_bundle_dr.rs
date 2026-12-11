@@ -1,12 +1,12 @@
 //! Disaster recovery for object-mode history: ships the mirror's `.git` to the bucket as a bundle and restores it.
 
 use std::any::Any;
-use std::collections::HashSet;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -504,7 +504,7 @@ pub enum GitBundleDrError {
     Git(#[from] GitError),
     #[error(transparent)]
     Io(#[from] io::Error),
-    /// Enumerating the hydrated mirror failed.
+    /// The object store could not vouch for the files the reconcile commit would stage.
     #[error(transparent)]
     Store(#[from] RootStoreError),
     /// The repo path resolver could not answer, such as object history whose callbacks are not armed yet.
@@ -762,21 +762,21 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
             .to_owned();
         let _index = ScratchFile(index_path);
         let index_env = [("GIT_INDEX_FILE", index_value.as_str())];
-        GitPlumbing::seed_index(exec, &index_env, Some(tip))?;
-        let tip_files = self.list_tip_files(tip)?;
-        let mut authoritative_repo_paths = HashSet::new();
-        for path in self.ports.object_store.authoritative_mirror_paths()? {
-            let repo_relative_path = (self.ports.repo_path)(&path)?;
-            let bytes = fs::read(self.ports.mirror_root.join(&repo_relative_path))?;
+        // The new tree is exactly the AUTHORITY (the bucket listing after strict hydrate, plus dirty-protected files),
+        // never the tip minus raw disk absence. An empty index drops every other tip entry by its exact bytes, and has
+        // no tip file or folder that a listed folder or file of the same name would conflict with.
+        GitPlumbing::seed_index(exec, &index_env, None)?;
+        for (path, raw) in self.ports.object_store.reconcile_files()? {
+            let target = self.ports.mirror_root.join(&raw);
+            let resolved = (self.ports.repo_path)(&path)?;
+            let repo_relative_path = if same_file(&self.ports.mirror_root.join(&resolved), &target)
+            {
+                resolved
+            } else {
+                raw
+            };
+            let bytes = fs::read(&target)?;
             GitPlumbing::stage_blob(exec, &index_env, &repo_relative_path, &bytes)?;
-            authoritative_repo_paths.insert(repo_relative_path);
-        }
-        // The remove set is keyed off the AUTHORITY (the mirror paths after strict hydrate), never raw disk absence:
-        // a tip file absent from the authority is force-removed from the index.
-        for tip_file in &tip_files {
-            if !authoritative_repo_paths.contains(tip_file) {
-                GitPlumbing::remove_from_index(exec, &index_env, tip_file)?;
-            }
         }
         let new_tree = GitPlumbing::write_tree(exec, &index_env)?;
         let base_tree = format!("{tip}^{{tree}}");
@@ -830,21 +830,6 @@ impl<C: ObjectStoreClient + ?Sized + 'static> GitBundleDr<C> {
                 result.stderr
             );
         }
-    }
-
-    /// `git ls-tree -r --name-only -z <tip>`, NUL-parsed, so a name with an embedded newline stays one name.
-    fn list_tip_files(&self, tip: &str) -> Result<Vec<String>, GitError> {
-        let result = self.run_or_throw(
-            &["ls-tree", "-r", "--name-only", "-z", tip],
-            "ls-tree",
-            None,
-        )?;
-        Ok(result
-            .stdout_text()
-            .split('\0')
-            .filter(|name| !name.is_empty())
-            .map(str::to_owned)
-            .collect())
     }
 
     fn current_branch_ref(&self) -> Option<String> {
@@ -1494,6 +1479,17 @@ fn delete_entry(path: &Path, remove_dir: fn(&Path) -> io::Result<()>) -> io::Res
     match outcome {
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => Ok(()),
         outcome => outcome,
+    }
+}
+
+/// Whether both paths name one inode. A normalization-insensitive volume reaches one file through either NFC or NFD
+/// spelling, so spellings that differ as strings can still be the same file.
+fn same_file(candidate: &Path, target: &Path) -> bool {
+    match (candidate.symlink_metadata(), target.symlink_metadata()) {
+        (Ok(candidate), Ok(target)) => {
+            candidate.dev() == target.dev() && candidate.ino() == target.ino()
+        }
+        _ => false,
     }
 }
 
