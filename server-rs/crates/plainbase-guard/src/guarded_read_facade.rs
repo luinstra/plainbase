@@ -62,6 +62,8 @@ pub struct GuardedReadFacadePorts {
     /// The provider for each registered root, including roots with Git disabled.
     pub histories: IndexMap<RootName, Arc<dyn HistoryProvider>>,
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
+    /// Public read-only mode, reported on the tree so the client can close screens it does not serve.
+    pub public: bool,
 }
 
 impl fmt::Debug for GuardedReadFacadePorts {
@@ -79,6 +81,7 @@ impl GuardedReadFacade {
             Arc::clone(&index_builder),
             Arc::clone(&ports.registry),
             Arc::clone(&ports.availability),
+            ports.public,
         );
         let root_loss = RootLossClassifier::new(Arc::clone(&ports.availability));
         Self {
@@ -1006,6 +1009,7 @@ mod tests {
                 stores: Arc::new(RootStores::new(IndexMap::new())),
                 histories: IndexMap::new(),
                 policies,
+                public: false,
             });
             let id = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").unwrap();
             Self {

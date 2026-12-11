@@ -161,6 +161,7 @@ impl Facades {
                 .map(|source| (source.root.name.clone(), Arc::clone(&source.history)))
                 .collect(),
             policies,
+            public: false,
         });
         Self {
             mutate,

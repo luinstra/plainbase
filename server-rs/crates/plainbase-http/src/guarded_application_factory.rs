@@ -56,6 +56,7 @@ pub fn build_guarded_application(
         stores: Arc::clone(&stores),
         histories,
         policies: index.policies.clone(),
+        public: security.public(),
     }));
 
     // Approved proposals use the guarded mutator. The reverse link for agent downgrades is weak

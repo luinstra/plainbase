@@ -442,6 +442,7 @@ pub(crate) mod tests {
             "RootTreeDto" => serde_json::to_string(&root(v)).unwrap(),
             "TreeResponse" => serde_json::to_string(&TreeResponse {
                 roots: v["roots"].as_array().unwrap().iter().map(root).collect(),
+                public: false,
             })
             .unwrap(),
             "PageHtmlResponse" => {

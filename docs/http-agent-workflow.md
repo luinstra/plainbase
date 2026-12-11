@@ -325,6 +325,7 @@ before that lookup refusal. A decision recorded as allowed on this missing targe
 
 Tree root entries add optional `discussionsEnabled`: false is emitted, true is omitted and defaults to enabled.
 The SPA hides discussions for explicit false regardless of backend or editability. Roots remain in ordinary navigation.
+The tree response carries a top-level `public: true` in public read-only mode and omits it otherwise.
 
 Preview is `{content_hash, byte_start, byte_end, selection, quote_text}`. Mutation is always
 `{id, comment_id, commit}`: start/reply return the new comment ID; every other mutation (comment

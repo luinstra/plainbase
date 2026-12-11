@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import {
   createRootRouteWithContext,
   createRoute,
@@ -40,6 +41,9 @@ import { useFormEntry } from "./lib/useFormEntry";
  *                shell (200), so the SPA parses the splat (lib/permalink.ts), fetches by
  *                (root, id) and renders in place.
  *   anything else → 404 view (the server's static fallback returns the shell)
+ *
+ * /admin, /review and /discussions render the 404 view on a public install (tree `public: true`), whose server
+ * does not serve their APIs.
  */
 export interface RouterContext {
   queryClient: QueryClient;
@@ -168,38 +172,45 @@ function NewSplat() {
   return target?.tree.url ? <FolderLanding url={target.tree.url} /> : <div className="min-h-[60vh]" />;
 }
 
+function ClosedOnPublicInstall({ children }: { children: ReactNode }) {
+  const tree = useQuery(treeQuery);
+  // isFetched, not isPending: a data-less errored query returns to pending on every refetch.
+  if (!tree.isFetched) return <PagePending />;
+  return tree.data?.public ? <NotFoundView /> : children;
+}
+
 const adminRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/admin",
-  component: Admin,
+  component: () => <ClosedOnPublicInstall><Admin /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const reviewRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/review",
-  component: ReviewQueue,
+  component: () => <ClosedOnPublicInstall><ReviewQueue /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const reviewDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/review/$id",
-  component: ReviewDetailSplat,
+  component: () => <ClosedOnPublicInstall><ReviewDetailSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectTrailingSlash(location.pathname),
 });
 
 const discussionsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions",
-  component: () => <DiscussionsIndex />,
+  component: () => <ClosedOnPublicInstall><DiscussionsIndex /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 
 const discussionsRootRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions/$root",
-  component: DiscussionsRootSplat,
+  component: () => <ClosedOnPublicInstall><DiscussionsRootSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 
@@ -211,7 +222,7 @@ function DiscussionsRootSplat() {
 const discussionDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/discussions/$root/$id",
-  component: DiscussionDetailSplat,
+  component: () => <ClosedOnPublicInstall><DiscussionDetailSplat /></ClosedOnPublicInstall>,
   beforeLoad: ({ location }) => rejectDiscussionAddress(location.pathname),
 });
 

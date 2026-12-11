@@ -200,6 +200,7 @@ impl RestHarness {
                 self.index.builder.clone(),
                 self.index.root_registry.clone(),
                 self.index.availability.clone(),
+                false,
             )
         })
     }

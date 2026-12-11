@@ -297,6 +297,39 @@ fn public_mode_serves_content_assets_and_permalinks() -> Result<(), BoxError> {
     )
 }
 
+#[test]
+fn the_tree_carries_public_true_only_in_public_mode() -> Result<(), BoxError> {
+    for public in [true, false] {
+        let tree = with_rest_services(
+            NativeRestOptions {
+                auth_mode: AuthMode::Off,
+                public,
+                ..NativeRestOptions::default()
+            },
+            |parts| {
+                let router = module_client(parts, None)?;
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        let response = router
+                            .oneshot(Request::get("/api/v1/tree").body(Body::empty())?)
+                            .await?;
+                        assert_eq!(response.status(), StatusCode::OK, "public={public}");
+                        let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+                        Ok(serde_json::from_slice::<Map<String, Value>>(&bytes)?)
+                    })
+            },
+        )?;
+        if public {
+            assert_eq!(tree.get("public"), Some(&Value::Bool(true)), "{tree:?}");
+        } else {
+            assert!(!tree.contains_key("public"), "{tree:?}");
+        }
+    }
+    Ok(())
+}
+
 fn assert_root_redirect(path: &str, location: &str) -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
         let router = module_client(parts, None)?;

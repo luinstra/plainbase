@@ -25,6 +25,7 @@ guarded	current_index: Box::new(move || builder.current()),
 guarded	let read = Box::new(GuardedReadFacade::new(GuardedReadFacadePorts {
 guarded	RouteParts::new( inputs, Services::new( read, mutate, proposals, themes, serving.discussion_facade.clone(), Arc::clone(&index.id_provider), security,
 guarded	policies: index.policies.clone(),
+guarded	public: security.public(),
 security	pub struct SecurityAssembly { pub policy: Arc<PolicyService>, pub tokens: Arc<ApiTokenService>, pub auth: AuthServices, pub proxy_csrf: ProxyCsrf,
 security	pub fn security_assembly( config: &PlainbaseConfig, policy: Arc<PolicyService>, tokens: Arc<ApiTokenService>, auth: AuthServices, proxy_csrf: ProxyCsrf, ) -> SecurityAssembly {
 security	let config = &config.auth;

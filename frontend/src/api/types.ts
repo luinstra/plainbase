@@ -87,6 +87,8 @@ export interface RootTree {
 /** One entry per CONFIGURED root, in the server's registry (D7) order. */
 export interface TreeResponse {
   roots: RootTree[];
+  /** True on a public read-only install; the server omits it otherwise. */
+  public?: boolean;
 }
 
 // Discussion read DTOs (discussion_dtos.rs and plainbase-guard's discussion_read_projection.rs). These are

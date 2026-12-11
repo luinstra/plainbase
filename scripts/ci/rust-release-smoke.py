@@ -194,6 +194,9 @@ def public_http_failures(port: int, markdown: str) -> list[str]:
                 f"GET {tree_path}: expected editable and discussionsEnabled to be false for docs, "
                 f"got editable={root.get('editable')!r}, discussionsEnabled={root.get('discussionsEnabled')!r}"
             )
+        public = tree.get("public") if isinstance(tree, dict) else None
+        if public is not True:
+            failures.append(f"GET {tree_path}: expected public to be true, got {public!r}")
     return failures
 
 
