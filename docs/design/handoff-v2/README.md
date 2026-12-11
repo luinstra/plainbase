@@ -110,7 +110,8 @@ warming the gray ramp, and dark keeps today's tones.
   No letter tile or generic caption (owner refinement, 2026-10-03). Same behavior
   (only shown with 2+ roots).
 - Tree: carets and semibold folder labels as in v1; **faint file icon on page rows**;
-  long titles truncate with an ellipsis (full title on hover).
+  long titles stay whole (full title on hover): the sidebar scrolls sideways to show them, and its
+  right edge (or its keyboard handle) resizes it between 224 and 480px, kept on the device.
 - **Folder names**: when a folder has no landing-page title, derive one from the slug
   (`release-notes` to "Release notes"). The slug remains visible in path chips.
 - Active row: the stronger tint from Tokens; never color alone (weight changes too).

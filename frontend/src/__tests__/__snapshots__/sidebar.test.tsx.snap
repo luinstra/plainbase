@@ -3,7 +3,7 @@
 exports[`SidebarNav > matches the stable-markup snapshot 1`] = `
 <nav
   aria-label="Documentation tree"
-  class="px-4 py-5 text-sm"
+  class="min-w-max px-4 py-5 text-sm"
 >
   <ul
     class="space-y-0.5"
@@ -32,7 +32,7 @@ exports[`SidebarNav > matches the stable-markup snapshot 1`] = `
           href="/docs/guides"
         >
           <span
-            class="min-w-0 truncate"
+            class="whitespace-nowrap"
             title="Guides"
           >
             Guides
@@ -75,7 +75,7 @@ exports[`SidebarNav > matches the stable-markup snapshot 1`] = `
                 />
               </svg>
               <span
-                class="min-w-0 truncate"
+                class="whitespace-nowrap"
                 title="Deploy Guide"
               >
                 Deploy Guide
@@ -108,7 +108,7 @@ exports[`SidebarNav > matches the stable-markup snapshot 1`] = `
           class="flex min-w-0 flex-1 items-center px-2 py-1 font-semibold text-ink"
         >
           <span
-            class="min-w-0 truncate"
+            class="whitespace-nowrap"
             title="Shadowed folder"
           >
             Shadowed folder
@@ -150,7 +150,7 @@ exports[`SidebarNav > matches the stable-markup snapshot 1`] = `
                 />
               </svg>
               <span
-                class="min-w-0 truncate"
+                class="whitespace-nowrap"
                 title="Shadowed Page"
               >
                 Shadowed Page
