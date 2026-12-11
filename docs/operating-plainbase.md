@@ -384,13 +384,15 @@ local staging.
   has not surfaced, run
   `POST /api/v1/admin/rescan` to scan all available roots and update the published snapshot.
   Running-server reindex uses the existing published snapshot. Use rescan for a fresh disk edit.
+  In public mode, which does not serve the admin endpoints, restart: the boot rescan picks the edit up.
 
 ### Tree-size scaling caveat
 
 The 5-second figure is **scoped to small/mid trees.** End-to-end latency is debounce + a *full*
 index rebuild + the sync; at the 1,000-page corpus the rebuild budget alone is under 5 s, so the
 end-to-end promise holds only where the rebuild is roughly ≲ 4 s. **Large trees converge at rebuild
-speed, not in 5 seconds.** Manual reindex/rescan is always available, and an incremental indexer is
+speed, not in 5 seconds.** [Manual reindex/rescan](#manual-reindex-the-two-paths) is available
+outside public mode, and an incremental indexer is
 the named future path (not built today).
 
 ## Manual reindex: the two paths
@@ -450,7 +452,8 @@ file-configured `storage.backend=object` makes them operate on the bucket mirror
 content root, like the running server for the same `DATA_DIR`. An operator setting for
 `roots.docs.path` overrides `CONTENT_DIR`. The offline commands also use roots registered in `roots.toml`.
 
-**Do not run `plainbase reindex` against a live server** - use the endpoint instead. The CLI and a
+**Do not run `plainbase reindex` against a live server** - use the endpoint instead, or, in public mode,
+stop the server first. The CLI and a
 running server are separate processes with separate write monitors; while SQLite's own locking
 prevents *corruption*, it does not prevent the CLI silently publishing an *older* generation over the
 server's newer one (a freshness regression). To make this safe, both the server
@@ -458,7 +461,7 @@ and the CLI take an advisory lock on `DATA_DIR/plainbase.lock`: the server holds
 and the CLI **refuses to run while a server holds it**, exiting with:
 
 ```
-reindex: a Plainbase server is holding /abs/path/to/data - stop it, or use POST /api/v1/admin/reindex on the running server
+reindex: a Plainbase server is holding /abs/path/to/data - stop it, or use POST /api/v1/admin/reindex on the running server unless it is in public mode
 ```
 
 Exit codes: `0` success, `1` runtime failure (including the lock refusal), `2` usage error.
@@ -483,8 +486,10 @@ in object mode the bucket is authoritative. `DATA_DIR/plainbase.db` carries the 
 One clarification on the delete-and-rebuild path: **stop the server before deleting either derived
 database**, including its SQLite `-wal` and `-shm` sidecars when resetting it. Deleting a database under
 a running server unlinks it while the server's open connections keep reading and writing the unlinked
-copy, so the on-disk file only reappears on restart. On a *running* server, use
-`POST /api/v1/admin/reindex` to rebuild search in place instead of deleting `search.db`.
+copy, so the on-disk file only reappears on restart. On a *running* server outside public mode, use
+`POST /api/v1/admin/reindex` to rebuild search in place instead of deleting `search.db`. In public
+mode, restart to pick up edits, or stop the server and run `plainbase reindex` to rebuild search from
+scratch.
 
 ## Discussions
 

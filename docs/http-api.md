@@ -1,8 +1,9 @@
 # HTTP API reference
 
 This is the concise reference for Plainbase's document HTTP surface. In
-[public read-only mode](configuration.md#public-read-only-mode), page writes, page creation and
-proposals return `404`.
+[public read-only mode](configuration.md#public-read-only-mode), `/api/v1` serves only page reads,
+the tree and search. Every other `/api/v1` endpoint returns `404`, including page writes, page
+creation, proposals, validate-links, history, preview, discussions, admin and MCP (`/api/v1/mcp`).
 
 For a runnable search → JSON read → proposal workflow without an MCP client, see [Use Plainbase from an HTTP agent](http-agent-workflow.md).
 
@@ -15,6 +16,12 @@ The full indexed document can be read through either representation:
 - `GET /api/v1/pages/by-path/{root}/{path...}`
 - `GET /{root}/{path...}` for a canonical or alias browser address
 - `GET /p/{id}` or `GET /p/{root}/{id}` for the durable permalink surface
+
+An HTML request for an alias address gets a `301` to the page's URL (its permalink when it has no
+canonical URL) with `Cache-Control: no-store`, keeping the query string. A canonical page, then a
+live folder URL, takes precedence over an alias. By-path and Markdown requests use the same
+precedence: they return the alias target's page instead of redirecting, and an alias shadowed by a
+live folder returns `404`.
 
 Bare root landings such as `/docs` and `/docs/` remain SPA shells.
 

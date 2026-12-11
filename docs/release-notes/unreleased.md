@@ -17,7 +17,8 @@
 ## Added
 
 - **Public read-only mode.** Set `PLAINBASE_PUBLIC=1` or `public = true` to serve pages, search,
-  and the reader UI anonymously with writes, discussions, and history disabled.
+  and the reader UI anonymously with writes, discussions, and history disabled. The `reindex` lock
+  message now notes that the admin endpoint is not served in public mode.
 
 ## Changed
 

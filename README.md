@@ -153,8 +153,9 @@ Plainbase from an HTTP agent](docs/http-agent-workflow.md).
 | `PLAINBASE_LOG_LEVEL` | `INFO` | Root log level (`ERROR`/`WARN`/`INFO`/`DEBUG`/`TRACE`/`OFF`). |
 
 Put file settings in `DATA_DIR/plainbase.toml`. The root CLI maintains `DATA_DIR/roots.toml`.
-Environment variables take precedence over file settings. See the [configuration reference](docs/configuration.md)
-for all keys, auth modes and proxy settings.
+Environment variables take precedence over file settings, except that `PLAINBASE_PUBLIC=false` cannot
+turn off `public = true`. See the [configuration reference](docs/configuration.md) for all keys, auth
+modes and proxy settings.
 
 Operational logs go to stderr. `PLAINBASE_LOG_FORMAT` selects readable text or JSON lines,
 `PLAINBASE_LOG_LEVEL` filters logs, and `PLAINBASE_COMMAND_EVENTS` controls one-shot command events.
@@ -171,7 +172,9 @@ stdout. See [logging and command channels](docs/configuration.md#logging-and-com
   the mirror.
 - `DATA_DIR` - app-owned identity, workflow and security state, plus any theme files you place there. Never canonical content.
 - Search indexes - fully derived. Stop Plainbase before deleting `search.db` and its SQLite
-  `-wal` and `-shm` sidecars. On a running instance, rebuild with `POST /api/v1/admin/reindex`.
+  `-wal` and `-shm` sidecars. On a running instance outside public mode, rebuild with
+  `POST /api/v1/admin/reindex`; in public mode, restart to pick up edits, or stop the server and run
+  `plainbase reindex` to rebuild search from scratch.
 
 ## Docs
 

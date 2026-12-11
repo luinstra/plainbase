@@ -152,7 +152,7 @@ impl OfflineReindex<'_> {
         // SQLite locking alone would let this process publish an older generation over a live server's.
         let Some(lock) = DataDirLock::try_acquire(&config.data_dir, Marker::DataDir)? else {
             self.output.error(&format!(
-                "reindex: a Plainbase server is holding {} - stop it, or use POST /api/v1/admin/reindex on the running server",
+                "reindex: a Plainbase server is holding {} - stop it, or use POST /api/v1/admin/reindex on the running server unless it is in public mode",
                 config.data_dir.display(),
             ))?;
             return Err(Refusal::Locked(config.data_dir.clone()).into());
