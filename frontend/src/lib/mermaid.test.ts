@@ -72,6 +72,7 @@ async function waitForDiagrams(container: HTMLElement, count: number): Promise<v
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
   document.body.innerHTML = "";
@@ -189,13 +190,14 @@ describe("renderMermaidBlocks", () => {
     retryCleanup();
   });
 
-  it("keeps oversized source visible without calling Mermaid", async () => {
+  it("never hides oversized source and shows it without calling Mermaid", async () => {
     const fake = fakeMermaid();
     const { renderMermaidBlocks } = await loadHelper(fake);
     const source = "x".repeat(50001);
     const container = diagramContainer([source]);
 
     const cleanup = renderMermaidBlocks(container);
+    expect(container.querySelector("pre")?.hidden).toBe(false);
     await waitFor(() => expect(container.querySelector('[role="status"]')).not.toBeNull());
 
     expect(container.querySelector("pre")?.hidden).toBe(false);
@@ -290,6 +292,222 @@ describe("renderMermaidBlocks", () => {
     expect(container.querySelector("code")?.textContent).toBe("flowchart LR\nA --> B");
     expect(container.querySelector('[role="status"]')).not.toBeNull();
     cleanup();
+  });
+
+  it("hides pending source as soon as it schedules a render and restores it when cleanup interrupts", async () => {
+    const pending = deferredRender();
+    const fake = fakeMermaid();
+    fake.render.mockImplementationOnce(() => pending.promise);
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const pre = container.querySelector("pre")!;
+
+    const cleanup = renderMermaidBlocks(container);
+    expect(pre.hidden).toBe(true);
+    await waitFor(() => expect(fake.render).toHaveBeenCalledTimes(1));
+    expect(pre.hidden).toBe(true);
+    expect(container.querySelector("[data-pb-mermaid]")).toBeNull();
+
+    cleanup();
+    expect(pre.hidden).toBe(false);
+    pending.resolve({ svg: "<svg><title>late</title></svg>" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(container.querySelector("[data-pb-mermaid]")).toBeNull();
+    expect(pre.hidden).toBe(false);
+  });
+
+  it("keeps a failed block's source and notice through two display-mode changes while its retry is held", async () => {
+    const system = fakeSystem();
+    vi.stubGlobal("matchMedia", system.matchMedia);
+    const held = deferredRender();
+    const fake = fakeMermaid();
+    fake.render
+      .mockImplementationOnce(async () => {
+        throw new Error("invalid");
+      })
+      .mockImplementationOnce(() => held.promise)
+      .mockImplementationOnce(async () => {
+        throw new Error("still invalid");
+      });
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const { toggleDisplayMode } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const pre = container.querySelector("pre")!;
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      await waitFor(() => expect(container.querySelector('[role="status"]')).not.toBeNull());
+
+      toggleDisplayMode();
+      await waitFor(() => expect(fake.render).toHaveBeenCalledTimes(2));
+      expect(pre.hidden).toBe(false);
+      expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+      toggleDisplayMode();
+      expect(pre.hidden).toBe(false);
+      expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+
+      held.resolve({ svg: "<svg><title>stale</title></svg>" });
+      await waitFor(() => {
+        expect(fake.render).toHaveBeenCalledTimes(3);
+        expect(document.querySelectorAll("[data-pb-mermaid-scratch]")).toHaveLength(0);
+      });
+      expect(pre.hidden).toBe(false);
+      expect(container.querySelectorAll('[role="status"]')).toHaveLength(1);
+      expect(container.querySelector("[data-pb-mermaid]")).toBeNull();
+    } finally {
+      cleanup();
+    }
+    expect(pre.hidden).toBe(false);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it("shows a later page's source after the bound while an earlier page's render holds the queue", async () => {
+    const held = deferredRender();
+    const fake = fakeMermaid();
+    fake.render.mockImplementationOnce(() => held.promise);
+    const { renderMermaidBlocks, PENDING_SOURCE_HIDE_MS } = await loadHelper(fake);
+    const earlier = diagramContainer(["flowchart LR\nA --> B"]);
+    const earlierCleanup = renderMermaidBlocks(earlier);
+    await waitFor(() => expect(fake.render).toHaveBeenCalledTimes(1));
+    earlierCleanup();
+    earlier.remove();
+
+    const container = diagramContainer(["sequenceDiagram\nAlice->>Bob: hi"]);
+    const pre = container.querySelector("pre")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      expect(pre.hidden).toBe(true);
+      vi.advanceTimersByTime(PENDING_SOURCE_HIDE_MS - 1);
+      expect(pre.hidden).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(pre.hidden).toBe(false);
+      vi.useRealTimers();
+      expect(fake.render).toHaveBeenCalledTimes(1);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+
+      held.resolve({ svg: "<svg><title>stale</title></svg>" });
+      await waitForDiagrams(container, 1);
+      expect(pre.hidden).toBe(true);
+      expect(container.querySelector("svg > title")?.textContent).toBe("diagram");
+      expect(container.querySelector('[role="status"]')).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps one source timer per pending block across a rerender and clears it on cleanup", async () => {
+    const system = fakeSystem();
+    vi.stubGlobal("matchMedia", system.matchMedia);
+    const fake = fakeMermaid();
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const { toggleDisplayMode } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      expect(vi.getTimerCount()).toBe(1);
+      toggleDisplayMode();
+      // The toggle's localStorage write queues a zero-delay jsdom storage-event timer.
+      vi.advanceTimersByTime(0);
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      cleanup();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a rendered diagram's source hidden when the bound passes", async () => {
+    const fake = fakeMermaid();
+    const { renderMermaidBlocks, PENDING_SOURCE_HIDE_MS } = await loadHelper(fake);
+    // Load Mermaid under real timers first, so the target render needs only microtasks.
+    const warm = diagramContainer(["flowchart LR\nA --> B"]);
+    const warmCleanup = renderMermaidBlocks(warm);
+    await waitForDiagrams(warm, 1);
+    warmCleanup();
+    warm.remove();
+
+    const container = diagramContainer(["sequenceDiagram\nAlice->>Bob: hi"]);
+    const pre = container.querySelector("pre")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      await vi.advanceTimersByTimeAsync(PENDING_SOURCE_HIDE_MS - 1);
+      expect(container.querySelectorAll("[data-pb-mermaid] svg")).toHaveLength(1);
+      expect(pre.hidden).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pre.hidden).toBe(true);
+      expect(container.querySelectorAll("[data-pb-mermaid] svg")).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps a pending block's reveal deadline through a display-mode change", async () => {
+    const system = fakeSystem();
+    vi.stubGlobal("matchMedia", system.matchMedia);
+    const held = deferredRender();
+    const fake = fakeMermaid();
+    fake.render.mockImplementation(() => held.promise);
+    const { renderMermaidBlocks, PENDING_SOURCE_HIDE_MS } = await loadHelper(fake);
+    const { toggleDisplayMode } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const pre = container.querySelector("pre")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      vi.advanceTimersByTime(PENDING_SOURCE_HIDE_MS - 100);
+      toggleDisplayMode();
+      expect(pre.hidden).toBe(true);
+      vi.advanceTimersByTime(100);
+      expect(pre.hidden).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("keeps source revealed after the bound visible through a display-mode change", async () => {
+    const system = fakeSystem();
+    vi.stubGlobal("matchMedia", system.matchMedia);
+    const fake = fakeMermaid();
+    const { renderMermaidBlocks, PENDING_SOURCE_HIDE_MS } = await loadHelper(fake);
+    const { toggleDisplayMode } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const pre = container.querySelector("pre")!;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      vi.advanceTimersByTime(PENDING_SOURCE_HIDE_MS);
+      expect(pre.hidden).toBe(false);
+      toggleDisplayMode();
+      expect(pre.hidden).toBe(false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("removes a failure notice when a display-mode retry renders", async () => {
+    const system = fakeSystem();
+    vi.stubGlobal("matchMedia", system.matchMedia);
+    const fake = fakeMermaid();
+    fake.render.mockImplementationOnce(async () => {
+      throw new Error("invalid");
+    });
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const { toggleDisplayMode } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const pre = container.querySelector("pre")!;
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      await waitFor(() => expect(container.querySelector('[role="status"]')).not.toBeNull());
+
+      toggleDisplayMode();
+      await waitForDiagrams(container, 1);
+      expect(container.querySelector('[role="status"]')).toBeNull();
+      expect(pre.hidden).toBe(true);
+    } finally {
+      cleanup();
+    }
   });
 
   it("never inserts an obsolete theme render while a newer render is queued", async () => {

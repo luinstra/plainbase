@@ -19,6 +19,9 @@
 - **The header search stays centered and at most 480px wide.** Below 1280px it no longer stretches
   across the header or jumps at that width, and the logo and header buttons keep their full size. On
   a narrow window it moves off center and then shrinks.
+- **Mermaid diagrams no longer show their source while they load.** The source stays hidden until the
+  diagram appears. If a diagram takes longer than about 3 seconds, its source is shown until the
+  diagram replaces it. A diagram that fails to render still shows its source with a notice.
 - **Fewer error messages carry JVM runtime text.** The messages below kept Kotlin and Java runtime
   text from 0.7.x. Update scripts and log alerts that match the old text.
   - MCP: a JSON-RPC batch POST still gets a 400, now ending in
