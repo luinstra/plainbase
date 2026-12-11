@@ -55,3 +55,12 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+
+## Security
+
+- **serde_json 1.0.157.** The server updates serde_json for
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (deserializing `RawValue` from a
+  map skips JSON validation), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+  (parsing a `Value` from untrusted input can overflow the stack) and
+  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659) (a `bool` map key can produce a
+  non-UTF-8 error message).
