@@ -46,7 +46,7 @@ fn hydrate_before_reconcile_commits_a_retained_dirty_mark_whose_expected_hash_ma
     let recovering = path("recovering.md");
     let old = b"old (crash-time mirror)";
     let new = b"new (durable at the bucket, not yet mirrored)";
-    hybrid.mirror.write_mirror(&recovering, old).unwrap();
+    hybrid.write_mirror_file(&recovering, old).unwrap();
     hybrid.mirror.scan().unwrap();
     hybrid
         .fake
@@ -67,7 +67,7 @@ fn hydrates_delete_absent_step_excludes_dirty_paths_an_unpushed_dirty_edit_survi
     let hybrid = HybridFixture::default();
     let unpushed = path("unpushed.md");
     let bytes = b"written locally, not yet confirmed at the bucket";
-    hybrid.mirror.write_mirror(&unpushed, bytes).unwrap();
+    hybrid.write_mirror_file(&unpushed, bytes).unwrap();
     hybrid.mirror.scan().unwrap();
     hybrid.dirty_paths.lock().unwrap().insert(unpushed.clone());
 
@@ -81,7 +81,7 @@ fn hydrates_delete_absent_step_does_remove_a_mirror_file_absent_from_list_and_no
 {
     let hybrid = HybridFixture::default();
     let stale = path("stale-mirror-only.md");
-    hybrid.mirror.write_mirror(&stale, b"orphaned").unwrap();
+    hybrid.write_mirror_file(&stale, b"orphaned").unwrap();
     hybrid.mirror.scan().unwrap();
 
     hybrid.hydrate(false).unwrap();

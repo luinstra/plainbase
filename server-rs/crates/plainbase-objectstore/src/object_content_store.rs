@@ -490,7 +490,9 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         }
     }
 
-    /// The served mirror adapter, also used to resolve retained repository paths for Git.
+    /// The served mirror adapter, for tests that seed or inspect the mirror. Git stages through
+    /// [`Self::repo_relative_path`].
+    #[doc(hidden)]
     pub fn mirror(&self) -> &Arc<LocalContentStore> {
         &self.shared.mirror
     }
@@ -2628,7 +2630,10 @@ pub(crate) mod tests {
         bytes: &[u8],
         etag: &str,
     ) {
-        store.mirror().write_mirror(path, bytes).unwrap();
+        store
+            .mirror_files()
+            .write_raw(&store.shared.mirror.resolve_repo_relative_path(path), bytes)
+            .unwrap();
         store.mirror().scan().unwrap();
         store
             .shared
@@ -2983,7 +2988,13 @@ pub(crate) mod tests {
     fn a_bound_blank_mirror_uses_the_live_listing_and_a_lost_root_keeps_its_io_error() {
         let (_temp, store) = mirror_store();
         let path = TreePath::require("deploy.md").unwrap();
-        store.shared.mirror.write_mirror(&path, b"body").unwrap();
+        store
+            .mirror_files()
+            .write_raw(
+                &store.shared.mirror.resolve_repo_relative_path(&path),
+                b"body",
+            )
+            .unwrap();
         store
             .shared
             .mirror_probe

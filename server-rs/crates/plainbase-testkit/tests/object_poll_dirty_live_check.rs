@@ -14,7 +14,7 @@ type TestResult = Result<(), Box<dyn Error + Send + Sync>>;
 
 fn seed_unlisted_mirror_page(hybrid: &HybridFixture, path: &TreePath) -> TestResult {
     // Keep the bucket empty so the mirror file and its confirmed ETag become a delete candidate.
-    hybrid.mirror.write_mirror(path, b"bytes")?;
+    hybrid.write_mirror_file(path, b"bytes")?;
     hybrid.state.record_confirmed(path.clone(), "\"e0\"".into());
     hybrid.state.persist();
     hybrid.mirror.scan()?;

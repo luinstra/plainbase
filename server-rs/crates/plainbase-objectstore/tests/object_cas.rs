@@ -762,7 +762,7 @@ fn get_heal_apply_failure_map_absent_cas_whose_read_back_heal_write_throws_still
     let path = path("map-absent-heal-fails.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
     hybrid.fake.seed(&key, b"v1");
-    hybrid.mirror.write_mirror(&path, b"v1").unwrap();
+    hybrid.write_mirror_file(&path, b"v1").unwrap();
     hybrid.mirror.scan().unwrap();
     assert_eq!(hybrid.state.etag_of(&path), None);
     // Only the GET heal fails. The conditional PUT and its guarded apply can still succeed.

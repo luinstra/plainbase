@@ -155,7 +155,7 @@ fn the_audit_head_runs_exactly_once_per_write_call_drift_logs_a_warn_and_never_g
     let hybrid = HybridFixture::default();
     let target = path("q8c-write.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&target);
-    hybrid.mirror.write_mirror(&target, b"seed").unwrap();
+    hybrid.write_mirror_file(&target, b"seed").unwrap();
     hybrid.mirror.scan().unwrap();
 
     hybrid.store.write(&target, b"unconditional").unwrap();

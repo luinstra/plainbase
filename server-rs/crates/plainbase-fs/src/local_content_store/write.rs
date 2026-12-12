@@ -32,28 +32,6 @@ impl LocalContentStore {
         })))
     }
 
-    /// Materializes derived object-mirror state, which may legitimately be absent.
-    pub fn write_mirror(&self, path: &TreePath, bytes: &[u8]) -> Result<(), RootStoreError> {
-        // Retained raw names replace an indexed decomposed file rather than shadowing it with NFC.
-        let target = self.resolve_on_disk(path, &self.current_snapshot());
-        let parent = parent_of(&target)?;
-        // A linked parent would carry the write outside the mirror. Missing components are fine:
-        // create_dir_all makes real directories for them.
-        if let Some(reason) = self.gates.existing_ancestor_reason(Some(parent)) {
-            return Err(RootStoreError::Other(
-                format!("refusing mirror write of '{path}': {reason}").into(),
-            ));
-        }
-        // Only derived mirrors may recreate parents. Doing this to an authoritative lost root would
-        // strand a partial skeleton of the operator's tree at its former mount point.
-        fs::create_dir_all(parent).map_err(|error| path_io_error(parent, error))?;
-        // Log the intent before IO so an interrupted materialization can be reconciled, never content.
-        tracing::info!("Writing content file: {path} ({} bytes)", bytes.len());
-        temporary_write(&target, &named_prefix(&target)?, bytes, Err, |tmp| {
-            self.move_or_copy(path, tmp, &target)
-        })
-    }
-
     pub fn compare_and_swap_write(
         &self,
         path: &TreePath,
@@ -884,20 +862,13 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_delete_fallback_lands_the_full_bytes_for_write_and_cas() {
+    fn the_copy_delete_fallback_lands_the_full_bytes_for_cas() {
         let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("cas.md"), bytes("original")).unwrap();
         let store = scanned(root.path()).with_atomics(Arc::new(Atomics {
             movement: Some(Box::new(no_move)),
             ..Atomics::default()
         }));
-        store
-            .write_mirror(&path("cas.md"), &bytes("original"))
-            .unwrap();
-        assert_eq!(
-            fs::read(root.path().join("cas.md")).unwrap(),
-            bytes("original")
-        );
-        store.scan().unwrap();
         assert!(matches!(
             store
                 .compare_and_swap_write(
@@ -1243,60 +1214,6 @@ mod tests {
             "unconditional local write of 'a/b/note.md' (7 bytes) is reserved for the object-store mirror"
         );
         assert!(!root.path().join("a").exists());
-    }
-
-    #[test]
-    fn mirror_write_then_read_round_trips_creating_parent_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
-        store
-            .write_mirror(&path("a/b/note.md"), &bytes("hello"))
-            .unwrap();
-        store.scan().unwrap();
-        assert_eq!(
-            store.read(&path("a/b/note.md")).unwrap(),
-            Some(bytes("hello"))
-        );
-    }
-
-    #[test]
-    fn mirror_write_refuses_a_symlinked_parent_below_the_root_nothing_is_written_through_the_link()
-    {
-        let root = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        fs::create_dir(root.path().join("real")).unwrap();
-        symlink(outside.path(), root.path().join("linked")).unwrap();
-        symlink(outside.path(), root.path().join("real/linked")).unwrap();
-        let store = LocalContentStore::new(root.path().to_owned()).unwrap();
-        let refused: Vec<_> = ["linked/new.md", "real/linked/new.md"]
-            .into_iter()
-            .map(|key| {
-                (
-                    key,
-                    store.write_mirror(&path(key), &bytes("hello")).is_err(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            refused,
-            [("linked/new.md", true), ("real/linked/new.md", true)]
-        );
-        assert!(names(outside.path()).is_empty());
-    }
-
-    #[test]
-    fn writing_via_the_nfc_tree_path_overwrites_the_indexed_nfd_named_file_not_a_new_sibling() {
-        let root = tempfile::tempdir().unwrap();
-        seed(root.path(), "re\u{301}union.md", "uppercase_original");
-        let store = scanned(root.path());
-        store
-            .write_mirror(&path("réunion.md"), &bytes("replaced"))
-            .unwrap();
-        assert_eq!(names(root.path()).len(), 1);
-        assert_eq!(
-            store.read(&path("réunion.md")).unwrap(),
-            Some(bytes("replaced"))
-        );
     }
 
     #[test]

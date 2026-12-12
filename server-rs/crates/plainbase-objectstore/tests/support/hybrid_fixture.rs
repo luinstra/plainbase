@@ -192,11 +192,21 @@ impl HybridFixture {
         let etag = self
             .fake
             .seed(&self.mirror.resolve_repo_relative_path(path), bytes);
-        self.mirror.write_mirror(path, bytes)?;
+        self.write_mirror_file(path, bytes)
+            .map_err(RootStoreError::Io)?;
         self.state.record_confirmed(path.clone(), etag);
         self.state.persist();
         self.mirror.scan()?;
         Ok(())
+    }
+
+    /// Writes mirror bytes directly where the last scan places `path`, bypassing the store.
+    pub fn write_mirror_file(&self, path: &TreePath, bytes: &[u8]) -> io::Result<()> {
+        let target = self.mirror.on_disk_target(path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(target, bytes)
     }
 }
 

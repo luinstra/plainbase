@@ -179,11 +179,8 @@ fn a_failed_mirror_write_leaves_the_key_unconfirmed_and_polling_applies_other_ke
     let hybrid = HybridFixture::default();
     let ok = path("poll-ok.md");
     let failing = path("poll-failing.md");
-    hybrid.mirror.write_mirror(&ok, b"ok-old").unwrap();
-    hybrid
-        .mirror
-        .write_mirror(&failing, b"failing-old")
-        .unwrap();
+    hybrid.write_mirror_file(&ok, b"ok-old").unwrap();
+    hybrid.write_mirror_file(&failing, b"failing-old").unwrap();
     hybrid.mirror.scan().unwrap();
     hybrid.fake.seed(&ok.value(), b"ok-new");
     hybrid.fake.seed(&failing.value(), b"failing-new");
