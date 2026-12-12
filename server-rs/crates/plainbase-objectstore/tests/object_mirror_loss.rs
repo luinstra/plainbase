@@ -8,13 +8,13 @@ use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use plainbase_domain::content::TreePath;
 use plainbase_fs::{IgnoreRules, close_file};
-use plainbase_objectstore::ObjectHydrateError;
+use plainbase_objectstore::{MirrorState, ObjectHydrateError};
 use support::hybrid_fixture::{
     CAFE_COMPOSED, CAFE_DECOMPOSED, HybridFixture, HybridFixtureOptions, RESUME_COMPOSED,
     RESUME_DECOMPOSED, RestorePermissions, keeps_nfc_twins_apart, sorted_names, twin_refusal,
@@ -1123,4 +1123,470 @@ fn a_poll_warns_once_per_linked_folder_and_once_per_folder_it_cannot_check() {
         "{}",
         warnings[2]
     );
+}
+
+/// Hydrates `old_key` and an unrelated `keep.md`, leaving the mirror file and its state record as
+/// a prior boot would, then lists `new_key` in place of `old_key`.
+fn replace_in_bucket(hybrid: &HybridFixture, old_key: &str, new_key: &str) {
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed(old_key, b"old");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove(old_key);
+    hybrid.fake.seed(new_key, b"fresh");
+}
+
+/// Records a confirmed ETag for `value` in the state file, as a prior boot would have.
+fn seed_record(hybrid: &HybridFixture, value: &str) {
+    hybrid
+        .state
+        .record_confirmed(path(value), "\"old\"".to_owned());
+    hybrid.state.persist();
+}
+
+fn outside_with_keep(hybrid: &HybridFixture) -> PathBuf {
+    let outside = hybrid.temp.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    write_raw(&outside.join("keep.md"), b"keep");
+    outside
+}
+
+fn assert_replaces_a_mirror_file_with_a_listed_folder(old_key: &str, new_key: &str, socket: bool) {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, old_key, new_key);
+        let arm = format!("socket {socket}, strict {strict}");
+        if socket {
+            let stale = hybrid.mirror_root.join(old_key);
+            fs::remove_file(&stale).unwrap();
+            drop(UnixListener::bind(&stale).unwrap());
+        }
+
+        hybrid
+            .hydrate(strict)
+            .unwrap_or_else(|failure| panic!("{arm}: {failure}"));
+
+        assert!(hybrid.store.scan().unwrap().complete, "{arm}");
+        assert_eq!(
+            read(&hybrid, new_key).as_deref(),
+            Some(b"fresh".as_slice()),
+            "{arm}"
+        );
+        assert!(
+            hybrid
+                .mirror_root
+                .join(old_key)
+                .symlink_metadata()
+                .unwrap()
+                .is_dir(),
+            "{arm}"
+        );
+        assert_eq!(hybrid.state.etag_of(&path(old_key)), None, "{arm}");
+    }
+}
+
+#[test]
+fn hydrate_replaces_a_mirror_file_where_the_bucket_now_lists_a_folder() {
+    for socket in [false, true] {
+        assert_replaces_a_mirror_file_with_a_listed_folder("img.png", "img.png/x.md", socket);
+    }
+}
+
+#[test]
+fn hydrate_replaces_a_mirror_file_where_the_bucket_now_lists_a_deeper_folder() {
+    assert_replaces_a_mirror_file_with_a_listed_folder("a", "a/b/c.md", false);
+}
+
+#[test]
+fn hydrate_replaces_a_mirror_folder_where_the_bucket_now_lists_a_file() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "docs/x.md", "docs");
+        put(&hybrid, "docs/.hidden", b"hidden");
+
+        hybrid
+            .hydrate(strict)
+            .unwrap_or_else(|failure| panic!("strict {strict}: {failure}"));
+
+        assert!(hybrid.store.scan().unwrap().complete, "strict {strict}");
+        assert_eq!(
+            read(&hybrid, "docs").as_deref(),
+            Some(b"fresh".as_slice()),
+            "strict {strict}"
+        );
+        assert!(
+            hybrid
+                .mirror_root
+                .join("docs")
+                .symlink_metadata()
+                .unwrap()
+                .is_file(),
+            "strict {strict}"
+        );
+        assert_eq!(
+            hybrid.state.etag_of(&path("docs/x.md")),
+            None,
+            "strict {strict}"
+        );
+    }
+}
+
+#[test]
+fn hydrate_replaces_an_equivalent_spelling_of_a_mirror_file_where_the_bucket_lists_a_folder() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "cafe\u{301}.png", "caf\u{e9}.png/x.md");
+
+        hybrid
+            .hydrate(strict)
+            .unwrap_or_else(|failure| panic!("strict {strict}: {failure}"));
+
+        assert!(hybrid.store.scan().unwrap().complete, "strict {strict}");
+        assert_eq!(
+            read(&hybrid, "caf\u{e9}.png/x.md").as_deref(),
+            Some(b"fresh".as_slice()),
+            "strict {strict}"
+        );
+        assert_eq!(
+            sorted_names(&hybrid.mirror_root),
+            ["caf\u{e9}.png", "keep.md"],
+            "strict {strict}"
+        );
+    }
+}
+
+#[test]
+fn hydrate_refuses_to_replace_a_mirror_file_with_an_unconfirmed_change() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "img.png", "img.png/x.md");
+        mark_dirty(&hybrid, "img.png");
+        let gets = hybrid.fake.get_count();
+
+        let message = twin_refusal(
+            hybrid
+                .hydrate(strict)
+                .expect_err(&format!("strict {strict}: a dirty stale file must refuse")),
+        );
+
+        assert!(message.contains("'img.png'"), "strict {strict}: {message}");
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("img.png")).unwrap(),
+            b"old",
+            "strict {strict}"
+        );
+        assert_eq!(hybrid.fake.get_count(), gets, "strict {strict}");
+    }
+}
+
+#[test]
+fn hydrate_refuses_to_replace_a_mirror_folder_holding_an_unconfirmed_change() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "docs/x.md", "docs");
+        put(&hybrid, "docs/draft.md", b"draft");
+        mark_dirty(&hybrid, "docs/draft.md");
+        let gets = hybrid.fake.get_count();
+
+        let message = twin_refusal(hybrid.hydrate(strict).expect_err(&format!(
+            "strict {strict}: a dirty stale folder must refuse"
+        )));
+
+        assert!(
+            message.contains("'docs/draft.md'"),
+            "strict {strict}: {message}"
+        );
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("docs/x.md")).unwrap(),
+            b"old",
+            "strict {strict}"
+        );
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("docs/draft.md")).unwrap(),
+            b"draft",
+            "strict {strict}"
+        );
+        assert_eq!(hybrid.fake.get_count(), gets, "strict {strict}");
+    }
+}
+
+#[test]
+fn hydrate_refuses_to_replace_a_mirror_folder_holding_a_link() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "docs/x.md", "docs");
+        let outside = outside_with_keep(&hybrid);
+        let link = hybrid.mirror_root.join("docs/link");
+        symlink(&outside, &link).unwrap();
+        let gets = hybrid.fake.get_count();
+
+        let message = twin_refusal(hybrid.hydrate(strict).expect_err(&format!(
+            "strict {strict}: a stale folder holding a link must refuse"
+        )));
+
+        assert!(
+            message.contains("'docs/link'"),
+            "strict {strict}: {message}"
+        );
+        assert!(
+            link.symlink_metadata().unwrap().is_symlink(),
+            "strict {strict}"
+        );
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("docs/x.md")).unwrap(),
+            b"old",
+            "strict {strict}"
+        );
+        assert_eq!(sorted_names(&outside), ["keep.md"], "strict {strict}");
+        assert_eq!(hybrid.fake.get_count(), gets, "strict {strict}");
+    }
+}
+
+#[test]
+fn hydrate_replaces_no_mirror_entry_when_it_cannot_record_the_retired_etags() {
+    for strict in [false, true] {
+        let hybrid = HybridFixture::default();
+        replace_in_bucket(&hybrid, "img.png", "img.png/x.md");
+        hybrid.state_atomics.fail_always();
+        let gets = hybrid.fake.get_count();
+
+        let message = twin_refusal(hybrid.hydrate(strict).expect_err(&format!(
+            "strict {strict}: an unrecorded retirement must refuse"
+        )));
+
+        assert!(message.contains("'img.png'"), "strict {strict}: {message}");
+        assert!(message.contains("atomicMove"), "strict {strict}: {message}");
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("img.png")).unwrap(),
+            b"old",
+            "strict {strict}"
+        );
+        assert_eq!(hybrid.fake.get_count(), gets, "strict {strict}");
+    }
+}
+
+/// Two strict boots both serve `page`, and the first leaves no record for `record` in the state file.
+fn assert_strict_boots_forget(hybrid: &HybridFixture, record: &str, page: &str) {
+    hybrid
+        .hydrate(true)
+        .unwrap_or_else(|failure| panic!("{failure}"));
+    hybrid.store.scan().unwrap();
+    assert_eq!(read(hybrid, page).as_deref(), Some(b"fresh".as_slice()));
+    assert_eq!(
+        MirrorState::new(hybrid.state_file.clone()).etag_of(&path(record)),
+        None
+    );
+
+    hybrid
+        .hydrate(true)
+        .unwrap_or_else(|failure| panic!("second boot: {failure}"));
+    hybrid.store.scan().unwrap();
+    assert_eq!(read(hybrid, page).as_deref(), Some(b"fresh".as_slice()));
+}
+
+#[test]
+fn strict_hydrate_forgets_a_former_file_record_above_a_dropped_stale_file() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("a/b", b"old");
+    hybrid.hydrate(false).unwrap();
+    seed_record(&hybrid, "a");
+    hybrid.fake.remove("a/b");
+    hybrid.fake.seed("a/b/x.md", b"fresh");
+
+    assert_strict_boots_forget(&hybrid, "a", "a/b/x.md");
+}
+
+#[test]
+fn strict_hydrate_forgets_a_former_file_record_at_a_held_folder() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("a/x.md", b"fresh");
+    hybrid.hydrate(false).unwrap();
+    seed_record(&hybrid, "a");
+
+    assert_strict_boots_forget(&hybrid, "a", "a/x.md");
+}
+
+#[test]
+fn strict_hydrate_forgets_a_former_file_record_when_the_mirror_was_lost() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("a/x.md", b"fresh");
+    seed_record(&hybrid, "a");
+
+    assert_strict_boots_forget(&hybrid, "a", "a/x.md");
+}
+
+#[test]
+fn strict_hydrate_forgets_a_record_under_a_listed_file_when_the_mirror_was_lost() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("docs", b"fresh");
+    seed_record(&hybrid, "docs/x.md");
+
+    assert_strict_boots_forget(&hybrid, "docs/x.md", "docs");
+}
+
+#[test]
+fn hydrate_never_classifies_or_follows_a_link() {
+    for folder_position in [true, false] {
+        for strict in [false, true] {
+            let hybrid = HybridFixture::default();
+            let outside = outside_with_keep(&hybrid);
+            let (link, key) = if folder_position {
+                ("img.png", "img.png/x.md")
+            } else {
+                ("docs", "docs")
+            };
+            symlink(&outside, hybrid.mirror_root.join(link)).unwrap();
+            hybrid.fake.seed("keep.md", b"keep");
+            hybrid.fake.seed(key, b"listed");
+            let arm = format!("folder position {folder_position}, strict {strict}");
+
+            let result = hybrid.hydrate(strict);
+
+            if folder_position && strict {
+                let failure = result.expect_err(&arm);
+                assert!(
+                    matches!(failure, ObjectHydrateError::Strict(_))
+                        && failure
+                            .to_string()
+                            .contains("mirror write of 'img.png/x.md'"),
+                    "{arm}: {failure:?}"
+                );
+            } else {
+                result.unwrap_or_else(|failure| panic!("{arm}: {failure}"));
+            }
+            let entry = hybrid.mirror_root.join(link);
+            if folder_position {
+                assert!(entry.symlink_metadata().unwrap().is_symlink(), "{arm}");
+            } else {
+                assert!(entry.symlink_metadata().unwrap().is_file(), "{arm}");
+                assert_eq!(fs::read(&entry).unwrap(), b"listed", "{arm}");
+            }
+            assert_eq!(sorted_names(&outside), ["keep.md"], "{arm}");
+        }
+    }
+}
+
+#[test]
+fn hydrate_keeps_a_listed_entry_where_the_bucket_lists_both_kinds() {
+    // A folder the bucket also lists as a file.
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("docs/a/x.md", b"x");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.seed("docs", b"file");
+    let gets = hybrid.fake.get_count();
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(hybrid.fake.get_count(), gets + 1);
+    hybrid.store.scan().unwrap();
+    assert_eq!(
+        read(&hybrid, "docs/a/x.md").as_deref(),
+        Some(b"x".as_slice())
+    );
+    assert!(
+        hybrid
+            .mirror_root
+            .join("docs")
+            .symlink_metadata()
+            .unwrap()
+            .is_dir()
+    );
+
+    // A file the bucket also lists as a folder.
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("img.png", b"image");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.seed("img.png/x.md", b"x");
+    let gets = hybrid.fake.get_count();
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(hybrid.fake.get_count(), gets + 1);
+    hybrid.store.scan().unwrap();
+    assert_eq!(
+        read(&hybrid, "img.png").as_deref(),
+        Some(b"image".as_slice())
+    );
+}
+
+#[test]
+fn warm_hydrate_unlinks_a_recorded_link_where_the_bucket_lists_a_folder() {
+    let hybrid = HybridFixture::default();
+    let outside = outside_with_keep(&hybrid);
+    let link = hybrid.mirror_root.join("img.png");
+    symlink(&outside, &link).unwrap();
+    seed_record(&hybrid, "img.png");
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("img.png/x.md", b"fresh");
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(
+        link.symlink_metadata().map(|_| ()).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
+    assert_eq!(sorted_names(&outside), ["keep.md"]);
+    assert_eq!(hybrid.state.etag_of(&path("img.png")), None);
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    hybrid.store.scan().unwrap();
+    assert_eq!(
+        read(&hybrid, "img.png/x.md").as_deref(),
+        Some(b"fresh".as_slice())
+    );
+}
+
+#[test]
+fn warm_hydrate_keeps_a_record_under_a_linked_folder() {
+    let hybrid = HybridFixture::default();
+    let outside = hybrid.temp.path().join("outside");
+    fs::create_dir_all(outside.join("b")).unwrap();
+    let link = hybrid.mirror_root.join("a");
+    symlink(&outside, &link).unwrap();
+    seed_record(&hybrid, "a/b");
+    hybrid.fake.seed("keep.md", b"keep");
+    hybrid.fake.seed("a/b/x.md", b"fresh");
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(
+        MirrorState::new(hybrid.state_file.clone())
+            .etag_of(&path("a/b"))
+            .as_deref(),
+        Some("\"old\"")
+    );
+    assert!(link.symlink_metadata().unwrap().is_symlink());
+    assert_eq!(sorted_names(&outside), ["b"]);
+    assert!(sorted_names(&outside.join("b")).is_empty());
+}
+
+#[test]
+fn hydrate_warns_when_the_mirror_volume_folds_case() {
+    let hybrid = HybridFixture::default();
+    hybrid.fake.seed("keep.md", b"keep");
+    // Decide independently of the probe whether this volume folds case.
+    write_raw(&hybrid.temp.path().join("Case-Oracle"), b"");
+    let folds = hybrid.temp.path().join("case-oracle").try_exists().unwrap();
+    println!("mirror volume folds case: {folds}");
+
+    let warnings = Warnings::default();
+    let _interest = tracing::Dispatch::new(warnings.clone());
+    tracing::subscriber::with_default(warnings.clone(), || {
+        hybrid.hydrate(false).unwrap();
+    });
+
+    let warnings = warnings.0.lock().unwrap().clone();
+    if folds {
+        assert_eq!(warnings.len(), 1, "{warnings:#?}");
+        assert!(
+            warnings[0].contains("case-insensitive") && warnings[0].contains("DATA_DIR"),
+            "{}",
+            warnings[0]
+        );
+    } else {
+        assert!(warnings.is_empty(), "{warnings:#?}");
+    }
 }

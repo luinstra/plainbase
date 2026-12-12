@@ -913,6 +913,30 @@ the kept spelling, these twin and spelling refusals stop ordinary and offline st
 restores. Rename the named key or fix the named entry, then start again; the `restore-pending` hatch
 below does not bypass them.
 
+<a id="stale-files-and-folders"></a>
+
+**Stale files and folders.** On every filesystem, hydrate removes a mirror file where the bucket
+lists a folder of that name (a file `img.png` where the bucket lists `img.png/x.md`), or a mirror
+folder where the bucket lists a file, and fetches the listed pages. Hidden and ignored entries
+inside such a folder are deleted too. Hydrate also forgets a remembered file where the bucket now
+lists a folder, and a remembered page inside a folder the bucket now lists as a file, including
+after `DATA_DIR/mirror` was deleted. It never treats a symbolic link as such an entry and never
+follows one. Hydrate refuses when the entry is, or holds, an unlisted file with an unconfirmed
+change, when it holds a symbolic link, when it cannot be read or removed, when hydrate cannot record
+that the listed pages must be fetched again, and when the orphan sweep finds such an entry in a
+folder hydrate could not read earlier in the boot. These refusals stop ordinary and offline starts
+too, and the `restore-pending` hatch below does not bypass them; fix the named entry, then start
+again. A bucket that lists both `docs` and `docs/x.md` still refuses restore boots; rename one key.
+A running server's poll does not do this replacement, so a stale folder holding a hidden entry
+blocks the listed file until the next start.
+
+<a id="case-only-clashes"></a>
+
+**Case-only clashes.** On a case-insensitive volume, such as a default macOS APFS volume, case-only
+name clashes (such as `Guide.md` and `guide.md`) are unsupported, and hydrate can delete or refuse
+such files. Every object-storage start logs a warning when `DATA_DIR/mirror` is on such a volume.
+Keep `DATA_DIR` on a case-sensitive volume.
+
 <a id="respelled-folders-on-linux"></a>
 
 **Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a
@@ -944,11 +968,12 @@ outright. An incomplete mirror walk during the strict hydrate orphan sweep also 
 recovery commit follows the bucket listing, plus unlisted files an interrupted save still protects, and
 the restore refuses when the mirror holds a symbolic link, when one of those files is missing, is not a
 regular file, or is reached through a link, or when two of them name one mirror file (for example
-`Guide.md` and `guide.md` on a case-insensitive volume). A persistent failure, such as an inaccessible
-bucket object, aborts every restart. With Plainbase stopped and a complete local `.git`, remove
-`DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the pending reconcile
-commit. The bucket remains authoritative for current content. The hatch does not bypass the
-[spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too.
+`Guide.md` and `guide.md` on a [case-insensitive volume](#case-only-clashes)). A persistent failure,
+such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete
+local `.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops
+the pending reconcile commit. The bucket remains authoritative for current content. The hatch does
+not bypass the [spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too, or the
+[stale file and folder refusals](#stale-files-and-folders).
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
 different failure: the GET succeeds, but the restore fetch itself fails (`fetch.fsckObjects` rejects the
@@ -1063,8 +1088,10 @@ There is no on-demand forced-hydrate admin action today. Restore recipes reflect
   keys) OR **wait up to `PLAINBASE_S3_POLL_SECONDS`** for the background poll to fetch the changed keys.
   On filesystems that keep NFC and NFD names apart, a restore that respells a folder the mirror
   already holds needs the restart (see **Respelled folders on filesystems that keep NFC and NFD
-  names apart**). Each mirror write reads its whole folder, so restoring many files into one very
-  large folder reads that folder at least once per file.
+  names apart**). So does a restore that replaces a mirror folder holding a hidden entry with a file
+  of that name (see [stale files and folders](#stale-files-and-folders)). Each mirror write reads
+  its whole folder, so restoring many files into one very large folder reads that folder at least
+  once per file.
   Do NOT expect `rescan` to surface the restored content. _Rehearsed for real: 2026-09-19 against
   Cloudflare R2 in an isolated two-page test prefix. The restored page 404'd before the copy,
   `rescan` answered 200 while the page stayed 404 (proving rescan never reads the bucket), and a
