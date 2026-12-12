@@ -22,7 +22,9 @@ intended bucket and prefix contain the tree before starting in object mode.
 2. Mint an **R2 API token** scoped to that one bucket, with **Object Read & Write** permission (why
    write, not just read, is [Least-privilege IAM](#least-privilege-iam-stated-honestly) below).
 3. For a new service, select a dedicated absolute `DATA_DIR` under a directory owned by the
-   service user. Replace the sample path and create the private state directory as that user:
+   service user, on a case-sensitive volume
+   ([case-only clashes](../operating-plainbase.md#case-only-clashes) are unsupported elsewhere).
+   Replace the sample path and create the private state directory as that user:
 
    ```sh
    export DATA_DIR=/absolute/service-state/plainbase-r2

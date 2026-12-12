@@ -470,25 +470,40 @@ impl<'a> ObjectMirrorFiles<'a> {
         true
     }
 
-    /// Finds every mirror entry hydrate must drop so each listed path keeps one spelling: a
-    /// directory's entries that share the scan's normalized key, and a lone entry that spells a
-    /// listed path differently from the listing. Of a group of two or more, a member the listing
-    /// spells exactly, of the kind it lists, is kept rather than dropped. Reads raw names without
-    /// following links and changes nothing. Refuses when a group holds a link, an entry it cannot
-    /// read, or a regular file whose unlisted path is dirty, since dropping that file could lose a
-    /// change; in the kept member only a strict boot refuses a dirty file. Reports the
-    /// directories it could not read for [`Self::twin_spellings_in`].
+    /// Whether a key resolves to a real directory with no link on its way, without following
+    /// one. The same resolution and linked-parent guard as [`Self::delete`] apply, so a key this
+    /// rejects stays with `delete`, which refuses one under a link.
+    #[must_use]
+    pub fn holds_folder(&self, path: &TreePath) -> bool {
+        let raw_relative = self.mirror.resolve_repo_relative_path(path);
+        !self.has_linked_parent(&raw_relative)
+            && self
+                .root
+                .join(&raw_relative)
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())
+    }
+
+    /// Finds every mirror entry hydrate must drop so each listed path keeps one spelling and its
+    /// listed kind: a directory's entries that share the scan's normalized key, a lone entry that
+    /// spells a listed path differently from the listing, and a lone entry of the wrong kind (a
+    /// file where the listing needs a folder, or a folder where it lists a file). Of a group of
+    /// two or more, a member the listing spells exactly, of the kind it lists, is kept rather than
+    /// dropped. Reads raw names without following links and changes nothing. Refuses when a group
+    /// holds a link, an entry it cannot read, or a regular file whose unlisted path is dirty, since
+    /// dropping that file could lose a change; in the kept member only a strict boot refuses a
+    /// dirty file. Reports the directories it could not read for [`Self::twin_spellings_in`].
     pub fn find_twin_spellings(
         &self,
         listed: &IndexMap<TreePath, MirrorListedEntry>,
         dirty: &IndexSet<TreePath>,
         strict: bool,
     ) -> Result<TwinScan, ObjectStoreException> {
-        let (mut groups, unread) =
-            self.walk_twin_spellings(listed, vec![(PathBuf::new(), String::new())]);
-        groups.sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
+        let mut scan = self.walk_twin_spellings(listed, vec![(PathBuf::new(), String::new())]);
+        scan.groups
+            .sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
         let clean = IndexSet::new();
-        for group in &groups {
+        for group in &scan.groups {
             for member in &group.members {
                 self.check_droppable(member, listed, dirty)?;
             }
@@ -496,10 +511,10 @@ impl<'a> ObjectMirrorFiles<'a> {
                 self.check_droppable(kept, listed, if strict { dirty } else { &clean })?;
             }
         }
-        Ok(TwinScan { groups, unread })
+        Ok(scan)
     }
 
-    /// The normalized path of the first twin group in the directories
+    /// The normalized path of the first group, twin or wrong kind, in the directories
     /// [`Self::find_twin_spellings`] could not read, read again now. Hydrate refuses such a group,
     /// since it could not drop it in time.
     pub fn twin_spellings_in(
@@ -510,26 +525,36 @@ impl<'a> ObjectMirrorFiles<'a> {
         if unread.is_empty() {
             return None;
         }
-        let (groups, _) = self.walk_twin_spellings(listed, unread.to_vec());
+        let TwinScan { groups, .. } = self.walk_twin_spellings(listed, unread.to_vec());
         groups
             .into_iter()
             .map(|group| group.path)
             .min_by(|left, right| RawByteOrder::compare(left, right))
     }
 
-    /// Walks from each `(directory, normalized path)` start, returning the twin groups and the
-    /// directories whose entries it could not read or compare.
+    /// Walks from each `(directory, normalized path)` start, returning the groups in walk order
+    /// and the directories whose entries it could not read or compare.
     fn walk_twin_spellings(
         &self,
         listed: &IndexMap<TreePath, MirrorListedEntry>,
         mut pending: Vec<(PathBuf, String)>,
-    ) -> (Vec<TwinSpellings>, Vec<(PathBuf, String)>) {
+    ) -> TwinScan {
         let mut spelled = HashMap::new();
+        let mut folders = HashSet::new();
         for (path, entry) in listed {
             for (spelled_path, segment) in spelled_paths(&entry.raw_relative, path) {
                 spelled.entry(spelled_path).or_insert(segment);
             }
+            folders.extend(std::iter::successors(path.parent(), TreePath::parent));
         }
+        // A lone entry the listing spells this way must have the kind it lists. File types come
+        // from the directory entry, so a link is never followed and never counts as either kind.
+        let wrong_kind = |path: &TreePath, file_type: Option<fs::FileType>| match file_type {
+            Some(file_type) if file_type.is_dir() => !folders.contains(path),
+            Some(file_type) if file_type.is_symlink() => false,
+            Some(_) => !listed.contains_key(path),
+            None => false,
+        };
         let mut groups = Vec::new();
         let mut unread = Vec::new();
         while let Some((dir, normalized_dir)) = pending.pop() {
@@ -559,11 +584,11 @@ impl<'a> ObjectMirrorFiles<'a> {
                 };
                 let path = TreePath::of(&normalized);
                 let expected = path.as_ref().and_then(|path| spelled.get(path).copied());
-                let stale = match (members.as_slice(), expected) {
+                let stale = match (members.as_slice(), path.as_ref().zip(expected)) {
                     ([_, _, ..], _) => Some(true),
-                    ([(name, _)], Some(spelling)) => {
-                        self.spells_another_entry(&dir, name, spelling)
-                    }
+                    ([(name, file_type)], Some((path, spelling))) => self
+                        .spells_another_entry(&dir, name, spelling)
+                        .map(|other| other || wrong_kind(path, *file_type)),
                     _ => Some(false),
                 };
                 match stale {
@@ -619,7 +644,7 @@ impl<'a> ObjectMirrorFiles<'a> {
                 unread.push((dir, normalized_dir));
             }
         }
-        (groups, unread)
+        TwinScan { groups, unread }
     }
 
     /// Whether the listing's spelling of a lone entry names a different entry or none at all.
@@ -662,7 +687,7 @@ impl<'a> ObjectMirrorFiles<'a> {
         None
     }
 
-    /// Walks a twin member without following links and refuses anything a drop could lose.
+    /// Walks a group member without following links and refuses anything a drop could lose.
     fn check_droppable(
         &self,
         member: &Path,
@@ -674,14 +699,14 @@ impl<'a> ObjectMirrorFiles<'a> {
             let shown = compat::decode_to_string(relative.as_os_str().as_encoded_bytes());
             let unreadable = |error: io::Error| {
                 ObjectStoreException::new(format!(
-                    "cannot read '{shown}' in a twin spelling ({error}); fix its permissions, then start again"
+                    "cannot read '{shown}' in a mirror entry hydrate must replace ({error}); fix its permissions, then start again"
                 ))
             };
             let absolute = self.root.join(&relative);
             let metadata = absolute.symlink_metadata().map_err(unreadable)?;
             if metadata.file_type().is_symlink() {
                 return Err(ObjectStoreException::new(format!(
-                    "a twin spelling holds the symbolic link '{shown}'; replace it with a real directory, then start again"
+                    "a mirror entry hydrate must replace holds the symbolic link '{shown}'; replace it with a real directory, then start again"
                 )));
             }
             if metadata.is_dir() {
@@ -694,17 +719,17 @@ impl<'a> ObjectMirrorFiles<'a> {
                 && !listed.contains_key(&path)
             {
                 return Err(ObjectStoreException::new(format!(
-                    "a twin spelling holds '{shown}', a change the bucket may not have; move it out of the mirror, then start again"
+                    "a mirror entry hydrate must replace holds '{shown}', a change the bucket may not have; move it out of the mirror, then start again"
                 )));
             }
         }
         Ok(())
     }
 
-    /// Deletes every member of every group but the kept one, continuing past a failure, and
-    /// prunes empty parents. Run [`Self::find_twin_spellings`] first: it proves no group holds a
-    /// link or a change the bucket may lack. Refuses afterwards, naming a member that could not be
-    /// removed.
+    /// Deletes every member of every group, twin or wrong kind, but the kept one, continuing past
+    /// a failure, and prunes empty parents. Run [`Self::find_twin_spellings`] first: it proves no
+    /// group holds a link or a change the bucket may lack. Refuses afterwards, naming a member that
+    /// could not be removed.
     pub fn drop_twin_spellings(
         &self,
         groups: &[TwinSpellings],
@@ -717,7 +742,7 @@ impl<'a> ObjectMirrorFiles<'a> {
                 .map(|member| compat::decode_to_string(member.as_os_str().as_encoded_bytes()))
                 .collect();
             tracing::warn!(
-                "dropping mirror spellings of '{}' so the bucket's copy is fetched again: '{}'",
+                "dropping stale mirror entries at '{}' so the bucket's copy is fetched again: '{}'",
                 group.path,
                 shown.join("', '")
             );
@@ -733,7 +758,7 @@ impl<'a> ObjectMirrorFiles<'a> {
                     Ok(()) => {}
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => {
-                        tracing::warn!("could not remove twin spelling '{shown}' ({error})");
+                        tracing::warn!("could not remove mirror entry '{shown}' ({error})");
                         failed.get_or_insert((shown, error));
                     }
                 }
@@ -743,7 +768,7 @@ impl<'a> ObjectMirrorFiles<'a> {
         match failed {
             None => Ok(()),
             Some((member, error)) => Err(ObjectStoreException::new(format!(
-                "could not remove the twin spelling '{member}' ({error}); fix its permissions, then start again"
+                "could not remove the mirror entry '{member}' ({error}); fix its permissions, then start again"
             ))),
         }
     }
@@ -768,20 +793,22 @@ impl<'a> ObjectMirrorFiles<'a> {
     }
 }
 
-/// What twin detection found: the groups to drop, and the `(directory, normalized path)` pairs
-/// it could not read, which hydrate reads again after its walk.
+/// What twin detection found: the groups to drop and the `(directory, normalized path)` pairs it
+/// could not read, which hydrate reads again after its walk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwinScan {
-    /// Groups in raw byte order of their normalized paths.
+    /// Groups, which [`ObjectMirrorFiles::find_twin_spellings`] returns in raw byte order of their
+    /// normalized paths.
     pub groups: Vec<TwinSpellings>,
     /// Directories relative to the mirror root, with their normalized paths.
     pub unread: Vec<(PathBuf, String)>,
 }
 
-/// Mirror entries that spell one normalized path, which hydrate refetches. It keeps the member the
-/// listing spells exactly, when that member has the right kind, and drops the rest; a kept member
-/// is checked for a dirty file only on strict boots. Only detection builds one, so a group handed
-/// to the drop is always one it validated.
+/// Mirror entries at one normalized path, which hydrate drops so the listed paths at or under it
+/// refetch: twin spellings, or a lone entry of the wrong kind. Of twin spellings it keeps the
+/// member the listing spells exactly, when that member has the right kind; a kept member is
+/// checked for a dirty file only on strict boots. Only detection builds one, so a group handed to
+/// the drop is always one it validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwinSpellings {
     /// The normalized mirror-relative path the members spell.
@@ -804,6 +831,39 @@ impl TwinSpellings {
 fn entry_identity(path: &Path) -> io::Result<(u64, u64)> {
     let metadata = path.symlink_metadata()?;
     Ok((metadata.dev(), metadata.ino()))
+}
+
+/// Logs a warning when the mirror root's volume folds case. Case-only name clashes are not
+/// supported there. Never fails: a probe failure is logged too.
+pub(crate) fn warn_if_mirror_folds_case(root: &Path) {
+    match folds_case(root) {
+        Ok(false) => {}
+        Ok(true) => tracing::warn!(
+            "the mirror at '{}' is on a case-insensitive volume; case-only name clashes (such as 'Guide.md' and 'guide.md') are unsupported there. Keep DATA_DIR on a case-sensitive volume",
+            root.display()
+        ),
+        Err(error) => tracing::warn!(
+            "could not check whether the mirror at '{}' is on a case-insensitive volume ({error})",
+            root.display()
+        ),
+    }
+}
+
+/// Whether a lowercased name reaches the same entry as its mixed-case original in `root`.
+fn folds_case(root: &Path) -> io::Result<bool> {
+    // The uppercase prefix keeps the name mixed-case whatever the random suffix is, and the dot
+    // keeps a crash leftover out of scans. The file is removed on drop.
+    let probe = tempfile::Builder::new()
+        .prefix(".pbCaseProbe")
+        .tempfile_in(root)?;
+    let Some(name) = probe.path().file_name() else {
+        return Ok(false);
+    };
+    match entry_identity(&root.join(name.to_ascii_lowercase())) {
+        Ok(lowered) => Ok(lowered == entry_identity(probe.path())?),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn has_folder_sidecar(dir: &Path) -> io::Result<bool> {
@@ -1208,9 +1268,18 @@ fn delete_entry(path: &Path) -> io::Result<()> {
     }
 }
 
+/// Deletes the entry, treating a path with a non-directory parent as already absent: nothing can
+/// exist below a file.
 fn delete_if_exists(path: &Path) -> io::Result<()> {
     match delete_entry(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(())
+        }
         Err(error) => Err(path_io(path, None, error)),
         Ok(()) => Ok(()),
     }
@@ -2125,6 +2194,21 @@ mod tests {
             assert_eq!(fs::read(outside.join("note.md")).unwrap(), b"outside");
             assert!(link.is_symlink());
         });
+    }
+
+    #[test]
+    fn the_case_probe_warns_once_and_returns_when_it_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        // A regular file as the root makes the probe's temp file fail with ENOTDIR, even for root.
+        let root = dir.path().join("not-a-directory");
+        fs::write(&root, b"file").unwrap();
+
+        let warnings = Warnings::default();
+        warnings.capture(|| warn_if_mirror_folds_case(&root));
+
+        let warnings = warnings.0.lock().unwrap();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("could not check"), "{}", warnings[0]);
     }
 
     #[test]

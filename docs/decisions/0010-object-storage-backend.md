@@ -62,9 +62,9 @@ a heavy dependency or silently loses updates under concurrency.
   rule** (the `applyLock` topology, with the `applyLockForTests` tripwire seam,
   `frameworks/objectstore/ObjectContentStore.kt:79-80`). The Rust
   server adds a third, bulk mutator: `MirrorState::invalidate_where` retires every entry at or under
-  the path of a Unicode twin hydrate resolves, the kept spelling's included, and `try_persist`
-  flushes that retirement durably (file and directory synced) before any twin spelling is deleted;
-  a failed flush refuses the boot.
+  the path of a Unicode twin hydrate resolves, the kept spelling's included, or of a stale file or
+  folder it drops, and `try_persist` flushes that retirement durably (file and directory synced)
+  before any such entry is deleted; a failed flush refuses the boot.
 
 ### The six owner decisions (2026-07-05), recorded
 
@@ -164,8 +164,8 @@ Each item cites real code:
    `server/src/test`).
 3. **The M1 mirror-state invariant** ("an entry asserts mirror == bucket-generation; unknown => absent")
    enforced through the `MirrorState` mutator choke point (`record_confirmed`, `invalidate`, and the
-   bulk `invalidate_where` with its durable flush before any twin spelling is deleted), the
-   no-network-under-monitor rule
+   bulk `invalidate_where` with its durable flush before deleting a twin spelling or a stale file or
+   folder), the no-network-under-monitor rule
    (`applyLock`, `ObjectContentStore.kt:79-80`), and the hybrid-monitor lock topology.
 4. **The C5 restore sequence** (completeness gate -> init -> fetch -> reset --mixed -> strict hydrate ->
    one hermetic plumbing reconcile commit, `GitBundleDr.kt` + `GitPlumbing.kt`), including the bounded

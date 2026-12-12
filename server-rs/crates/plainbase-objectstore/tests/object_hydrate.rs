@@ -984,3 +984,34 @@ fn hydrate_refuses_a_lone_stale_spelling_in_a_folder_the_check_could_not_read() 
         b"stale"
     );
 }
+
+#[test]
+fn hydrate_refuses_a_stale_file_in_a_folder_the_check_could_not_read() {
+    let hybrid = HybridFixture::default();
+    let dir = hybrid.mirror_root.join("p");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("img.png"), b"stale").unwrap();
+    hybrid.fake.seed("p/img.png/x.md", b"fresh");
+    let restore = RestorePermissions(&dir, fs::metadata(&dir).unwrap().permissions());
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&dir).is_ok() {
+        eprintln!("skipping permission assertion: this user bypasses directory search permissions");
+        return;
+    }
+    let reopened = dir.clone();
+    hybrid.fake.set_on_get_key(move |key| {
+        if key == "p/img.png/x.md" {
+            fs::set_permissions(&reopened, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    });
+
+    let message = twin_refusal(
+        hybrid
+            .hydrate(false)
+            .expect_err("a late stale file must refuse"),
+    );
+    drop(restore);
+
+    assert!(message.contains("'p/img.png'"), "{message}");
+    assert_eq!(fs::read(dir.join("img.png")).unwrap(), b"stale");
+}
