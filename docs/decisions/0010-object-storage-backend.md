@@ -55,7 +55,9 @@ a heavy dependency or silently loses updates under concurrency.
   and defeat the boot-refusal invariant that protects the C5 restore sequence.
 - **The `MirrorState` invariant + the M1 choke point.** A `mirror-state` entry asserts "the mirror copy
   of this key equals the bucket generation that produced this etag; an unknown key is treated as absent"
-  (`frameworks/objectstore/MirrorState.kt`). It is mutated only through the mutator choke point in
+  (`frameworks/objectstore/MirrorState.kt`). The invariant assumes an object's ETag changes when its
+  bytes change, as content-derived R2 and S3 ETags do; the poll's same-ETag skip and the conditional
+  `If-Match` PUT rely on the same assumption. It is mutated only through the mutator choke point in
   `ObjectContentStore` (`record_confirmed`, `invalidate`), under the **no-network-under-monitor rule** (the `applyLock` topology, with the
   `applyLockForTests` tripwire seam, `frameworks/objectstore/ObjectContentStore.kt:79-80`). The Rust
   server adds a third, bulk mutator: `MirrorState::invalidate_where` retires every entry at or under a

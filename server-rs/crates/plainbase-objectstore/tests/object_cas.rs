@@ -856,12 +856,14 @@ fn a_save_after_the_bucket_respells_a_folder_never_writes_the_old_key() {
 }
 
 #[test]
-fn a_reused_etag_across_a_respell_never_pairs_one_keys_bytes_with_anothers_put() {
+fn a_save_after_a_respell_compares_the_bucket_bytes_not_the_old_spellings_mirror_copy() {
     let hybrid = HybridFixture::default();
     let folds = folds_nfc_names(hybrid.temp.path());
     let etag = hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
     hybrid.hydrate(false).unwrap();
     hybrid.fake.remove("cafe\u{301}/a.md");
+    // The fixed ETag makes the stale record match the new key, so only the spelling check keeps
+    // the old mirror bytes out of the comparison.
     hybrid.fake.seed_with_etag("caf\u{e9}/a.md", b"v2", &etag);
     hybrid.poll_once(|_| Ok(())).unwrap();
 

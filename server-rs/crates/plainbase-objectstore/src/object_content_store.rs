@@ -797,8 +797,10 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
 
     fn resolve_cas_comparison(&self, path: &TreePath, key: &str) -> CasComparison {
         if let Some(etag) = self.shared.state.etag_of(path) {
-            // The cached bytes pair with the recorded ETag only when the mirror file read is the
-            // key's own spelling: a provider may reuse an opaque ETag for a respelled key.
+            // The cached bytes stand in for the bucket's only when the mirror file read is the key's
+            // own spelling. ETags change with bytes, so a matching ETag already vouches for them;
+            // this check is conservative and costs a GET where a folding volume serves a respelled
+            // key from its old on-disk name.
             let own_spelling =
                 self.shared.mirror.resolve_repo_relative_path(path) == self.raw_of(key);
             match own_spelling.then(|| self.shared.mirror.read(path)) {

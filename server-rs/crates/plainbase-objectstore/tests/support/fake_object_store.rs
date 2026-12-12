@@ -251,7 +251,8 @@ impl FakeObjectStore {
         etag
     }
 
-    /// Seeds the bucket with a caller-chosen ETag, as a provider that reuses opaque ETags might.
+    /// Seeds the bucket with a caller-chosen ETag, so a test can make a recorded ETag match a
+    /// different object. Real providers derive ETags from content.
     pub fn seed_with_etag(&self, key: &str, bytes: &[u8], etag: &str) {
         let mut object = self.new_object(bytes);
         object.etag = etag.to_owned();
