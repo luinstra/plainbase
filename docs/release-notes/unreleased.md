@@ -17,7 +17,7 @@
   that spells one path two ways for different files**, on every platform. For example, `café/` may
   be written once with a composed `é` and once as `e` plus a combining accent (Unicode NFC and
   NFD), or a file and a folder may be named that way. The error names the keys. Rename one
-  spelling, then start again. A running server warns when such keys appear.
+  spelling, then start again. A running server warns when such keys appear or change, not on every poll.
 - **On filesystems that keep NFC and NFD names apart, object-store boots also refuse** when a twin
   spelling in `DATA_DIR/mirror` holds an unlisted file with an unconfirmed change or a symbolic
   link, when a twin cannot be read or removed, when the boot cannot record that a twin's pages must

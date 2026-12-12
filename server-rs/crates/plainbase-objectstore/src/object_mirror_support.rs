@@ -870,14 +870,6 @@ impl<'a> ObjectBucketLister<'a> {
             token = page.next_continuation_token;
         }
         let (spellings, split) = spellings_and_split(&eligible);
-        if let Some(PathSplit { path, keys }) = &split {
-            let prefix = self.key_prefix;
-            tracing::warn!(
-                "bucket spells '{path}' two ways ('{prefix}{}', '{prefix}{}') for different files; the next start will refuse until one spelling is renamed",
-                keys.0,
-                keys.1
-            );
-        }
         Ok(ObjectGeneration {
             binding: self.binding.clone(),
             listed,
@@ -1505,17 +1497,11 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_that_spells_one_folder_two_ways_for_different_files_is_split_and_warns() {
-        let (generation, warnings) = list_keys(&["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
+    fn a_listing_that_spells_one_folder_two_ways_for_different_files_is_split() {
+        let (generation, _) = list_keys(&["caf\u{e9}/a.md", "cafe\u{301}/b.md"]);
         assert_eq!(
             generation.split,
             split_of("caf\u{e9}", "cafe\u{301}/b.md", "caf\u{e9}/a.md")
-        );
-        assert_eq!(
-            warnings,
-            [
-                "bucket spells 'caf\u{e9}' two ways ('prefix/cafe\u{301}/b.md', 'prefix/caf\u{e9}/a.md') for different files; the next start will refuse until one spelling is renamed"
-            ]
         );
     }
 

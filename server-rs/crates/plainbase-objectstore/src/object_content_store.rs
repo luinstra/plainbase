@@ -1877,7 +1877,22 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
         // The lister captures the durable boundary before the first page. Publish only after
         // all pages succeed, so a failed later page cannot replace the prior observation.
         let generation = Arc::new(self.list_bucket(list_page)?);
-        self.shared.generation.store(Some(Arc::clone(&generation)));
+        let previous = self.shared.generation.swap(Some(Arc::clone(&generation)));
+        // Warn once per split, not on every poll that lists it again.
+        if let Some(split) = &generation.split
+            && previous
+                .and_then(|previous| previous.split.clone())
+                .as_ref()
+                != Some(split)
+        {
+            let prefix = &self.shared.key_prefix;
+            tracing::warn!(
+                "bucket spells '{}' two ways ('{prefix}{}', '{prefix}{}') for different files; the next start will refuse until one spelling is renamed",
+                split.path,
+                split.keys.0,
+                split.keys.1
+            );
+        }
         Ok(generation)
     }
 
@@ -2775,6 +2790,51 @@ pub(crate) mod tests {
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         assert!(!store.scan().unwrap().complete);
+    }
+
+    #[test]
+    fn a_split_bucket_warns_when_the_split_appears_or_changes_not_on_every_listing() {
+        let (_temp, store) = mirror_store();
+        let split = ["caf\u{e9}/a.md", "cafe\u{301}/b.md"];
+        let listings: [&[&str]; 5] = [
+            &split,
+            &split,
+            &["caf\u{e9}/a.md"],
+            &split,
+            &["x/caf\u{e9}/a.md", "x/cafe\u{301}/b.md"],
+        ];
+        let warnings = crate::mirror_state::tests::Warnings::default();
+        let mut counts = Vec::new();
+        for keys in listings {
+            warnings.capture(|| {
+                store
+                    .list_generation(|_, _| {
+                        Ok(Listing {
+                            contents: keys
+                                .iter()
+                                .map(|key| Entry {
+                                    key: PercentCoding::encode_segment(key),
+                                    etag: "e".into(),
+                                    size: None,
+                                })
+                                .collect(),
+                            is_truncated: false,
+                            next_continuation_token: None,
+                        })
+                    })
+                    .unwrap();
+            });
+            counts.push(
+                warnings
+                    .0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|warning| warning.contains("the next start will refuse"))
+                    .count(),
+            );
+        }
+        assert_eq!(counts, [1, 1, 1, 2, 3]);
     }
 
     #[test]
