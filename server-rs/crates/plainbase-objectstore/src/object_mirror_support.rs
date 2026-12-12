@@ -778,10 +778,10 @@ pub struct TwinScan {
     pub unread: Vec<(PathBuf, String)>,
 }
 
-/// Mirror entries that spell one normalized path, which hydrate refetches. It drops every member
-/// but one the listing spells exactly, which it keeps; that one is checked for a dirty file only
-/// on strict boots. Only detection builds one, so a group handed to the drop is always one it
-/// validated.
+/// Mirror entries that spell one normalized path, which hydrate refetches. It keeps the member the
+/// listing spells exactly, when that member has the right kind, and drops the rest; a kept member
+/// is checked for a dirty file only on strict boots. Only detection builds one, so a group handed
+/// to the drop is always one it validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwinSpellings {
     /// The normalized mirror-relative path the members spell.
@@ -1057,8 +1057,8 @@ pub struct ObjectGeneration {
     pub binding: RootBinding,
     /// Eligible NFC paths in first-seen provider order, with their winning raw entries.
     pub listed: IndexMap<TreePath, MirrorListedEntry>,
-    /// Every raw spelling eligible keys give each folder (a proper ancestor of a listed path), in
-    /// raw byte order.
+    /// Every raw spelling eligible keys give each folder (a proper ancestor of a listed path), and
+    /// a listed file at a folder's path, in raw byte order.
     pub spellings: HashMap<TreePath, Vec<String>>,
     /// A path that two keys spell differently for different files, which hydrate refuses.
     pub split: Option<PathSplit>,

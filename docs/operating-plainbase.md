@@ -908,14 +908,16 @@ because hydrate skips such keys when it lists the bucket. Hydrate refuses when a
 removes, or on a restore the spelling it keeps, holds an unlisted file with an unconfirmed change,
 when any spelling of a twin holds a symbolic link or an entry that cannot be read, when an entry
 cannot be removed, when it cannot record that the twin's pages must be fetched again, and when the
-orphan sweep finds a twin in a folder that could not be read before. These twin and spelling refusals stop ordinary and offline starts too, not only restores.
-Rename the named key or fix the named entry, then start again; the `restore-pending` hatch below
-does not bypass them.
+orphan sweep finds a twin in a folder that could not be read before. Except for the restore check of
+the kept spelling, these twin and spelling refusals stop ordinary and offline starts too, not only
+restores. Rename the named key or fix the named entry, then start again; the `restore-pending` hatch
+below does not bypass them.
 
 <a id="respelled-folders-on-linux"></a>
 
-**Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a folder that the mirror already holds, a
-running server keeps the old mirror spelling, because a second spelling beside it would be a twin.
+**Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a
+folder that the mirror already holds, a running server keeps the old mirror spelling, because a
+second spelling beside it would be a twin.
 Meanwhile, pages there keep their previous bytes, and pages the bucket adds under the new spelling
 stay unavailable: the poll skips them every cycle, with one warning per blocking mirror entry. Once
 a poll has listed the new spelling, saves and creates there fail with a retryable error before
@@ -946,7 +948,7 @@ regular file, or is reached through a link, or when two of them name one mirror 
 bucket object, aborts every restart. With Plainbase stopped and a complete local `.git`, remove
 `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the pending reconcile
 commit. The bucket remains authoritative for current content. The hatch does not bypass the
-[spelling refusals](#unicode-spelling-refusals), which stop ordinary starts too.
+[spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too.
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
 different failure: the GET succeeds, but the restore fetch itself fails (`fetch.fsckObjects` rejects the

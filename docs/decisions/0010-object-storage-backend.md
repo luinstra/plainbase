@@ -58,12 +58,13 @@ a heavy dependency or silently loses updates under concurrency.
   (`frameworks/objectstore/MirrorState.kt`). The invariant assumes an object's ETag changes when its
   bytes change, as content-derived R2 and S3 ETags do; the poll's same-ETag skip and the conditional
   `If-Match` PUT rely on the same assumption. It is mutated only through the mutator choke point in
-  `ObjectContentStore` (`record_confirmed`, `invalidate`), under the **no-network-under-monitor rule** (the `applyLock` topology, with the
-  `applyLockForTests` tripwire seam, `frameworks/objectstore/ObjectContentStore.kt:79-80`). The Rust
+  `ObjectContentStore` (`record_confirmed`, `invalidate`), under the **no-network-under-monitor
+  rule** (the `applyLock` topology, with the `applyLockForTests` tripwire seam,
+  `frameworks/objectstore/ObjectContentStore.kt:79-80`). The Rust
   server adds a third, bulk mutator: `MirrorState::invalidate_where` retires every entry at or under
-  the path of a Unicode twin hydrate resolves, the kept spelling's included, and `try_persist` flushes
-  that retirement durably (file and directory synced) before any twin spelling is deleted; a failed
-  flush refuses the boot.
+  the path of a Unicode twin hydrate resolves, the kept spelling's included, and `try_persist`
+  flushes that retirement durably (file and directory synced) before any twin spelling is deleted;
+  a failed flush refuses the boot.
 
 ### The six owner decisions (2026-07-05), recorded
 

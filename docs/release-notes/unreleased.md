@@ -17,7 +17,8 @@
   that spells one path two ways for different files**, on every platform. For example, `café/` may
   be written once with a composed `é` and once as `e` plus a combining accent (Unicode NFC and
   NFD), or a file and a folder may be named that way. The error names the keys. Rename one
-  spelling, then start again. A running server warns when such keys appear or change, not on every poll.
+  spelling, then start again. A running server warns that the next start will refuse when such a
+  pair first appears, and again only when the pair it reports changes.
 - **On filesystems that keep NFC and NFD names apart, object-store boots also refuse** when a twin
   spelling hydrate removes from `DATA_DIR/mirror`, or on a restore the spelling it keeps, holds an
   unlisted file with an unconfirmed change, when any twin spelling holds a symbolic link, when a
@@ -43,7 +44,8 @@
 - **Object-store polling removes every equivalent stale spelling of a file it applies.** It never
   adds a second spelling of a folder, or a file beside an equivalent folder, and warns instead.
 - **On filesystems that keep NFC and NFD names apart, a folder the bucket respelled needs a restart
-  for as long as its old mirror folder survives.** The poll prunes the old folder once the bucket holds none of its files, and the next
+  for as long as its old mirror folder survives.** The poll prunes the old folder once the bucket
+  holds none of its files, and the next
   poll fetches the new spelling. Until then, pages there keep their previous bytes, saves and
   creates there fail with a retryable error before reaching the bucket, and search keeps pages
   deleted from the bucket anywhere in that root. A create before the first poll that lists the new
@@ -57,7 +59,8 @@
   Before, they stored an object the bucket listing skips, and the next start removed the page from
   the mirror.
 - **On filesystems that keep NFC and NFD names apart, object-store boots delete ignored and
-  dot-prefixed entries inside a twin spelling hydrate removes** along with its other entries. Hydrate skips such keys
+  dot-prefixed entries inside a twin spelling hydrate removes** along with its other entries.
+  Hydrate skips such keys
   when it lists the bucket, so they are not fetched again.
 - **Object-store mirror writes and deletes refuse a key under a symlinked mirror directory**,
   including the writes that apply a save or heal the mirror from the bucket. Such a key no longer
@@ -130,7 +133,8 @@
   link, or when two listed keys name one mirror file, such as `Guide.md` and `guide.md` on a
   case-insensitive volume.
 - Object-store hydrate keeps the bucket's spelling of a twin folder or file, removes the others, and
-  fetches the listed pages again; a failed fetch keeps the kept copy readable. A spelling left by an interrupted cleanup is fetched again as well. Bucket-absent twins
+  fetches the listed pages again; a failed fetch keeps the kept copy readable. A spelling left by
+  an interrupted cleanup is fetched again as well. Bucket-absent twins
   are removed, and a restore no longer commits the deletion of a protected file hidden in a twin.
 - Object-store saves and creates use the bucket's spelling of a folder. A save after a bucket
   respell no longer reports the page as deleted. A create no longer adds a second spelling, or a
