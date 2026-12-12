@@ -472,21 +472,28 @@ impl<'a> ObjectMirrorFiles<'a> {
 
     /// Finds every mirror entry hydrate must drop so each listed path keeps one spelling: a
     /// directory's entries that share the scan's normalized key, and a lone entry that spells a
-    /// listed path differently from the listing. Reads raw names without following links and
-    /// changes nothing. Refuses when a group holds a link, an entry it cannot read, or a regular
-    /// file whose unlisted path is dirty, since dropping that file could lose a change. Reports
-    /// the directories it could not read for [`Self::twin_spellings_in`].
+    /// listed path differently from the listing. Of a group of two or more, a member the listing
+    /// spells exactly, of the kind it lists, is kept rather than dropped. Reads raw names without
+    /// following links and changes nothing. Refuses when a group holds a link, an entry it cannot
+    /// read, or a regular file whose unlisted path is dirty, since dropping that file could lose a
+    /// change; in the kept member only a strict boot refuses a dirty file. Reports the
+    /// directories it could not read for [`Self::twin_spellings_in`].
     pub fn find_twin_spellings(
         &self,
         listed: &IndexMap<TreePath, MirrorListedEntry>,
         dirty: &IndexSet<TreePath>,
+        strict: bool,
     ) -> Result<TwinScan, ObjectStoreException> {
         let (mut groups, unread) =
             self.walk_twin_spellings(listed, vec![(PathBuf::new(), String::new())]);
         groups.sort_by(|left, right| RawByteOrder::compare(&left.path, &right.path));
+        let clean = IndexSet::new();
         for group in &groups {
             for member in &group.members {
                 self.check_droppable(member, listed, dirty)?;
+            }
+            if let Some(kept) = &group.kept {
+                self.check_droppable(kept, listed, if strict { dirty } else { &clean })?;
             }
         }
         Ok(TwinScan { groups, unread })
@@ -550,8 +557,8 @@ impl<'a> ObjectMirrorFiles<'a> {
                 } else {
                     format!("{normalized_dir}/{key}")
                 };
-                let expected =
-                    TreePath::of(&normalized).and_then(|path| spelled.get(&path).copied());
+                let path = TreePath::of(&normalized);
+                let expected = path.as_ref().and_then(|path| spelled.get(path).copied());
                 let stale = match (members.as_slice(), expected) {
                     ([_, _, ..], _) => Some(true),
                     ([(name, _)], Some(spelling)) => {
@@ -560,13 +567,36 @@ impl<'a> ObjectMirrorFiles<'a> {
                     _ => Some(false),
                 };
                 match stale {
-                    Some(true) => groups.push(TwinSpellings {
-                        path: normalized,
-                        members: members
-                            .into_iter()
-                            .map(|(name, _)| dir.join(name))
-                            .collect(),
-                    }),
+                    Some(true) => {
+                        // The member the listing spells exactly, of the kind it lists, stays, so a
+                        // failed refetch leaves it as it leaves a page with no twin.
+                        let file = path.is_some_and(|path| listed.contains_key(&path));
+                        let mut members = members;
+                        let kept = members
+                            .iter()
+                            .position(|(name, file_type)| {
+                                expected.is_some_and(|spelling| {
+                                    name.as_encoded_bytes() == spelling.as_bytes()
+                                }) && file_type.is_some_and(|kind| {
+                                    if file { kind.is_file() } else { kind.is_dir() }
+                                })
+                            })
+                            .map(|at| dir.join(members.remove(at).0));
+                        if let Some(kept) = &kept
+                            && !file
+                        {
+                            // Enter it like any folder, so twins nested in it are found.
+                            pending.push((kept.clone(), normalized.clone()));
+                        }
+                        groups.push(TwinSpellings {
+                            path: normalized,
+                            kept,
+                            members: members
+                                .into_iter()
+                                .map(|(name, _)| dir.join(name))
+                                .collect(),
+                        });
+                    }
                     Some(false) => {
                         let (name, file_type) = &members[0];
                         // The mirror's own Git directory and other dot directories hold no content.
@@ -671,9 +701,10 @@ impl<'a> ObjectMirrorFiles<'a> {
         Ok(())
     }
 
-    /// Deletes every member of every group, continuing past a failure, and prunes empty parents.
-    /// Run [`Self::find_twin_spellings`] first: it proves no group holds a link or a change the
-    /// bucket may lack. Refuses afterwards, naming a member that could not be removed.
+    /// Deletes every member of every group but the kept one, continuing past a failure, and
+    /// prunes empty parents. Run [`Self::find_twin_spellings`] first: it proves no group holds a
+    /// link or a change the bucket may lack. Refuses afterwards, naming a member that could not be
+    /// removed.
     pub fn drop_twin_spellings(
         &self,
         groups: &[TwinSpellings],
@@ -686,7 +717,7 @@ impl<'a> ObjectMirrorFiles<'a> {
                 .map(|member| compat::decode_to_string(member.as_os_str().as_encoded_bytes()))
                 .collect();
             tracing::warn!(
-                "dropping every mirror spelling of '{}' so the bucket's copy is fetched again: '{}'",
+                "dropping mirror spellings of '{}' so the bucket's copy is fetched again: '{}'",
                 group.path,
                 shown.join("', '")
             );
@@ -747,13 +778,17 @@ pub struct TwinScan {
     pub unread: Vec<(PathBuf, String)>,
 }
 
-/// Mirror entries that spell one normalized path, all of which hydrate drops and refetches.
-/// Only detection builds one, so a group handed to the drop is always one it validated.
+/// Mirror entries that spell one normalized path, which hydrate refetches. It drops every member
+/// but one the listing spells exactly, which it keeps; that one is checked for a dirty file only
+/// on strict boots. Only detection builds one, so a group handed to the drop is always one it
+/// validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwinSpellings {
     /// The normalized mirror-relative path the members spell.
     path: String,
-    /// Each member's raw path relative to the mirror root.
+    /// The kept member's raw path relative to the mirror root.
+    kept: Option<PathBuf>,
+    /// Each member to drop, as a raw path relative to the mirror root.
     members: Vec<PathBuf>,
 }
 

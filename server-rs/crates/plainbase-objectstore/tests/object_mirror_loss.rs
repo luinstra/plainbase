@@ -367,10 +367,7 @@ fn hydrate_refuses_a_link_in_a_twin_and_unlinks_its_sockets() {
             }
             LinkArm::Socket => {
                 put(&hybrid, &format!("{CAFE_DECOMPOSED}/old.md"), b"old");
-                drop(
-                    UnixListener::bind(hybrid.mirror_root.join(CAFE_COMPOSED).join("sock"))
-                        .unwrap(),
-                );
+                drop(UnixListener::bind(decomposed.join("sock")).unwrap());
             }
         }
 
@@ -538,57 +535,180 @@ enum RefetchArm {
     Dirty,
 }
 
+/// What a boot whose refetch failed leaves observable for one page, and after a poll when dirty.
+#[derive(Debug, PartialEq)]
+struct RefetchOutcome {
+    root_names: Vec<String>,
+    read: Option<Vec<u8>>,
+    etag: Option<String>,
+    issues: String,
+    after_poll: Option<(Option<Vec<u8>>, bool, Vec<TreePath>)>,
+}
+
 #[test]
-fn a_failed_refetch_leaves_a_twin_page_missing_never_stale() {
-    for arm in [RefetchArm::Ordinary, RefetchArm::Strict, RefetchArm::Dirty] {
+fn a_failed_refetch_leaves_a_twin_page_as_it_leaves_one_at_the_listed_spelling() {
+    for (page, top) in [("caf\u{e9}/a.md", CAFE_COMPOSED), ("caf\u{e9}.md", NFC)] {
+        let other = page.replacen(CAFE_COMPOSED, CAFE_DECOMPOSED, 1);
+        for arm in [RefetchArm::Ordinary, RefetchArm::Strict, RefetchArm::Dirty] {
+            let mut outcomes = Vec::new();
+            for twin in [false, true] {
+                let hybrid = HybridFixture::default();
+                if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+                    return;
+                }
+                put(&hybrid, page, b"stale");
+                if twin {
+                    put(&hybrid, &other, b"other");
+                }
+                hybrid.fake.seed(page, b"fresh");
+                hybrid.fake.fail_next_get_for(page);
+                let tree_path = path(page);
+                if arm == RefetchArm::Dirty {
+                    mark_dirty(&hybrid, page);
+                }
+
+                if arm == RefetchArm::Strict {
+                    let failure = hybrid.hydrate(true).expect_err("a strict boot must refuse");
+                    assert!(
+                        matches!(failure, ObjectHydrateError::Strict(_)),
+                        "{failure:?}"
+                    );
+                    assert_eq!(
+                        failure.to_string(),
+                        format!(
+                            "strict hydrate (restore path): GET of '{page}' failed or 404'd while listed; the mirror would be incomplete for the boot reconcile"
+                        )
+                    );
+                    continue;
+                }
+                hybrid.hydrate(false).unwrap();
+
+                let mut outcome = RefetchOutcome {
+                    root_names: sorted_names(&hybrid.mirror_root),
+                    read: read(&hybrid, page),
+                    etag: hybrid.state.etag_of(&tree_path),
+                    issues: format!("{:?}", hybrid.store.scan().unwrap().issues),
+                    after_poll: None,
+                };
+                if arm == RefetchArm::Dirty {
+                    let mut delivered = Vec::new();
+                    hybrid
+                        .poll_once(|changed| {
+                            delivered.push(changed.clone());
+                            Ok(())
+                        })
+                        .unwrap();
+                    outcome.after_poll = Some((
+                        read(&hybrid, page),
+                        hybrid.dirty_paths.lock().unwrap().contains(&tree_path),
+                        delivered,
+                    ));
+                }
+                outcomes.push(outcome);
+            }
+            if arm == RefetchArm::Strict {
+                continue;
+            }
+            let listed = RefetchOutcome {
+                root_names: vec![top.to_owned()],
+                read: Some(b"stale".to_vec()),
+                etag: None,
+                issues: "[]".to_owned(),
+                after_poll: (arm == RefetchArm::Dirty)
+                    .then(|| (Some(b"stale".to_vec()), true, vec![])),
+            };
+            assert_eq!(outcomes[0], listed, "{page} {arm:?} listed");
+            assert_eq!(outcomes[1], listed, "{page} {arm:?} twin");
+        }
+    }
+}
+
+#[test]
+fn hydrate_keeps_an_unconfirmed_change_in_the_listed_spelling_of_a_twin() {
+    for strict in [false, true] {
         let hybrid = HybridFixture::default();
         if !keeps_nfc_twins_apart(hybrid.temp.path()) {
             return;
         }
-        put(&hybrid, "caf\u{e9}/a.md", b"stale");
-        put(&hybrid, "cafe\u{301}/a.md", b"stale");
-        hybrid.fake.seed("caf\u{e9}/a.md", b"fresh");
-        hybrid.fake.fail_next_get_for("caf\u{e9}/a.md");
-        let page = path("caf\u{e9}/a.md");
-        if arm == RefetchArm::Dirty {
-            mark_dirty(&hybrid, "caf\u{e9}/a.md");
+        let files: [(&str, &[u8]); 4] = [
+            ("caf\u{e9}/a.md", b"stale"),
+            ("caf\u{e9}/draft.md", b"draft"),
+            ("caf\u{e9}/gone.md", b"gone"),
+            ("cafe\u{301}/a.md", b"other"),
+        ];
+        for (file, bytes) in files {
+            put(&hybrid, file, bytes);
         }
+        mark_dirty(&hybrid, "caf\u{e9}/draft.md");
+        hybrid
+            .state
+            .record_confirmed(path("caf\u{e9}/gone.md"), "\"gone\"".into());
+        hybrid.state.persist();
+        hybrid.fake.seed("caf\u{e9}/a.md", b"fresh");
 
-        if arm == RefetchArm::Strict {
-            let failure = hybrid.hydrate(true).expect_err("a strict boot must refuse");
-            assert!(
-                matches!(failure, ObjectHydrateError::Strict(_)),
-                "{failure:?}"
+        if strict {
+            let message = twin_refusal(
+                hybrid
+                    .hydrate(true)
+                    .expect_err("a strict boot must refuse a change the bucket may not have"),
             );
+            assert!(message.contains("'caf\u{e9}/draft.md'"), "{message}");
             assert_eq!(
-                failure.to_string(),
-                "strict hydrate (restore path): GET of 'caf\u{e9}/a.md' failed or 404'd while listed; the mirror would be incomplete for the boot reconcile"
+                sorted_names(&hybrid.mirror_root),
+                [CAFE_DECOMPOSED, CAFE_COMPOSED]
             );
+            for (file, bytes) in files {
+                assert_eq!(
+                    fs::read(hybrid.mirror_root.join(file)).unwrap(),
+                    bytes,
+                    "{file}"
+                );
+            }
             continue;
         }
         hybrid.hydrate(false).unwrap();
 
-        assert!(sorted_names(&hybrid.mirror_root).is_empty(), "{arm:?}");
-        assert_no_issues(&hybrid);
-        assert_eq!(read(&hybrid, "caf\u{e9}/a.md"), None, "{arm:?}");
-        assert_eq!(hybrid.state.etag_of(&page), None);
-        if arm == RefetchArm::Dirty {
-            let mut delivered = Vec::new();
-            hybrid
-                .poll_once(|changed| {
-                    delivered.push(changed.clone());
-                    Ok(())
-                })
-                .unwrap();
-            assert_no_issues(&hybrid);
-            assert_eq!(
-                read(&hybrid, "caf\u{e9}/a.md").as_deref(),
-                Some(b"fresh".as_slice())
-            );
-            assert!(hybrid.dirty_paths.lock().unwrap().contains(&page));
-            assert_eq!(delivered, [page]);
-        }
+        assert_eq!(sorted_names(&hybrid.mirror_root), [CAFE_COMPOSED]);
+        assert_eq!(
+            fs::read(hybrid.mirror_root.join("caf\u{e9}/draft.md")).unwrap(),
+            b"draft"
+        );
+        assert!(!hybrid.mirror_root.join("caf\u{e9}/gone.md").exists());
+        assert_eq!(
+            read(&hybrid, "caf\u{e9}/a.md").as_deref(),
+            Some(b"fresh".as_slice())
+        );
     }
+}
+
+#[test]
+fn hydrate_drops_a_twin_folder_nested_in_the_kept_spelling_of_a_twin() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    put(
+        &hybrid,
+        &format!("{CAFE_COMPOSED}/{RESUME_COMPOSED}/a.md"),
+        b"stale",
+    );
+    put(
+        &hybrid,
+        &format!("{CAFE_COMPOSED}/{RESUME_DECOMPOSED}/a.md"),
+        b"other",
+    );
+    put(&hybrid, &format!("{CAFE_DECOMPOSED}/x.md"), b"x");
+    let page = format!("{CAFE_COMPOSED}/{RESUME_COMPOSED}/a.md");
+    hybrid.fake.seed(&page, b"fresh");
+
+    hybrid.hydrate(false).unwrap();
+
+    assert_eq!(
+        sorted_names(&hybrid.mirror_root.join(CAFE_COMPOSED)),
+        [RESUME_COMPOSED]
+    );
+    assert_no_issues(&hybrid);
+    assert_eq!(read(&hybrid, &page).as_deref(), Some(b"fresh".as_slice()));
 }
 
 #[test]

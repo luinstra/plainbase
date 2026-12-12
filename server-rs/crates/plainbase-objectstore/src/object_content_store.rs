@@ -1659,18 +1659,20 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
             )));
         }
         let dirty = dirty_paths()?;
-        // Drop every spelling of a twin so the listed paths under it refetch below.
+        // Drop the spellings of a twin the listing does not use, keeping the one it spells
+        // exactly, so the listed paths under it refetch below. Only a strict boot refuses a
+        // dirty file in the kept spelling; an ordinary boot keeps it, as it would with no twin.
         let mirror_files = self.mirror_files();
         let TwinScan {
             groups: twins,
             unread,
         } = mirror_files
-            .find_twin_spellings(listed, &dirty)
+            .find_twin_spellings(listed, &dirty, strict)
             .map_err(ObjectHydrateError::Twins)?;
-        // Retire every record a dropped spelling could vouch for, and refuse unless the state
-        // file records that, before deleting anything. A survivor of a failed deletion then
-        // refetches instead of keeping its ETag, and the orphan sweep never visits a record
-        // whose file the drop removed.
+        // Retire every record under a twin, the kept spelling's included, since a kept file may
+        // carry the other spelling's ETag, and refuse unless the state file records that, before
+        // deleting anything. A survivor of a failed deletion then refetches instead of keeping
+        // its ETag, and the orphan sweep never visits a record whose file the drop removed.
         let dropped: Vec<_> = twins
             .iter()
             .filter_map(|group| TreePath::of(group.path()))

@@ -19,8 +19,9 @@
   NFD), or a file and a folder may be named that way. The error names the keys. Rename one
   spelling, then start again. A running server warns when such keys appear or change, not on every poll.
 - **On filesystems that keep NFC and NFD names apart, object-store boots also refuse** when a twin
-  spelling in `DATA_DIR/mirror` holds an unlisted file with an unconfirmed change or a symbolic
-  link, when a twin cannot be read or removed, when the boot cannot record that a twin's pages must
+  spelling hydrate removes from `DATA_DIR/mirror`, or on a restore the spelling it keeps, holds an
+  unlisted file with an unconfirmed change, when any twin spelling holds a symbolic link, when a
+  twin cannot be read or removed, when the boot cannot record that a twin's pages must
   be fetched again, or when a twin turns up in a folder the boot could not read before.
   - For an unrecorded refetch, fix the state directory, then start again.
   - For an unconfirmed change, move the named file out of `DATA_DIR/mirror`, start again, then add
@@ -56,7 +57,7 @@
   Before, they stored an object the bucket listing skips, and the next start removed the page from
   the mirror.
 - **On filesystems that keep NFC and NFD names apart, object-store boots delete ignored and
-  dot-prefixed entries inside a mirror twin** along with its other entries. Hydrate skips such keys
+  dot-prefixed entries inside a twin spelling hydrate removes** along with its other entries. Hydrate skips such keys
   when it lists the bucket, so they are not fetched again.
 - **Object-store mirror writes and deletes refuse a key under a symlinked mirror directory**,
   including the writes that apply a save or heal the mirror from the bucket. Such a key no longer
@@ -128,8 +129,8 @@
   symbolic link, when a listed file is missing, is not a regular file, or is reached through a
   link, or when two listed keys name one mirror file, such as `Guide.md` and `guide.md` on a
   case-insensitive volume.
-- Object-store hydrate removes every spelling of a twin folder or file and fetches the listed pages
-  again. A spelling left by an interrupted cleanup is fetched again as well. Bucket-absent twins
+- Object-store hydrate keeps the bucket's spelling of a twin folder or file, removes the others, and
+  fetches the listed pages again; a failed fetch keeps the kept copy readable. A spelling left by an interrupted cleanup is fetched again as well. Bucket-absent twins
   are removed, and a restore no longer commits the deletion of a protected file hidden in a twin.
 - Object-store saves and creates use the bucket's spelling of a folder. A save after a bucket
   respell no longer reports the page as deleted. A create no longer adds a second spelling, or a

@@ -899,13 +899,16 @@ self-heals never accumulate unbounded debris.
 **Unicode spelling refusals.** Hydrate refuses, on every platform, a bucket that spells one path two
 ways for different files (Unicode NFC and NFD, such as a composed `é` and `e` plus a combining
 accent); the error names both keys, and one must be renamed. On filesystems that keep NFC and NFD
-names apart, hydrate drops every spelling of a mirror twin (two spellings of one path in
-`DATA_DIR/mirror`) and fetches the listed pages again. Ignored and dot-prefixed entries inside a twin
-are deleted too and never fetched again, because hydrate skips such keys when it lists the bucket.
-Hydrate refuses when a twin holds an unlisted file with an unconfirmed change, holds a symbolic
-link, or has an entry that cannot be read or removed, when it cannot record that the twin's pages
-must be fetched again, and when the orphan sweep finds a twin in a folder that could not be read
-before. These twin and spelling refusals stop ordinary and offline starts too, not only restores.
+names apart, hydrate keeps the spelling of a mirror twin (two spellings of one path in
+`DATA_DIR/mirror`) that the bucket listing uses, when the mirror holds one of the right kind,
+removes the other spellings, and fetches the listed pages again; a failed fetch leaves the kept copy
+readable, as for any page. Without such a spelling, hydrate removes every spelling. Ignored and
+dot-prefixed entries inside a spelling hydrate removes are deleted too and never fetched again,
+because hydrate skips such keys when it lists the bucket. Hydrate refuses when a spelling it
+removes, or on a restore the spelling it keeps, holds an unlisted file with an unconfirmed change,
+when any spelling of a twin holds a symbolic link or an entry that cannot be read, when an entry
+cannot be removed, when it cannot record that the twin's pages must be fetched again, and when the
+orphan sweep finds a twin in a folder that could not be read before. These twin and spelling refusals stop ordinary and offline starts too, not only restores.
 Rename the named key or fix the named entry, then start again; the `restore-pending` hatch below
 does not bypass them.
 

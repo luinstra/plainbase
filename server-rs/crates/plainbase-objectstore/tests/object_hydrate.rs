@@ -876,9 +876,12 @@ fn a_partial_collapse_leaves_no_trusted_etag_behind() {
     fs::write(decomposed.join("a.md"), b"v2").unwrap();
     hybrid.state.record_confirmed(page.clone(), etag);
     hybrid.state.persist();
-    let restore = RestorePermissions(&composed, fs::metadata(&composed).unwrap().permissions());
-    fs::set_permissions(&composed, fs::Permissions::from_mode(0o555)).unwrap();
-    if fs::write(composed.join("probe"), b"").is_ok() {
+    let restore = RestorePermissions(
+        &decomposed,
+        fs::metadata(&decomposed).unwrap().permissions(),
+    );
+    fs::set_permissions(&decomposed, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(decomposed.join("probe"), b"").is_ok() {
         eprintln!("skipping permission assertion: this user bypasses directory search permissions");
         return;
     }
@@ -890,8 +893,8 @@ fn a_partial_collapse_leaves_no_trusted_etag_behind() {
     );
     drop(restore);
 
-    assert!(message.contains("'caf\u{e9}'"), "{message}");
-    assert!(!decomposed.exists());
+    assert!(message.contains("'cafe\u{301}'"), "{message}");
+    assert_eq!(fs::read(decomposed.join("a.md")).unwrap(), b"v2");
     assert_eq!(fs::read(composed.join("a.md")).unwrap(), b"v1");
     assert_eq!(hybrid.state.etag_of(&page), None);
     assert_eq!(
