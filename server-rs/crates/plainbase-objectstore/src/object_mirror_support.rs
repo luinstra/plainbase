@@ -1,6 +1,6 @@
 //! Applies content changes to the local mirror and cleans up obsolete paths.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs::{self, File};
@@ -895,23 +895,49 @@ fn spelled_paths<'a>(raw: &'a str, path: &TreePath) -> impl Iterator<Item = (Tre
     std::iter::successors(Some(path.clone()), TreePath::parent).zip(raw.rsplit('/'))
 }
 
-/// Records every spelling of each path and ancestor, and finds the shallowest path that keys
-/// spell two ways for different files. A path with two spellings is split exactly when the keys
-/// under it name more than one file.
+/// Records every spelling of each folder, and finds the shallowest path that keys spell two ways
+/// for different files. A path with two spellings is split exactly when the keys under it name
+/// more than one file. A file path two keys spell differently names one file, so only folders,
+/// with the file spelling of a path that is both, can split.
 fn spellings_and_split(
     keys: &[(String, TreePath)],
 ) -> (HashMap<TreePath, Vec<String>>, Option<PathSplit>) {
+    fn record(spellings: &mut HashMap<TreePath, Vec<String>>, path: TreePath, segment: &str) {
+        let known = spellings.entry(path).or_default();
+        if !known.iter().any(|spelling| spelling == segment) {
+            known.push(segment.to_owned());
+        }
+    }
     let mut spellings: HashMap<TreePath, Vec<String>> = HashMap::new();
+    // A recorded raw folder's ancestors were recorded with it, so each is visited once.
+    let mut folders: HashSet<&str> = HashSet::new();
     for (raw, path) in keys {
-        for (spelled, segment) in spelled_paths(raw, path) {
-            let known = spellings.entry(spelled).or_default();
-            if !known.iter().any(|spelling| spelling == segment) {
-                known.push(segment.to_owned());
+        let mut prefix = raw.as_str();
+        let mut folder = path.parent();
+        while let (Some(path), Some((parent, _))) = (folder, prefix.rsplit_once('/')) {
+            if !folders.insert(parent) {
+                break;
             }
+            let segment = parent.rsplit('/').next().unwrap_or(parent);
+            folder = path.parent();
+            record(&mut spellings, path, segment);
+            prefix = parent;
+        }
+    }
+    for (raw, path) in keys {
+        if spellings.contains_key(path) {
+            record(
+                &mut spellings,
+                path.clone(),
+                raw.rsplit('/').next().unwrap_or(raw),
+            );
         }
     }
     for known in spellings.values_mut() {
         known.sort_by(|left, right| RawByteOrder::compare(left, right));
+    }
+    if spellings.values().all(|known| known.len() < 2) {
+        return (spellings, None);
     }
     // (spelling, key, file) for every key under a path with two spellings.
     let mut under: HashMap<TreePath, Vec<(&str, &str, &TreePath)>> = HashMap::new();
@@ -1004,7 +1030,8 @@ pub struct ObjectGeneration {
     pub binding: RootBinding,
     /// Eligible NFC paths in first-seen provider order, with their winning raw entries.
     pub listed: IndexMap<TreePath, MirrorListedEntry>,
-    /// Every raw spelling eligible keys give each listed path and ancestor, in raw byte order.
+    /// Every raw spelling eligible keys give each folder (a proper ancestor of a listed path), in
+    /// raw byte order.
     pub spellings: HashMap<TreePath, Vec<String>>,
     /// A path that two keys spell differently for different files, which hydrate refuses.
     pub split: Option<PathSplit>,
@@ -1524,6 +1551,12 @@ mod tests {
                 .spellings
                 .get(&TreePath::require(CAFE_COMPOSED).unwrap()),
             Some(&vec![CAFE_DECOMPOSED.to_owned(), CAFE_COMPOSED.to_owned()])
+        );
+        assert_eq!(
+            generation
+                .spellings
+                .get(&TreePath::require("caf\u{e9}/b.md").unwrap()),
+            None
         );
         assert_eq!(
             warnings,
