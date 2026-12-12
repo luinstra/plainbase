@@ -878,9 +878,9 @@ impl Graph {
         let git_home = data_dir.join("git-home");
         let exec = GitExecutor::new(&mirror_root, &git_home);
         let locks = GitRepoLocks::default();
-        let mirror = Arc::clone(store.mirror());
+        let resolver = Arc::clone(&store);
         let repo_path: plainbase_git::RepoPathResolver =
-            Arc::new(move |path| Ok(mirror.resolve_repo_relative_path(path)));
+            Arc::new(move |path| Ok(resolver.repo_relative_path(path)));
         let provider = ProviderOver {
             repo_path: Some(Arc::clone(&repo_path)),
             ..ProviderOver::default()

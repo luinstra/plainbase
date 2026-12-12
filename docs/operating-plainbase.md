@@ -894,16 +894,61 @@ ones are reaped automatically on every bundle-restore boot (any boot that recove
 absent `.git`, so even legacy husks are bounded when the current boot mints none), so repeated
 self-heals never accumulate unbounded debris.
 
+<a id="unicode-spelling-refusals"></a>
+
+**Unicode spelling refusals.** Hydrate refuses, on every platform, a bucket that spells one path two
+ways for different files (Unicode NFC and NFD, such as a composed `é` and `e` plus a combining
+accent); the error names both keys, and one must be renamed. On filesystems that keep NFC and NFD
+names apart, hydrate keeps the spelling of a mirror twin (two spellings of one path in
+`DATA_DIR/mirror`) that the bucket listing uses, when the mirror holds one of the right kind,
+removes the other spellings, and fetches the listed pages again; a failed fetch leaves the kept copy
+readable, as for any page. Without such a spelling, hydrate removes every spelling. Ignored and
+dot-prefixed entries inside a spelling hydrate removes are deleted too and never fetched again,
+because hydrate skips such keys when it lists the bucket. Hydrate refuses when a spelling it
+removes, or on a restore the spelling it keeps, holds an unlisted file with an unconfirmed change,
+when any spelling of a twin holds a symbolic link or an entry that cannot be read, when an entry
+cannot be removed, when it cannot record that the twin's pages must be fetched again, and when the
+orphan sweep finds a twin in a folder that could not be read before. Except for the restore check of
+the kept spelling, these twin and spelling refusals stop ordinary and offline starts too, not only
+restores. Rename the named key or fix the named entry, then start again; the `restore-pending` hatch
+below does not bypass them.
+
+<a id="respelled-folders-on-linux"></a>
+
+**Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a
+folder that the mirror already holds, a running server keeps the old mirror spelling, because a
+second spelling beside it would be a twin.
+Meanwhile, pages there keep their previous bytes, and pages the bucket adds under the new spelling
+stay unavailable: the poll skips them every cycle, with one warning per blocking mirror entry. Once
+a poll has listed the new spelling, saves and creates there fail with a retryable error before
+reaching the bucket. A create in the window before that poll can still add a key under the old
+spelling; the next start then refuses the bucket, which spells the folder two ways, until one key is
+renamed. The poll still removes mirror files the bucket no longer holds under any spelling, but the
+index confirms no page absence anywhere in that root, so search keeps pages deleted from the bucket.
+The old spelling lasts as long as its folder. A file the bucket still lists under the new spelling
+keeps the folder until the next start, which drops the old spelling and fetches the bucket's. Only
+when the poll has removed every file in the old folder, because the bucket holds none of them, does
+it prune the folder; the next poll then fetches the new spelling without a restart. When the bucket
+respells a page's file name instead, the next poll fetches the new name and removes the old one.
+Until that poll and its scan succeed, saves of the page fail with a retryable error before reaching
+the bucket. A page with an unconfirmed change keeps its old name, and its saves fail, until the next
+start, which replaces it with the bucket's copy. On volumes that fold the two spellings into one
+name, such as macOS APFS or a Linux ZFS dataset with `normalization=formD`, none of this applies: a
+respelled folder keeps its old on-disk name for good, and each save of a page under it costs one
+extra bucket read. On HFS+, which reads every name back decomposed, a save of a page whose bucket
+key has a composed non-ASCII character, such as a composed `é`, costs one extra bucket read too.
+
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
 outright. An incomplete mirror walk during the strict hydrate orphan sweep also aborts the boot. Git's
 recovery commit follows the bucket listing, plus unlisted files an interrupted save still protects, and
 the restore refuses when the mirror holds a symbolic link, when one of those files is missing, is not a
 regular file, or is reached through a link, or when two of them name one mirror file (for example
-`Guide.md` and `guide.md` on a case-insensitive volume). A persistent failure,
-such as an inaccessible bucket object, aborts every restart. With Plainbase stopped and a complete local
-`.git`, remove `DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the
-pending reconcile commit. The bucket remains authoritative for current content.
+`Guide.md` and `guide.md` on a case-insensitive volume). A persistent failure, such as an inaccessible
+bucket object, aborts every restart. With Plainbase stopped and a complete local `.git`, remove
+`DATA_DIR/restore-pending` to take the ordinary warm startup path. This drops the pending reconcile
+commit. The bucket remains authoritative for current content. The hatch does not bypass the
+[spelling refusals](#unicode-spelling-refusals) that stop ordinary starts too.
 
 That `restore-pending` hatch only helps once `.git` is already complete. A CORRUPT bucket bundle is a
 different failure: the GET succeeds, but the restore fetch itself fails (`fetch.fsckObjects` rejects the
@@ -1016,6 +1061,10 @@ There is no on-demand forced-hydrate admin action today. Restore recipes reflect
   (`rclone copy backup/ <remote>:<bucket>/<prefix>` or `aws s3 sync backup/ s3://<bucket>/<prefix>/
   --endpoint-url <endpoint>`), then EITHER **restart the server** (boot `hydrate()` pulls the restored
   keys) OR **wait up to `PLAINBASE_S3_POLL_SECONDS`** for the background poll to fetch the changed keys.
+  On filesystems that keep NFC and NFD names apart, a restore that respells a folder the mirror
+  already holds needs the restart (see **Respelled folders on filesystems that keep NFC and NFD
+  names apart**). Each mirror write reads its whole folder, so restoring many files into one very
+  large folder reads that folder at least once per file.
   Do NOT expect `rescan` to surface the restored content. _Rehearsed for real: 2026-09-19 against
   Cloudflare R2 in an isolated two-page test prefix. The restored page 404'd before the copy,
   `rescan` answered 200 while the page stayed 404 (proving rescan never reads the bucket), and a
@@ -1129,7 +1178,8 @@ What the object-mode diagnostics mean and what you do about each:
   Plainbase attempts immediate repair. Read the page back through Plainbase and compare it with
   the bucket object. Fix the local storage failure, such as a full disk or wrong permissions.
   If the mirror is still stale, restart to run boot hydration and dirty-page reconciliation,
-  then check readback again. Polling skips updates for paths that still carry a dirty mark.
+  then check readback again. Polling skips updates for paths that still carry a dirty mark while
+  the mirror holds their file, and restores a dirty page that is missing from the mirror.
 - **`outcome_unknown`.** An ambiguous network outcome (the PUT may or may not have landed). The mark is
   retained; a boot hydrate-then-reconcile heals it, and a retry is safe (the conditional write makes a
   double-apply a no-op).

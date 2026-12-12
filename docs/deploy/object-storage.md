@@ -3,6 +3,9 @@
 Plainbase can serve an S3-compatible **bucket** as its authoritative content store instead of a local
 directory. The bucket is the canonical tree (a plain set of objects any S3 tool can read). The server
 hydrates the mirrored content in `DATA_DIR/mirror` at boot and keeps it current with a background poll.
+On filesystems that keep NFC and NFD names apart, a folder the bucket respells while the server runs
+needs a restart for as long as its old mirror folder survives (see
+[Respelled folders](../operating-plainbase.md#respelled-folders-on-linux)).
 With Git enabled, stop Plainbase and preserve `DATA_DIR/mirror/.git` or verify that the remote bundle
 contains its current tip before discarding the mirror. **Cloudflare R2 is the primary target.** AWS S3
 and other S3-compatible stores are intended compatibility targets. See also
@@ -106,6 +109,11 @@ bucket, never on the content bucket.
 1. Copy the existing tree into the bucket with any S3 tool:
    `rclone copy ./content <remote>:<bucket>/<prefix>` or
    `aws s3 sync ./content s3://<bucket>/<prefix>/ --endpoint-url <endpoint>`.
+   A tree that spells one path two ways for different files (Unicode NFC and NFD, such as a
+   composed `é` and `e` plus a combining accent, possible on filesystems that keep NFC and NFD names
+   apart) makes every object-mode start
+   refuse until one spelling is renamed in the bucket. See
+   [the spelling refusals](../operating-plainbase.md#unicode-spelling-refusals).
 2. To **carry Git history**, set `PLAINBASE_GIT_ENABLED=true` and seed `DATA_DIR/mirror/.git`
    from the old repo before the first object-mode boot. A complete pre-seeded repo without a
    `restore-pending` file takes the warm startup path and skips bundle restore. To begin fresh

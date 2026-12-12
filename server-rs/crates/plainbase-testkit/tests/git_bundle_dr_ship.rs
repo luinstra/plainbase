@@ -33,6 +33,7 @@ use plainbase_git::{
     GitBundleDr, GitBundleDrError, GitBundleDrPorts, GitExecutor, GitRepoLocks, Restored,
     SHIP_MAX_LATENCY_MILLIS, ShipDispatcher, ShipJob, ShipRejected, ShipThread,
 };
+use plainbase_objectstore::ObjectHydrateError;
 use plainbase_testkit::ManualAlarm;
 use tracing::Level;
 
@@ -566,6 +567,16 @@ fn a_stale_nfd_twin_never_supplies_the_bytes_of_a_listed_nfc_file() {
     hybrid.hydrate(true).unwrap();
     bundle_dr.reconcile_boot_commit(&restored).unwrap();
 
+    assert!(!stale.exists());
+    assert_no_scan_issues(&hybrid);
+    assert_eq!(
+        hybrid
+            .store
+            .read(&path("caf\u{e9}/b.md"))
+            .unwrap()
+            .as_deref(),
+        Some(b"fresh".as_slice())
+    );
     let (oracle, head) = reconcile_head(&hybrid);
     assert_eq!(oracle.tree_paths(&head), ["caf\u{e9}/b.md", "keep.md"]);
     assert_eq!(
@@ -612,6 +623,30 @@ fn a_listed_nfc_key_updates_the_tip_entry_it_shares_a_file_with() {
     assert_eq!(
         oracle.blob_bytes(&head, "cafe\u{301}/b.md").as_deref(),
         Some(b"new".as_slice())
+    );
+}
+
+#[test]
+fn a_commit_under_a_listed_folder_the_scan_has_not_seen_stages_the_listing_spelling() {
+    let hybrid = HybridFixture::default();
+    let harness = DataDirHarness::new();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+    // A failed GET keeps the listed folder out of the mirror and the scan.
+    hybrid.fake.fail_next_get_for("cafe\u{301}/a.md");
+    hybrid.hydrate(false).unwrap();
+
+    provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    )
+    .commit(&path("caf\u{e9}/new.md"), b"new", None, None)
+    .unwrap();
+
+    let oracle = GitOracle::open(&hybrid.mirror_root);
+    assert_eq!(
+        oracle.tree_paths(&oracle.commit("HEAD")),
+        ["cafe\u{301}/new.md"]
     );
 }
 
@@ -677,8 +712,58 @@ fn bucket_absent_nfc_twin_orphans_stay_out_of_the_reconcile_commit() {
     hybrid.hydrate(true).unwrap();
     bundle_dr.reconcile_boot_commit(&restored).unwrap();
 
+    for folder in ["caf\u{e9}", "cafe\u{301}"] {
+        assert!(!hybrid.mirror_root.join(folder).exists(), "{folder}");
+    }
+    assert_no_scan_issues(&hybrid);
+    assert_eq!(hybrid.store.read(&path("caf\u{e9}/x.md")).unwrap(), None);
     let (oracle, head) = reconcile_head(&hybrid);
     assert_eq!(oracle.tree_paths(&head), ["added.md", "keep.md"]);
+}
+
+#[test]
+fn a_dirty_file_hidden_in_the_walks_losing_twin_refuses_the_restore_boot() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    let harness = DataDirHarness::new();
+    let draft = path("caf\u{e9}/draft.md");
+    provider_for(
+        GitExecutor::new(&hybrid.mirror_root, &harness.git_home_dir),
+        &hybrid,
+        &harness.git_home_dir,
+    )
+    .commit(&draft, b"draft", None, None)
+    .unwrap();
+    let (_bundle_dr, _restored) = owe_reconcile(&hybrid, &harness);
+    let composed = hybrid.mirror_root.join("caf\u{e9}");
+    let decomposed = hybrid.mirror_root.join("cafe\u{301}");
+    fs::create_dir_all(&composed).unwrap();
+    fs::write(composed.join("draft.md"), b"draft v2").unwrap();
+    hybrid.dirty_paths.lock().unwrap().insert(draft);
+    fs::create_dir(&decomposed).unwrap();
+    fs::write(decomposed.join("a.md"), b"a").unwrap();
+    hybrid.fake.seed("cafe\u{301}/a.md", b"a");
+
+    let failure = hybrid
+        .hydrate(true)
+        .expect_err("a dirty file in a twin must refuse");
+
+    let ObjectHydrateError::Twins(refusal) = &failure else {
+        panic!("expected a twin refusal, got {failure:?}");
+    };
+    assert!(
+        refusal.to_string().contains("'caf\u{e9}/draft.md'"),
+        "{refusal}"
+    );
+    assert_eq!(fs::read(composed.join("draft.md")).unwrap(), b"draft v2");
+    assert_eq!(fs::read(decomposed.join("a.md")).unwrap(), b"a");
+}
+
+fn assert_no_scan_issues(hybrid: &HybridFixture) {
+    let scan = hybrid.store.scan().unwrap();
+    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
 }
 
 // A live write-ahead mark keeps a file the bucket may not list yet. Git must keep it too.

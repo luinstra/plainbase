@@ -745,12 +745,12 @@ pub fn hydrate_object_mode(
             |dr| (control.on_dr_acquired)(dr),
             move |dr| (close.close_dr)(dr),
         )?;
-        let mirror = Arc::clone(object.store.mirror());
+        let store = Arc::clone(&object.store);
         let ship = Arc::clone(&dr);
         (control.arm_object_history)(
             &boot.history.object_history,
             ObjectHistoryCallbacks {
-                repo_path: Arc::new(move |path| Ok(mirror.resolve_repo_relative_path(path))),
+                repo_path: Arc::new(move |path| Ok(store.repo_relative_path(path))),
                 on_commit: Arc::new(move || {
                     ship.on_commit_async();
                     Ok(())

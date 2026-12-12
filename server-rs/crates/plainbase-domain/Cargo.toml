@@ -10,7 +10,8 @@ workspace = true
 
 [features]
 # Test-only constructors for capabilities production code may not forge (decision D10's `PassStamps`, the
-# grant mint). Other crates' tests enable it; no release build may.
+# grant mint), and test-only helpers such as `Nfc::decompose`. Other crates' tests enable it; no release
+# build may.
 test-mint = []
 
 [dependencies]

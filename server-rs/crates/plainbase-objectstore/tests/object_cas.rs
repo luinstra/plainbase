@@ -10,7 +10,7 @@ use plainbase_domain::principal::grant_for_tests;
 use plainbase_domain::service::CitationFactory;
 use plainbase_fs::{LocalContentStore, close_file};
 use plainbase_objectstore::MirrorState;
-use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
+use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions, folds_nfc_names, sorted_names};
 
 fn hash(bytes: &[u8]) -> String {
     CitationFactory.content_hash(bytes)
@@ -762,7 +762,7 @@ fn get_heal_apply_failure_map_absent_cas_whose_read_back_heal_write_throws_still
     let path = path("map-absent-heal-fails.md");
     let key = hybrid.mirror.resolve_repo_relative_path(&path);
     hybrid.fake.seed(&key, b"v1");
-    hybrid.mirror.write_mirror(&path, b"v1").unwrap();
+    hybrid.write_mirror_file(&path, b"v1").unwrap();
     hybrid.mirror.scan().unwrap();
     assert_eq!(hybrid.state.etag_of(&path), None);
     // Only the GET heal fails. The conditional PUT and its guarded apply can still succeed.
@@ -803,4 +803,271 @@ fn precondition_read_back_heal_failure_mismatch_still_serves_the_authoritative_b
     );
     assert_eq!(hybrid.fake.put_count(), 1);
     assert_eq!(hybrid.fake.get_count(), 1);
+}
+
+#[test]
+fn a_save_after_the_bucket_respells_a_folder_never_writes_the_old_key() {
+    let hybrid = HybridFixture::default();
+    let folds = folds_nfc_names(hybrid.temp.path());
+    hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove("cafe\u{301}/a.md");
+    hybrid.fake.seed("caf\u{e9}/a.md", b"v1");
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let puts = hybrid.fake.put_count();
+
+    let result =
+        hybrid
+            .store
+            .compare_and_swap_write(&path("caf\u{e9}/a.md"), &hash(b"v1"), b"v2", &hash);
+
+    assert_eq!(hybrid.fake.current_bytes("cafe\u{301}/a.md"), None);
+    if folds {
+        assert_eq!(result, written(b"v2"));
+        assert_eq!(
+            hybrid.fake.current_bytes("caf\u{e9}/a.md").as_deref(),
+            Some(b"v2".as_slice())
+        );
+        assert_eq!(
+            hybrid
+                .store
+                .read(&path("caf\u{e9}/a.md"))
+                .unwrap()
+                .as_deref(),
+            Some(b"v2".as_slice())
+        );
+    } else {
+        assert!(
+            matches!(
+                result,
+                CasResult::Unreadable {
+                    target_mutated: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+        assert_eq!(hybrid.fake.put_count(), puts);
+        assert_eq!(
+            hybrid.fake.current_bytes("caf\u{e9}/a.md").as_deref(),
+            Some(b"v1".as_slice())
+        );
+    }
+}
+
+#[test]
+fn a_save_after_a_respell_compares_the_bucket_bytes_not_the_old_spellings_mirror_copy() {
+    let hybrid = HybridFixture::default();
+    let folds = folds_nfc_names(hybrid.temp.path());
+    let etag = hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove("cafe\u{301}/a.md");
+    // The fixed ETag makes the stale record match the new key, so only the spelling check keeps
+    // the old mirror bytes out of the comparison.
+    hybrid.fake.seed_with_etag("caf\u{e9}/a.md", b"v2", &etag);
+    hybrid.poll_once(|_| Ok(())).unwrap();
+
+    let result =
+        hybrid
+            .store
+            .compare_and_swap_write(&path("caf\u{e9}/a.md"), &hash(b"v1"), b"v3", &hash);
+
+    assert!(!matches!(result, CasResult::Written { .. }), "{result:?}");
+    assert_eq!(
+        hybrid.fake.current_bytes("caf\u{e9}/a.md").as_deref(),
+        Some(b"v2".as_slice())
+    );
+    if folds {
+        assert!(
+            matches!(&result, CasResult::Mismatch { current_hash: Some(current), .. } if *current == hash(b"v2")),
+            "{result:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                result,
+                CasResult::Unreadable {
+                    target_mutated: false,
+                    ..
+                }
+            ),
+            "{result:?}"
+        );
+    }
+}
+
+const NFC_PAGE: &str = "caf\u{e9}.md";
+const NFD_PAGE: &str = "cafe\u{301}.md";
+
+/// Hydrates `café.md` under its composed key, then respells that key decomposed. True where the
+/// filesystem folds the two spellings into one entry.
+fn respell_a_hydrated_page() -> (HybridFixture, bool) {
+    let hybrid = HybridFixture::default();
+    let folds = folds_nfc_names(hybrid.temp.path());
+    hybrid.fake.seed(NFC_PAGE, b"v1");
+    hybrid.hydrate(false).unwrap();
+    hybrid.fake.remove(NFC_PAGE);
+    hybrid.fake.seed(NFD_PAGE, b"v1");
+    (hybrid, folds)
+}
+
+fn assert_refused_before_any_request(hybrid: &HybridFixture, result: &CasResult, gets: i32) {
+    assert!(
+        matches!(
+            result,
+            CasResult::Unreadable {
+                target_mutated: false,
+                ..
+            }
+        ),
+        "{result:?}"
+    );
+    assert_eq!(hybrid.fake.put_count(), 0);
+    assert_eq!(hybrid.fake.get_count(), gets);
+}
+
+#[test]
+fn a_save_of_a_file_the_bucket_respelled_waits_until_the_poll_fetches_the_new_spelling() {
+    let (hybrid, folds) = respell_a_hydrated_page();
+    hybrid.fake.fail_next_get_for(NFD_PAGE);
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let page = path(NFC_PAGE);
+    let gets = hybrid.fake.get_count();
+
+    let result = hybrid
+        .store
+        .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+    let overwrite = hybrid.store.write(&page, b"v3");
+
+    if folds {
+        assert_eq!(result, written(b"v2"));
+        assert!(overwrite.is_ok(), "{overwrite:?}");
+        assert_eq!(
+            hybrid.store.read(&page).unwrap().as_deref(),
+            Some(b"v3".as_slice())
+        );
+        return;
+    }
+    assert_refused_before_any_request(&hybrid, &result, gets);
+    assert!(overwrite.is_err());
+    assert_eq!(sorted_names(&hybrid.mirror_root), [NFC_PAGE]);
+    assert_eq!(
+        hybrid.store.read(&page).unwrap().as_deref(),
+        Some(b"v1".as_slice())
+    );
+    assert_eq!(hybrid.store.repo_relative_path(&page), NFC_PAGE);
+
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    let result = hybrid
+        .store
+        .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+
+    assert_eq!(result, written(b"v2"));
+    assert_eq!(sorted_names(&hybrid.mirror_root), [NFD_PAGE]);
+    assert_eq!(
+        hybrid.store.read(&page).unwrap().as_deref(),
+        Some(b"v2".as_slice())
+    );
+    assert_eq!(hybrid.store.repo_relative_path(&page), NFD_PAGE);
+    assert_eq!(
+        hybrid.fake.current_bytes(NFD_PAGE).as_deref(),
+        Some(b"v2".as_slice())
+    );
+}
+
+#[test]
+fn a_save_after_the_poll_applied_a_respelled_file_but_before_its_scan_is_refused() {
+    let (hybrid, folds) = respell_a_hydrated_page();
+    let page = path(NFC_PAGE);
+    // The state a poll leaves between its apply and its scan: the new listing published, the new
+    // spelling on disk and recorded, while the scan snapshot still names the old one.
+    hybrid.fake.fail_next_get_for(NFD_PAGE);
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    fs::rename(
+        hybrid.mirror_root.join(NFC_PAGE),
+        hybrid.mirror_root.join(NFD_PAGE),
+    )
+    .unwrap();
+    hybrid
+        .state
+        .record_confirmed(page.clone(), hybrid.fake.current_etag(NFD_PAGE).unwrap());
+    let gets = hybrid.fake.get_count();
+
+    let result = hybrid
+        .store
+        .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+
+    if folds {
+        assert_eq!(result, written(b"v2"));
+        return;
+    }
+    assert_refused_before_any_request(&hybrid, &result, gets);
+    assert_eq!(hybrid.store.repo_relative_path(&page), NFC_PAGE);
+    assert_eq!(fs::read(hybrid.mirror_root.join(NFD_PAGE)).unwrap(), b"v1");
+}
+
+#[test]
+fn a_save_of_a_page_missing_under_a_respelled_folder_heals_where_both_spellings_reach_it() {
+    for composed_folder in [false, true] {
+        let hybrid = HybridFixture::default();
+        let folds = folds_nfc_names(hybrid.temp.path());
+        if composed_folder && folds {
+            continue;
+        }
+        hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+        hybrid.hydrate(false).unwrap();
+        hybrid.fake.remove("cafe\u{301}/a.md");
+        hybrid.fake.seed("caf\u{e9}/a.md", b"v1");
+        hybrid.fake.fail_next_get_for("caf\u{e9}/a.md");
+        hybrid.poll_once(|_| Ok(())).unwrap();
+        // Removed after the poll's scan, which still names the decomposed folder.
+        fs::remove_file(hybrid.mirror_root.join("cafe\u{301}/a.md")).unwrap();
+        if composed_folder {
+            // Both spellings then end in 'a.md', below two different folders.
+            fs::create_dir(hybrid.mirror_root.join("caf\u{e9}")).unwrap();
+        }
+        let page = path("caf\u{e9}/a.md");
+        let gets = hybrid.fake.get_count();
+
+        let result = hybrid
+            .store
+            .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+        let overwrite = hybrid.store.write(&page, b"v3");
+
+        if folds {
+            assert_eq!(result, written(b"v2"));
+            assert!(overwrite.is_ok(), "{overwrite:?}");
+            assert_eq!(
+                hybrid.store.read(&page).unwrap().as_deref(),
+                Some(b"v3".as_slice())
+            );
+            continue;
+        }
+        assert_refused_before_any_request(&hybrid, &result, gets);
+        assert!(overwrite.is_err());
+        let mut expected = vec!["cafe\u{301}"];
+        if composed_folder {
+            expected.push("caf\u{e9}");
+        }
+        assert_eq!(sorted_names(&hybrid.mirror_root), expected);
+    }
+}
+
+#[test]
+fn a_save_of_a_respelled_page_missing_from_the_mirror_is_refused_where_the_spellings_differ() {
+    let (hybrid, folds) = respell_a_hydrated_page();
+    hybrid.fake.fail_next_get_for(NFD_PAGE);
+    hybrid.poll_once(|_| Ok(())).unwrap();
+    fs::remove_file(hybrid.mirror_root.join(NFC_PAGE)).unwrap();
+    let gets = hybrid.fake.get_count();
+    if folds {
+        return;
+    }
+
+    let result = hybrid
+        .store
+        .compare_and_swap_write(&path(NFC_PAGE), &hash(b"v1"), b"v2", &hash);
+
+    assert_refused_before_any_request(&hybrid, &result, gets);
+    assert!(sorted_names(&hybrid.mirror_root).is_empty());
 }

@@ -17,9 +17,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// whenever that is not known to be true, the entry must be absent. Absence is the only
 /// staleness marker: a missing entry is a normal cache miss, resolved by reading the bucket again.
 ///
-/// Only `record_confirmed` and `invalidate` mutate the map. Callers record only after a
-/// successful mirror write under their apply monitor, and own the separate flush cadence:
-/// once per operation or once per poll/hydration batch.
+/// Only `record_confirmed`, `invalidate` and `invalidate_where` mutate the map. Callers record
+/// only after a successful mirror write under their apply monitor, and own the separate flush
+/// cadence: once per operation or once per poll/hydration batch.
 /// The mutex protects map consistency across poll and writer threads; only persistence
 /// performs local file I/O while holding it, never network I/O.
 pub struct MirrorState {
@@ -229,6 +229,12 @@ impl MirrorState {
         entries.shift_remove(path);
     }
 
+    /// Removes, in one pass and without flushing, every relation whose path `retired` selects.
+    pub fn invalidate_where(&self, retired: impl Fn(&TreePath) -> bool) {
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|path, _| !retired(path));
+    }
+
     /// Best-effort temp-sibling replacement, with copy/delete on unsupported atomic moves.
     /// A full or faulted state directory must not kill polling or replace an honest mirror-write
     /// refusal with a server error. The authoritative in-memory map survives a failed flush;
@@ -238,55 +244,83 @@ impl MirrorState {
         self.persist_with_close(&entries, close_file);
     }
 
+    /// Flushes like [`Self::persist`] but returns the failure, and syncs the file and its
+    /// directory, for a caller that must not proceed unless the disk cache, even after power
+    /// loss, no longer vouches for a retired record.
+    pub fn try_persist(&self) -> io::Result<()> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        self.try_persist_with_close(&entries, close_file, true)
+    }
+
     fn persist_with_close(
         &self,
         entries: &IndexMap<TreePath, String>,
         close: impl FnOnce(File) -> io::Result<()>,
     ) {
-        let result = (|| -> io::Result<()> {
-            let parent = self
-                .file
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            fs::create_dir_all(parent)?;
-            let document = Document {
-                version: Self::VERSION,
-                entries: PersistedEntries(entries),
-            };
-            // The temporary sibling is created with owner-only permissions.
-            let mut tmp = tempfile::Builder::new()
-                .prefix(".mirror-state.")
-                .suffix(".tmp")
-                .tempfile_in(parent)?;
-            let written = serde_json::to_writer(&mut tmp, &document)
-                .map_err(io::Error::from)
-                .and_then(|()| tmp.flush());
-            let (out, tmp) = tmp.into_parts();
-            let closed = close(out);
-            let published = written.and(closed).and_then(|()| match self.atomics.atomic_move(&tmp, &self.file) {
-                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-                    tracing::warn!(
-                        "atomic rename unsupported for {}; falling back to copy+delete (non-atomic)",
-                        self.file.display()
-                    );
-                    self.atomics.copy_replace(&tmp, &self.file)
-                }
-                result => result,
-            });
-            // A temp file that is already gone is harmless; other cleanup errors win.
-            match tmp.close() {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-            published
-        })();
-        if let Err(error) = result {
+        // Routine flushes skip the syncs: losing one only costs a refetch.
+        if let Err(error) = self.try_persist_with_close(entries, close, false) {
             tracing::warn!(
                 "mirror-state persist to {} failed ({error}); keeping the authoritative in-memory map, retrying next flush",
                 self.file.display()
             );
         }
+    }
+
+    fn try_persist_with_close(
+        &self,
+        entries: &IndexMap<TreePath, String>,
+        close: impl FnOnce(File) -> io::Result<()>,
+        durable: bool,
+    ) -> io::Result<()> {
+        let parent = self
+            .file
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let document = Document {
+            version: Self::VERSION,
+            entries: PersistedEntries(entries),
+        };
+        // The temporary sibling is created with owner-only permissions.
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".mirror-state.")
+            .suffix(".tmp")
+            .tempfile_in(parent)?;
+        let written = serde_json::to_writer(&mut tmp, &document)
+            .map_err(io::Error::from)
+            .and_then(|()| tmp.flush());
+        let (out, tmp) = tmp.into_parts();
+        let closed = close(out);
+        let sync = |path: &Path| {
+            if durable {
+                self.atomics.fsync(path)
+            } else {
+                Ok(())
+            }
+        };
+        let published = written
+            .and(closed)
+            .and_then(|()| sync(&tmp))
+            .and_then(|()| match self.atomics.atomic_move(&tmp, &self.file) {
+                Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+                    tracing::warn!(
+                        "atomic rename unsupported for {}; falling back to copy+delete (non-atomic)",
+                        self.file.display()
+                    );
+                    self.atomics
+                        .copy_replace(&tmp, &self.file)
+                        .and_then(|()| sync(&self.file))
+                }
+                result => result,
+            })
+            .and_then(|()| sync(parent));
+        // A temp file that is already gone is harmless; other cleanup errors win.
+        match tmp.close() {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        published
     }
 
     /// A missing, unreadable or wrong-version file, or one naming an invalid path, loads empty:
@@ -724,6 +758,61 @@ pub(crate) mod tests {
             )));
             assert_eq!(*warnings.0.lock().unwrap(), expected);
         }
+    }
+
+    #[test]
+    fn only_the_checked_flush_syncs_its_temp_file_before_the_rename_and_the_directory_after() {
+        struct Recording {
+            dir: PathBuf,
+            log: Mutex<Vec<&'static str>>,
+        }
+
+        impl FileAtomics for Recording {
+            fn create_link(&self, link: &Path, existing: &Path) -> io::Result<()> {
+                RealFileAtomics.create_link(link, existing)
+            }
+            fn atomic_move(&self, source: &Path, target: &Path) -> io::Result<()> {
+                self.log.lock().unwrap().push("move");
+                RealFileAtomics.atomic_move(source, target)
+            }
+            fn copy_replace(&self, source: &Path, target: &Path) -> io::Result<()> {
+                RealFileAtomics.copy_replace(source, target)
+            }
+            fn fsync(&self, path: &Path) -> io::Result<()> {
+                let temp = path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(".mirror-state."));
+                self.log.lock().unwrap().push(if path == self.dir {
+                    "sync directory"
+                } else if temp {
+                    "sync temp"
+                } else {
+                    "sync other"
+                });
+                RealFileAtomics.fsync(path)
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let atomics = Arc::new(Recording {
+            dir: dir.path().to_owned(),
+            log: Mutex::default(),
+        });
+        let file = dir.path().join("mirror-state");
+        let state = MirrorState::with_atomics(file.clone(), atomics.clone());
+        state.record_confirmed(TreePath::require("a.md").unwrap(), "etag".to_owned());
+
+        state.persist();
+        assert_eq!(std::mem::take(&mut *atomics.log.lock().unwrap()), ["move"]);
+        state.try_persist().unwrap();
+        assert_eq!(
+            std::mem::take(&mut *atomics.log.lock().unwrap()),
+            ["sync temp", "move", "sync directory"]
+        );
+        assert_eq!(
+            MirrorState::new(file).etag_of(&TreePath::require("a.md").unwrap()),
+            Some("etag".to_owned())
+        );
     }
 
     #[test]
@@ -1234,17 +1323,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mirror_states_entries_map_has_exactly_two_write_seams_record_confirmed_and_invalidate() {
+    fn mirror_states_entries_map_has_exactly_three_write_seams() {
         let source = fs::read_to_string(source_root().join("mirror_state.rs")).unwrap();
         let source = production(&source);
-        let record = body(&source, "record_confirmed");
-        let invalidate = body(&source, "invalidate");
+        let seams =
+            ["record_confirmed", "invalidate", "invalidate_where"].map(|name| body(&source, name));
         let sites = mutations(&source);
-        assert_eq!(sites.len(), 2);
+        assert_eq!(sites.len(), 3);
         assert!(
             sites
                 .iter()
-                .all(|site| record.contains(site) || invalidate.contains(site))
+                .all(|site| seams.iter().any(|seam| seam.contains(site)))
         );
         assert!(source.contains("entries: Mutex<IndexMap<TreePath, String>>"));
         assert!(!source.contains("pub entries:"));

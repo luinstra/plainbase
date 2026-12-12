@@ -665,24 +665,40 @@ impl LocalContentStore {
 
     /// Git must stage retained raw names, otherwise its path and path-keyed citations can name a phantom file.
     /// Kept off the content-store port: staging Git paths over the served directory is a local-filesystem
-    /// concern, so history wiring binds to this concrete adapter.
+    /// concern, so local history wiring binds to this concrete adapter. Object mode stages through
+    /// `ObjectContentStore::repo_relative_path`, which builds on [`Self::resolve_repo_relative_path_or`].
     pub fn resolve_repo_relative_path(&self, path: &TreePath) -> String {
+        self.resolve_repo_relative_path_or(path, |_, _| None)
+    }
+
+    /// Like [`Self::resolve_repo_relative_path`], but asks `unseen` to spell each segment the last
+    /// scan has not seen before falling back to NFC. It walks from the root and passes `unseen`
+    /// the raw path resolved so far for the segment's parent, empty at the root.
+    pub fn resolve_repo_relative_path_or(
+        &self,
+        path: &TreePath,
+        unseen: impl Fn(&str, &TreePath) -> Option<String>,
+    ) -> String {
         let snap = self.current_snapshot();
-        let mut segments = Vec::new();
-        let mut current = Some(path.clone());
-        while let Some(path) = current {
-            segments.push(
-                snap.files
-                    .get(&path)
-                    .map(|file| file.raw_name.clone())
-                    .or_else(|| snap.dir_raw_names.get(&path).cloned())
-                    .unwrap_or_else(|| path.name().to_owned()),
-            );
-            current = path.parent();
+        let mut paths: Vec<_> =
+            std::iter::successors(Some(path.clone()), TreePath::parent).collect();
+        paths.reverse();
+        let mut resolved = String::new();
+        for path in &paths {
+            let segment = snap
+                .files
+                .get(path)
+                .map(|file| file.raw_name.clone())
+                .or_else(|| snap.dir_raw_names.get(path).cloned())
+                .or_else(|| unseen(&resolved, path))
+                .unwrap_or_else(|| path.name().to_owned());
+            if !resolved.is_empty() {
+                resolved.push('/');
+            }
+            resolved.push_str(&segment);
         }
-        segments.reverse();
-        // shortcut: externally added decomposed parents use NFC until the next scan, revisit if staging needs live resolution.
-        segments.join("/")
+        // shortcut: segments neither the last scan nor `unseen` spells resolve to NFC; revisit if local staging needs live resolution.
+        resolved
     }
 }
 

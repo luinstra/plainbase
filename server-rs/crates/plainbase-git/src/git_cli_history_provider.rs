@@ -26,8 +26,9 @@ use crate::{GitExecutor, GitPlumbing, GitRepoLocks, GitResult, native_root_guard
 /// The repo-relative path to STAGE in git for a [`TreePath`]: raw-on-disk-name-preserving, so a non-NFC on-disk file
 /// is committed at its real path, not the NFC phantom `path.value()`. Injected as a function (loose coupling, like the
 /// maintenance hook) so the provider never depends on a whole store; production wires the local store's
-/// `resolve_repo_relative_path`, because staging git paths is a local-filesystem concern the content-store port does
-/// not carry. It is fallible because object history resolves through callbacks that are armed after construction.
+/// `resolve_repo_relative_path`, or in object mode `ObjectContentStore::repo_relative_path`, because staging git paths
+/// is a mirror-filesystem concern the content-store port does not carry. It is fallible because object history
+/// resolves through callbacks that are armed after construction.
 pub type RepoPathResolver = Arc<dyn Fn(&TreePath) -> Result<String, RepoPathError> + Send + Sync>;
 
 /// The auto-maintenance dispatcher a real commit runs. Its failure or panic is logged and never fails the save.

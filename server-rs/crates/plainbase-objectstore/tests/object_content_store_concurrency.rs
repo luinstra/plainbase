@@ -19,7 +19,9 @@ use plainbase_domain::root::ObjectManifestProvider;
 use plainbase_domain::service::CitationFactory;
 use plainbase_objectstore::{FETCH_BYTE_BUDGET, ObjectFuture, ObjectIo, ObjectWatchHandle};
 use support::fake_object_store::Latch;
-use support::hybrid_fixture::{HybridFixture, HybridFixtureOptions};
+use support::hybrid_fixture::{
+    CAFE_DECOMPOSED, HybridFixture, HybridFixtureOptions, keeps_nfc_twins_apart, sorted_names,
+};
 
 const SECOND: Duration = Duration::from_secs(1);
 const FIVE_SECONDS: Duration = Duration::from_secs(5);
@@ -60,18 +62,24 @@ fn hybrid_content_store_trait_uses_the_configured_poll_and_shared_manifest() {
         }))
         .unwrap();
     let changed = events.recv_timeout(FIVE_SECONDS);
+    let restored = events.recv_timeout(FIVE_SECONDS);
     watch.close().unwrap();
     assert_eq!(changed.unwrap(), clean);
+    // A dirty page with no mirror file has no local bytes to protect, so the poll restores it.
+    assert_eq!(restored.unwrap(), dirty);
     assert!(events.try_recv().is_err());
 
     let manifest = manifests.latest_manifest().unwrap();
     assert_eq!(manifest.listed, [clean.clone(), dirty.clone()].into());
-    assert!(!store.scan().unwrap().complete);
+    assert!(store.scan().unwrap().complete);
     assert_eq!(
         store.read_classified(&clean).unwrap(),
         StoreRead::Bytes(b"bucket".to_vec())
     );
-    assert_eq!(store.read_classified(&dirty).unwrap(), StoreRead::NoBytes);
+    assert_eq!(
+        store.read_classified(&dirty).unwrap(),
+        StoreRead::Bytes(b"pending".to_vec())
+    );
     assert_eq!(
         store
             .compare_and_swap_write(&clean, &hash(b"bucket"), b"edited", &hash)
@@ -171,11 +179,8 @@ fn a_failed_mirror_write_leaves_the_key_unconfirmed_and_polling_applies_other_ke
     let hybrid = HybridFixture::default();
     let ok = path("poll-ok.md");
     let failing = path("poll-failing.md");
-    hybrid.mirror.write_mirror(&ok, b"ok-old").unwrap();
-    hybrid
-        .mirror
-        .write_mirror(&failing, b"failing-old")
-        .unwrap();
+    hybrid.write_mirror_file(&ok, b"ok-old").unwrap();
+    hybrid.write_mirror_file(&failing, b"failing-old").unwrap();
     hybrid.mirror.scan().unwrap();
     hybrid.fake.seed(&ok.value(), b"ok-new");
     hybrid.fake.seed(&failing.value(), b"failing-new");
@@ -672,6 +677,69 @@ fn sixteen_changes_fold_to_one_overflow_callback() {
         })
         .unwrap();
     assert_eq!(events, [<dyn ContentStore>::overflow()]);
+}
+
+#[test]
+fn a_save_between_a_poll_apply_and_its_scan_leaves_one_spelling_and_no_stale_base() {
+    let hybrid = HybridFixture::default();
+    if !keeps_nfc_twins_apart(hybrid.temp.path()) {
+        return;
+    }
+    hybrid.hydrate(false).unwrap();
+    // A full-budget declaration gives the folder's key a chunk of its own, applied before z.md.
+    hybrid.fake.set_declared_size_of(|key, size| {
+        Some(if key == "cafe\u{301}/a.md" {
+            FETCH_BYTE_BUDGET
+        } else {
+            size
+        })
+    });
+    hybrid.fake.seed("cafe\u{301}/a.md", b"v1");
+    hybrid.fake.seed("z.md", b"z");
+    let held = Arc::new(HeldRequest::default());
+    hybrid.fake.set_before_get({
+        let held = Arc::clone(&held);
+        move |key| {
+            if key == "z.md" {
+                held.future()
+            } else {
+                Box::pin(ready(Ok(())))
+            }
+        }
+    });
+    let page = path("caf\u{e9}/a.md");
+
+    thread::scope(|scope| {
+        let poll = scope.spawn(|| hybrid.poll_once(|_| Ok(())).unwrap());
+        let entered = held.entered.wait(FIVE_SECONDS);
+        let first = hybrid
+            .store
+            .compare_and_swap_write(&page, &hash(b"v1"), b"v2", &hash);
+        held.release();
+        assert!(entered);
+        poll.join().unwrap();
+        assert_eq!(
+            first,
+            CasResult::Written {
+                new_hash: hash(b"v2")
+            }
+        );
+    });
+
+    assert_eq!(sorted_names(&hybrid.mirror_root), [CAFE_DECOMPOSED, "z.md"]);
+    let scan = hybrid.store.scan().unwrap();
+    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
+    let second = hybrid
+        .store
+        .compare_and_swap_write(&page, &hash(b"v1"), b"v3", &hash);
+    assert!(
+        matches!(&second, CasResult::Mismatch { current_hash: Some(current), .. } if *current == hash(b"v2")),
+        "{second:?}"
+    );
+    assert_eq!(
+        hybrid.fake.current_bytes("cafe\u{301}/a.md").as_deref(),
+        Some(b"v2".as_slice())
+    );
 }
 
 #[derive(Default)]
