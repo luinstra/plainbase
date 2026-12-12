@@ -831,17 +831,40 @@ impl<C: ObjectStoreClient + ?Sized> ObjectContentStore<C> {
     }
 
     /// The mirror-relative path Git stages for `path`: the last scan's raw names where it saw
-    /// them, otherwise the key's spelling. A page written before the scan catches up then stages
-    /// where its mirror write landed, and paths the scan has seen keep their history.
+    /// them, otherwise the name the mirror's directory entry holds, or the key's spelling when
+    /// none matches. A page written before the scan catches up then stages where its mirror write
+    /// landed, even if the listing has since respelled its folder, and paths the scan has seen
+    /// keep their history.
     pub fn repo_relative_path(&self, path: &TreePath) -> String {
-        self.staged_spelling(path, &self.key_of(path))
+        let key = self.key_of(path);
+        // Dot paths are never bucket keys and the server spells them; reading their folders
+        // here would cost discussion boot one read of the discussions folder per discussion.
+        if path
+            .segments()
+            .iter()
+            .any(|segment| segment.starts_with('.'))
+        {
+            return self.staged_spelling(path, &key);
+        }
+        let spelled: Vec<&str> = self.raw_of(&key).split('/').collect();
+        let mirror_files = self.mirror_files();
+        self.shared
+            .mirror
+            .resolve_repo_relative_path_or(path, |parent, unseen| {
+                let wanted = *spelled.get(unseen.segments().len() - 1)?;
+                Some(
+                    mirror_files
+                        .stored_spelling(parent, wanted)
+                        .unwrap_or_else(|| wanted.to_owned()),
+                )
+            })
     }
 
     fn staged_spelling(&self, path: &TreePath, key: &str) -> String {
         let spelled: Vec<&str> = self.raw_of(key).split('/').collect();
         self.shared
             .mirror
-            .resolve_repo_relative_path_or(path, |unseen| {
+            .resolve_repo_relative_path_or(path, |_, unseen| {
                 spelled
                     .get(unseen.segments().len() - 1)
                     .map(|segment| (*segment).to_owned())
@@ -2752,6 +2775,34 @@ pub(crate) mod tests {
         fs::remove_file(&file).unwrap();
         fs::create_dir(&file).unwrap();
         assert!(!store.scan().unwrap().complete);
+    }
+
+    #[test]
+    fn git_stages_the_spelling_a_write_applied_after_the_listing_drops_its_folder() {
+        let (_temp, store) = mirror_store();
+        store
+            .mirror_files()
+            .write_raw("cafe\u{301}/new.md", b"new")
+            .unwrap();
+        publish_list(&store, &[("other.md", "e")]);
+
+        assert_eq!(
+            store.repo_relative_path(&TreePath::require("caf\u{e9}/new.md").unwrap()),
+            "cafe\u{301}/new.md"
+        );
+    }
+
+    #[test]
+    fn git_staging_keeps_the_key_spelling_for_a_dot_path() {
+        let (_temp, store) = mirror_store();
+        let folder = store.shared.mirror_root.join(".plainbase/cafe\u{301}");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("x.md"), b"x").unwrap();
+
+        assert_eq!(
+            store.repo_relative_path(&TreePath::require(".plainbase/caf\u{e9}/x.md").unwrap()),
+            ".plainbase/caf\u{e9}/x.md"
+        );
     }
 
     struct RestorePermissions<'a>(&'a Path, fs::Permissions);

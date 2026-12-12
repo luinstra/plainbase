@@ -252,6 +252,38 @@ impl<'a> ObjectMirrorFiles<'a> {
         regular
     }
 
+    /// The name the mirror's directory entry in `parent` holds for `wanted`: `wanted` itself when
+    /// present, else the smallest equivalent spelling. Matches names only, so a folding volume
+    /// still reports the stored name. None for no match, a linked parent or a failed read.
+    #[must_use]
+    pub fn stored_spelling(&self, parent: &str, wanted: &str) -> Option<String> {
+        let relative = if parent.is_empty() {
+            wanted.to_owned()
+        } else {
+            format!("{parent}/{wanted}")
+        };
+        if self.has_linked_parent(&relative) {
+            return None;
+        }
+        let normalized = Nfc::normalize(wanted);
+        let mut found: Option<String> = None;
+        for entry in fs::read_dir(self.root.join(parent)).ok()? {
+            let name = entry.ok()?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name == wanted {
+                return Some(name.to_owned());
+            }
+            if Nfc::normalize(name) == normalized
+                && found
+                    .as_deref()
+                    .is_none_or(|smallest| RawByteOrder::compare(name, smallest).is_lt())
+            {
+                found = Some(name.to_owned());
+            }
+        }
+        found
+    }
+
     fn has_linked_parent(&self, raw_relative: &str) -> bool {
         self.linked_parent(raw_relative).is_some()
     }
