@@ -41,8 +41,8 @@
   the page in the reading view.
 - **Object-store polling removes every equivalent stale spelling of a file it applies.** It never
   adds a second spelling of a folder, or a file beside an equivalent folder, and warns instead.
-- **On Linux, a folder the bucket respelled needs a restart for as long as its old mirror folder
-  survives.** The poll prunes the old folder once the bucket holds none of its files, and the next
+- **On filesystems that keep NFC and NFD names apart, a folder the bucket respelled needs a restart
+  for as long as its old mirror folder survives.** The poll prunes the old folder once the bucket holds none of its files, and the next
   poll fetches the new spelling. Until then, pages there keep their previous bytes, saves and
   creates there fail with a retryable error before reaching the bucket, and search keeps pages
   deleted from the bucket anywhere in that root. A create before the first poll that lists the new

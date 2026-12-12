@@ -911,7 +911,7 @@ does not bypass them.
 
 <a id="respelled-folders-on-linux"></a>
 
-**Respelled folders on Linux.** When the bucket respells a folder that the mirror already holds, a
+**Respelled folders on filesystems that keep NFC and NFD names apart.** When the bucket respells a folder that the mirror already holds, a
 running server keeps the old mirror spelling, because a second spelling beside it would be a twin.
 Meanwhile, pages there keep their previous bytes, and pages the bucket adds under the new spelling
 stay unavailable: the poll skips them every cycle, with one warning per blocking mirror entry. Once
@@ -928,8 +928,10 @@ respells a page's file name instead, the next poll fetches the new name and remo
 Until that poll and its scan succeed, saves of the page fail with a retryable error before reaching
 the bucket. A page with an unconfirmed change keeps its old name, and its saves fail, until the next
 start, which replaces it with the bucket's copy. On volumes that fold the two spellings into one
-name, such as macOS APFS, none of this applies: a respelled folder keeps its old on-disk name for
-good, and each save of a page under it costs one extra bucket read.
+name, such as macOS APFS or a Linux ZFS dataset with `normalization=formD`, none of this applies: a
+respelled folder keeps its old on-disk name for good, and each save of a page under it costs one
+extra bucket read. On HFS+, which reads every name back decomposed, a save of a page whose bucket
+key has a composed non-ASCII character, such as a composed `é`, costs one extra bucket read too.
 
 **Strict-hydrate boot-loop escape hatch.** On the restore path specifically (a bundle-restore/reconcile is
 owed), hydrate runs *strict*: any bucket-fetch or mirror-write failure for a SINGLE key aborts the boot
@@ -1054,8 +1056,10 @@ There is no on-demand forced-hydrate admin action today. Restore recipes reflect
   (`rclone copy backup/ <remote>:<bucket>/<prefix>` or `aws s3 sync backup/ s3://<bucket>/<prefix>/
   --endpoint-url <endpoint>`), then EITHER **restart the server** (boot `hydrate()` pulls the restored
   keys) OR **wait up to `PLAINBASE_S3_POLL_SECONDS`** for the background poll to fetch the changed keys.
-  On Linux, a restore that respells a folder the mirror already holds needs the restart (see
-  **Respelled folders on Linux**).
+  On filesystems that keep NFC and NFD names apart, a restore that respells a folder the mirror
+  already holds needs the restart (see **Respelled folders on filesystems that keep NFC and NFD
+  names apart**). Each mirror write reads its whole folder, so restoring many files into one very
+  large folder reads that folder at least once per file.
   Do NOT expect `rescan` to surface the restored content. _Rehearsed for real: 2026-09-19 against
   Cloudflare R2 in an isolated two-page test prefix. The restored page 404'd before the copy,
   `rescan` answered 200 while the page stayed 404 (proving rescan never reads the bucket), and a
