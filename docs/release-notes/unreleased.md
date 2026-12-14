@@ -58,9 +58,9 @@
   focus the handle there and use the arrow keys, Home and End, to set a width from 224 to 480px. The
   width is kept on the device across reloads and restarts. Long page and folder titles no longer end
   in an ellipsis: the sidebar scrolls sideways to show them.
-- **The header search stays centered and at most 480px wide.** Below 1280px it no longer stretches
-  across the header or jumps at that width, and the logo and header buttons keep their full size. On
-  a narrow window it moves off center and then shrinks.
+- **The header search keeps its 480px cap as the window narrows.** Below 1280px it no longer
+  stretches across the header or jumps at that width, and the logo and header buttons keep their
+  full size. It stays centered until the window gets narrow, then moves off center and shrinks.
 - **Mermaid diagrams no longer show their source while they load.** The source stays hidden until the
   diagram appears. If a diagram takes longer than about 3 seconds, its source is shown until the
   diagram replaces it. A diagram that fails to render still shows its source with a notice.

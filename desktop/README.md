@@ -110,6 +110,8 @@ development run at a live `~/.plainbase` or a live server's port.
 - A crash, a force quit or a signal other than SIGTERM, SIGINT and SIGHUP, such as
   `kill -9 <app pid>`, leaves a server the app started running. The next launch attaches to it and
   never stops it.
+- If a server the app started exits on its own after it is ready, the window is not told and no
+  server restarts: its pages stop loading until you quit and relaunch.
 - Quitting waits as long as a started server takes to stop; a second Cmd+Q, Ctrl+C or `kill` does
   not cut that short, only a force quit or `kill -9` does.
 - A termination signal while the first-run folder picker is open may take effect only once the

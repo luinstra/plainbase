@@ -1,6 +1,6 @@
 //! Local-mode decisions: where the server is, whether it is Plainbase, what the window may load, the
-//! first-run configuration, and the life of the server the app starts. Only std and plainbase-config,
-//! so none of it needs the Tauri runtime.
+//! first-run configuration, and the life of the server the app starts. None of it needs the Tauri
+//! runtime.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
