@@ -162,7 +162,8 @@ function Editor({
   const dirty = buffer !== savedBuffer;
 
   const [outcome, setOutcome] = useState<SaveOutcome | null>(null);
-  // Held here so Discard waits for a running save-as-new; discarding would unmount its banner mid-request.
+  // Locks the draft while save-as-new runs: an edit then is not in the created page, and recovering at the same URL
+  // remounts this editor with the created page's id.
   const [savingAsNew, setSavingAsNew] = useState(false);
   // Keeping the source mounted preserves its selection and undo while Preview covers it.
   const [showPreview, setShowPreview] = useState(false);
@@ -363,28 +364,29 @@ function Editor({
           </div>
         </div>
 
-        <MetaForm key={metadataReset} buffer={buffer} onChange={commitBuffer} focusProperty={property} onDraftChange={setMetadataDraft} />
+        <div inert={savingAsNew}>
+          <MetaForm key={metadataReset} buffer={buffer} onChange={commitBuffer} focusProperty={property} onDraftChange={setMetadataDraft} />
+        </div>
 
         {!editable && <UneditableBanner />}
         {outcome?.kind === "conflict" && <ConflictBanner conflict={outcome.conflict} />}
         {/* The narrowed outcome is a SUPERSET of the prop's {field, message} — legal only because TS
             skips excess-property checks on non-literal args; don't assume the prop type is exact. */}
         {outcome?.kind === "refusal" && <RefusalBanner refusal={outcome} />}
-        {outcome?.kind === "deleted" && <DeletedBanner buffer={buffer} root={root} initialPath={initialPath} saving={savingAsNew} setSaving={setSavingAsNew}
-          liveBuffer={() => { flushMetadata(); return bufferRef.current; }} />}
+        {outcome?.kind === "deleted" && <DeletedBanner buffer={buffer} root={root} initialPath={initialPath} saving={savingAsNew} setSaving={setSavingAsNew} />}
         {outcome?.kind === "notice" && (
           <p className="text-sm text-muted" data-pb-editor-notice>
             {outcome.message}
           </p>
         )}
 
-        <EditorToolbar view={editorView} disabled={showPreview} />
+        <EditorToolbar view={editorView} disabled={showPreview || savingAsNew} />
         <p className="pb-editor-link-status text-xs text-muted" role="status" aria-label="Link checks" aria-live="polite">{linkStatus}</p>
 
         {/* The CodeMirror region is the positioning context for the preview overlay: CM stays mounted
             (preserving cursor/scroll/undo) and the preview, when shown, covers it with an opaque surface. */}
         <div className="relative min-h-0 flex-1">
-          <div inert={showPreview}><CodeMirrorEditor value={body} onChange={recombineBody} onViewChange={setEditorView} /></div>
+          <div inert={showPreview || savingAsNew}><CodeMirrorEditor value={body} onChange={recombineBody} onViewChange={setEditorView} /></div>
           {showPreview && (
             <div className="absolute inset-0 overflow-y-auto rounded-md bg-surface" data-pb-preview>
               {previewCurrent ? <Prose html={preview.data.html} /> : <p className="text-sm text-muted">{preview.isError && buffer === debounced ? "Preview unavailable. Your draft is kept." : buffer.length ? "Preparing preview…" : "Your page is empty."}</p>}
@@ -556,8 +558,8 @@ async function sha256Hex(text: string): Promise<string | null> {
 const stripHashPrefix = (hash: string): string => (hash.startsWith("sha256:") ? hash.slice("sha256:".length) : hash);
 
 /** page_deleted — no rebase target; offer "save as new page" prefilled with the buffer (no dead-end, D-5). */
-function DeletedBanner({ buffer, root, initialPath, saving, setSaving, liveBuffer }: {
-  buffer: string; root: string; initialPath: string; saving: boolean; setSaving: (saving: boolean) => void; liveBuffer: () => string;
+function DeletedBanner({ buffer, root, initialPath, saving, setSaving }: {
+  buffer: string; root: string; initialPath: string; saving: boolean; setSaving: (saving: boolean) => void;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -598,9 +600,9 @@ function DeletedBanner({ buffer, root, initialPath, saving, setSaving, liveBuffe
       }
       // After the reader left this editor, an unguarded navigation would drop whatever they edit now.
       if (!alive.current) return;
-      // The submitted draft now lives in the created page, so the marker skips only this editor's question (a pending
-      // New page create still holds the navigation). Edits made during the request are not in it, so they get asked about.
-      await router.navigate({ to: result.created.url, state: { pbSkipLeaveGuard: liveBuffer() === buffer } });
+      // The draft, locked while the request ran, now lives in the created page, so the marker skips only this editor's
+      // question; a pending New page create still holds the navigation.
+      await router.navigate({ to: result.created.url, state: { pbSkipLeaveGuard: true } });
       return;
     }
     if (result.kind === "degraded") {

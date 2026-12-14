@@ -155,6 +155,49 @@ test("a concurrent edit shows the content_changed conflict and keeps the buffer"
   await expect(page.locator("[data-pb-selection-surface]")).toContainText("out-of-band landed.");
 });
 
+test("save as new locks the draft and its properties while it creates the page", async ({ page }) => {
+  await gotoExpectStatus(page, `${PAGE}?mode=edit`);
+  const content = page.locator("[data-pb-codemirror] .cm-content");
+  await content.click();
+  await page.keyboard.press("End");
+  await content.pressSequentially("\n\nrecovered draft");
+  await page.route((url) => url.pathname.startsWith("/api/v1/pages/"), (route) => route.request().method() === "PUT"
+    ? route.fulfill({ status: 409, json: { error: { code: "conflict", reason: "page_deleted", message: "gone", current_content: null, current_hash: null, current_path: null } } })
+    : route.fallback());
+  let release!: () => void;
+  const held = new Promise<void>((done) => { release = done; });
+  let posts = 0;
+  await page.route("**/api/v1/pages", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts++;
+    await held;
+    await route.abort();
+  });
+
+  // Open Owner, then save and recover from the keyboard: a pointer press elsewhere would close it.
+  await page.locator("[data-pb-meta-form] summary").filter({ hasText: "Owner" }).click();
+  const owner = page.locator("[data-pb-field-owner]");
+  await expect(owner).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+s");
+  const recover = page.locator("[data-pb-save-as-new]");
+  await expect(recover).toBeVisible();
+  await recover.focus();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => posts).toBe(1);
+  await expect(recover).toBeDisabled();
+
+  const ownerBefore = await owner.inputValue();
+  await owner.click({ force: true });
+  await page.keyboard.type("lost owner");
+  await expect.soft(owner).toHaveValue(ownerBefore);
+  const draft = await content.innerText();
+  await content.click({ force: true });
+  await page.keyboard.type("lost draft");
+  expect.soft(await content.innerText()).toBe(draft);
+  await expect.soft(page.locator("[data-pb-fmt-bold]")).toBeDisabled();
+  release();
+});
+
 test("a dirty editor asks before the page unloads, and a saved one does not", async ({ page }) => {
   await gotoExpectStatus(page, `${PAGE}?mode=edit`);
   const content = page.locator("[data-pb-codemirror] .cm-content");
