@@ -294,7 +294,6 @@ async fn capture_extraction(
     let router = plainbase_module(
         state.clone(),
         EmbeddedFrontend::embedded(),
-        None,
         CancellationToken::new(),
     )?
     .into_router(admission.clone(), READ_TIMEOUT);
@@ -350,7 +349,6 @@ mod rust_only {
             let router = plainbase_module(
                 state,
                 EmbeddedFrontend::embedded(),
-                None,
                 CancellationToken::new(),
             )?
             .into_router(opened_admission()?, READ_TIMEOUT);

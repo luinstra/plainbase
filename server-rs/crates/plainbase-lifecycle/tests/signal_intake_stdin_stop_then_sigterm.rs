@@ -8,7 +8,7 @@ use plainbase_lifecycle::{SignalIntake, StopCause, StopLatch, TerminationSignal}
 use signal_hook::consts::SIGTERM;
 use signal_hook::low_level::raise;
 
-/// A desktop host closing stdin stops the server first, and a SIGTERM during that teardown still sets the exit status.
+/// A non-signal stop wins the latch first, and a SIGTERM during that teardown still sets the exit status.
 #[test]
 fn a_stdin_stop_wins_the_latch_and_sigterm_still_reads_as_the_first_signal() {
     let boot_runs = Arc::new(AtomicUsize::new(0));

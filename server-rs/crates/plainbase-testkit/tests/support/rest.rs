@@ -256,7 +256,7 @@ pub fn rest_client(router: Router) -> Result<Router, BoxError> {
             io::Error::other("REST fixture admission closed before mounting routes").into(),
         );
     }
-    Ok(apply_layers(router, None, admission, None, READ_TIMEOUT)
+    Ok(apply_layers(router, admission, None, READ_TIMEOUT)
         .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST))))
 }
 

@@ -145,7 +145,6 @@ fn raw_http_login_refuses_invalid_media_types_without_authentication_work() -> R
             let server = HttpServer::new(
                 parts.seal(),
                 EmbeddedFrontend::embedded(),
-                None,
                 owner.failure_sink(),
                 Arc::default(),
                 Default::default(),

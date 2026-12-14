@@ -132,9 +132,7 @@ impl ErrorCodes {
     pub const INVALID_CREATE_CONTENT: &str = "invalid_create_content";
     /// 409: rebase target is not CONFLICTED; distinct from not_pending.
     pub const NOT_CONFLICTED: &str = "not_conflicted";
-    /// 421: managed desktop request lacks exactly the actual bound Host authority.
-    pub const MANAGED_HOST_REFUSED: &str = "managed_host_refused";
-    /// 503: admission waits for durable promotion and retirement of the reviewed pending launch.
+    /// 503: admission is not open yet because the server has not finished starting.
     pub const SERVER_STARTING: &str = "server_starting";
 }
 
@@ -289,7 +287,6 @@ mod tests {
             ("LOCAL_PROTOCOL_INVALID", "local_protocol_invalid"),
             ("LOCAL_CAPABILITY_REFUSED", "local_capability_refused"),
             ("LOCAL_CONTENT_UNSUPPORTED", "local_content_unsupported"),
-            ("MANAGED_HOST_REFUSED", "managed_host_refused"),
             ("SERVER_STARTING", "server_starting"),
         ];
 

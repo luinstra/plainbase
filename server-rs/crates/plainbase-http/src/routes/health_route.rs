@@ -42,15 +42,14 @@ pub struct RootHealth {
     pub limbo: usize,
 }
 
-/// Register the unauthenticated liveness probe. Its optional instance identity is public evidence, not a credential.
-pub fn health_route(instance_id: Option<&str>) -> Router<RouteState> {
-    let instance_id = instance_id.map(str::to_owned);
+/// Register the unauthenticated liveness probe.
+pub fn health_route() -> Router<RouteState> {
     Router::new().route(
         &format!("/{}", ServerTopLevel::HEALTHZ),
         any(method_not_allowed)
             .get(
-                move |State(state): State<RouteState>, request: Request| async move {
-                    read_health(state.inputs(), &request, instance_id.as_deref())
+                |State(state): State<RouteState>, request: Request| async move {
+                    read_health(state.inputs(), &request)
                 },
             )
             .head(method_not_allowed),
@@ -61,14 +60,10 @@ async fn method_not_allowed() -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
 }
 
-fn read_health(inputs: &RouteInputs, request: &Request, instance_id: Option<&str>) -> Response {
+fn read_health(inputs: &RouteInputs, request: &Request) -> Response {
     let method = request.method();
     let uri = page_request_uri(request);
-    let instance_id = match instance_id.map(HeaderValue::from_str).transpose() {
-        Ok(instance_id) => instance_id,
-        Err(error) => return respond_unhandled_route_error(method, uri, &error),
-    };
-    let mut response = match accepts_json(request.headers().get(header::ACCEPT)) {
+    match accepts_json(request.headers().get(header::ACCEPT)) {
         Ok(true) => respond_rest(method, StatusCode::OK, &health_status(inputs))
             .unwrap_or_else(|error| respond_unhandled_route_error(method, uri, &error)),
         Ok(false) => StatusCode::NOT_ACCEPTABLE.into_response(),
@@ -81,13 +76,7 @@ fn read_health(inputs: &RouteInputs, request: &Request, instance_id: Option<&str
                 "Malformed percent-encoding in request path",
             )
         }
-    };
-    if let Some(instance_id) = instance_id {
-        response
-            .headers_mut()
-            .append("x-plainbase-instance", instance_id);
     }
-    response
 }
 
 fn health_status(inputs: &RouteInputs) -> HealthStatus {

@@ -109,7 +109,7 @@ fn main_argv_acceptance_matches_fixture() {
         "/tests/fixtures/main/arguments.json"
     )))
     .unwrap();
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 9);
     let (_fixture, base) = paths_fixture();
     let mut mismatches = Vec::new();
     for case in cases {
@@ -191,9 +191,7 @@ fn top_level_help_aliases_share_public_usage_without_state() {
     for option in ["--version", "--help"] {
         assert!(help.contains(option), "{option}: {help}");
     }
-    for private in ["desktop-serve", "s3-smoke"] {
-        assert!(!help.contains(private), "{private}: {help}");
-    }
+    assert!(!help.contains("s3-smoke"), "{help}");
 }
 
 #[test]

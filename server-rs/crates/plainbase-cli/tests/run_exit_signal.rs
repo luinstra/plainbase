@@ -9,7 +9,7 @@ use signal_hook::consts::SIGTERM;
 use signal_hook::low_level::raise;
 
 #[test]
-fn desktop_eof_wins_the_latch_and_sigterm_during_drain_exits_143() -> io::Result<()> {
+fn non_signal_stop_wins_the_latch_and_sigterm_during_drain_exits_143() -> io::Result<()> {
     let intake = SignalIntake::start(&[TerminationSignal::Terminate], |_| {})?;
     let latch = Arc::new(StopLatch::default());
     intake.arm(Arc::clone(&latch));

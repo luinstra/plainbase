@@ -5,7 +5,6 @@ use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 use plainbase_http::{
     EngineFailureOwner, HttpFailure, HttpServer, HttpServerControl, HttpStartError,
-    ManagedHttpPolicy, RouteState,
 };
 use plainbase_lifecycle::CleanupDomain;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
@@ -13,28 +12,12 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
 use super::{
-    BoxError, ENTER, Engine, FINISH, HEALTH_OK, HELD, HOST, RELEASE, assert_uncoupled, caller,
-    endpoint, health_request, with_ordinary_services,
+    BoxError, ENTER, Engine, FINISH, HEALTH_OK, HELD, RELEASE, assert_uncoupled, caller, endpoint,
+    health_request, with_ordinary_services,
 };
 
 const DISPOSAL: &str = "late application disposal failure at ownership handoff";
 const POST_STOP: &str = "distinct post-engine stop failure";
-
-fn with_assemblies(
-    mut test: impl FnMut(RouteState, Option<Arc<ManagedHttpPolicy>>) -> Result<(), BoxError>,
-) -> Result<(), BoxError> {
-    with_ordinary_services(|state| {
-        for managed in [
-            None,
-            Some(Arc::new(ManagedHttpPolicy::new(
-                "coroutine-test-instance".into(),
-            ))),
-        ] {
-            test(state.clone(), managed)?;
-        }
-        Ok(())
-    })
-}
 
 fn join_caller(engine: &Engine) -> Result<mpsc::Receiver<Option<HttpFailure>>, BoxError> {
     let (waiting, waited) = mpsc::channel();
@@ -52,7 +35,7 @@ fn late_disposal_handoff(
     wait_before_stop: bool,
     distinct_stop_failure: bool,
 ) -> Result<(), BoxError> {
-    with_assemblies(|state, managed| {
+    with_ordinary_services(|state| {
         let control = HttpServerControl {
             after_engine_stop: distinct_stop_failure.then(|| {
                 Arc::new(|| Err(io::Error::other(POST_STOP).into()))
@@ -60,7 +43,7 @@ fn late_disposal_handoff(
             }),
             ..Default::default()
         };
-        let engine = Engine::new(state, managed, control)?;
+        let engine = Engine::new(state, control)?;
         let _client = engine.start_with_test_wire(EngineFailureOwner::Join)?;
         let (started, entered) = mpsc::channel();
         let (disposing, disposal_entered) = mpsc::channel();
@@ -148,7 +131,7 @@ fn a_distinct_startup_failure_does_not_hide_the_retained_application_failure_at_
 -> Result<(), BoxError> {
     const STARTUP: &str = "injected independent startup boundary failure";
     const APPLICATION: &str = "injected retained application failure";
-    with_assemblies(|state, managed| {
+    with_ordinary_services(|state| {
         let slot = Arc::new(OnceLock::<(Weak<HttpServer>, Handle)>::new());
         let post_bind = slot.clone();
         let control = HttpServerControl {
@@ -166,7 +149,7 @@ fn a_distinct_startup_failure_does_not_hide_the_retained_application_failure_at_
             })),
             ..Default::default()
         };
-        let engine = Engine::new(state, managed, control)?;
+        let engine = Engine::new(state, control)?;
         slot.set((
             Arc::downgrade(&engine.server),
             engine.runtime.handle().clone(),
@@ -190,15 +173,11 @@ fn a_distinct_startup_failure_does_not_hide_the_retained_application_failure_at_
 }
 
 #[test]
-fn uncaught_application_child_failure_reaches_the_owner_after_drain_in_both_assemblies()
--> Result<(), BoxError> {
+fn uncaught_application_child_failure_reaches_the_owner_after_drain() -> Result<(), BoxError> {
     const APPLICATION: &str = "injected uncaught application child failure";
-    with_assemblies(|state, managed| {
-        let engine = Engine::new(state.clone(), managed.clone(), HttpServerControl::default())?;
+    with_ordinary_services(|state| {
+        let engine = Engine::new(state.clone(), HttpServerControl::default())?;
         let mut client = engine.start_with_test_wire(EngineFailureOwner::Stop)?;
-        if let Some(policy) = &managed {
-            policy.bind(HOST, 8080)?;
-        }
         let receipt = engine
             .server
             .launch_application_child(|_| async { Err(APPLICATION.into()) })?;
@@ -228,9 +207,7 @@ fn uncaught_application_child_failure_reaches_the_owner_after_drain_in_both_asse
         );
 
         // A fresh engine in this process must not inherit the previous engine's failure.
-        let managed =
-            managed.map(|policy| Arc::new(ManagedHttpPolicy::new(policy.instance_id().into())));
-        let next = Engine::new(state, managed, HttpServerControl::default())?;
+        let next = Engine::new(state, HttpServerControl::default())?;
         let _client = next.start_with_test_wire(EngineFailureOwner::Stop)?;
         next.server.stop(&mut || {})?;
         assert!(next.report.is_clean());
@@ -239,10 +216,10 @@ fn uncaught_application_child_failure_reaches_the_owner_after_drain_in_both_asse
 }
 
 #[test]
-fn ordinary_application_child_cancellation_does_not_turn_drain_into_failure_in_either_assembly()
--> Result<(), BoxError> {
-    with_assemblies(|state, managed| {
-        let engine = Engine::new(state, managed, HttpServerControl::default())?;
+fn ordinary_application_child_cancellation_does_not_turn_drain_into_failure() -> Result<(), BoxError>
+{
+    with_ordinary_services(|state| {
+        let engine = Engine::new(state, HttpServerControl::default())?;
         let _client = engine.start_with_test_wire(EngineFailureOwner::Stop)?;
         let (started, entered) = mpsc::channel();
         let receipt = engine

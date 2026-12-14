@@ -1,4 +1,4 @@
-//! Send raw HTTP requests through the desktop wire fixture.
+//! Send raw HTTP requests over a loopback TCP connection.
 
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
@@ -14,19 +14,16 @@ static CONTENT_LENGTH: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// Sends headers even when the test withholds part of the body. Optional reads are bounded.
-pub fn desktop_http(
+pub fn send(
     port: u16,
     method: &str,
     path: &str,
-    headers: Option<&[&str]>,
+    headers: &[&str],
     body: &[u8],
     read_body: bool,
 ) -> io::Result<String> {
     let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let host = format!("Host: 127.0.0.1:{port}");
-    let defaults = [host.as_str()];
-    let headers = headers.unwrap_or(&defaults);
     let mut request = format!("{method} {path} HTTP/1.1\r\n");
     for header in headers {
         request.push_str(header);
@@ -55,11 +52,7 @@ pub fn desktop_http(
             break;
         }
     }
-    if read_body
-        || (method == "GET"
-            && path == "/healthz"
-            && compat::decode_to_string(&response).contains("200 OK"))
-    {
+    if read_body {
         let available = RESPONSE_LIMIT - response.len();
         let remaining = match CONTENT_LENGTH.captures(&response) {
             Some(capture) => compat::decode_to_string(&capture[1])

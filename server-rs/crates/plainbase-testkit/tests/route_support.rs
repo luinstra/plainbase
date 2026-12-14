@@ -128,7 +128,7 @@ async fn assert_wire_refusal(framing: &str, trailer: &[u8]) -> Result<(), TestEr
         .route("/probe", get(|| async { StatusCode::OK }));
     let admission = Arc::new(HttpAdmission::new());
     assert!(admission.arm()?);
-    let service = apply_layers(routes, None, admission, None, READ_TIMEOUT);
+    let service = apply_layers(routes, admission, None, READ_TIMEOUT);
     let (client, server) = tokio::io::duplex(4096);
     let deadline = HttpReadDeadline::default();
     tokio::spawn(async move {

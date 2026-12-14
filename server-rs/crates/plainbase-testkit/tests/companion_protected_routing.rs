@@ -76,11 +76,11 @@ pub fn login(port: u16, username: &str, password: &str, extra: &[String]) -> io:
         .into_iter()
         .chain(extra.iter().map(String::as_str))
         .collect();
-    raw_http::desktop_http(
+    raw_http::send(
         port,
         "POST",
         "/api/v1/login",
-        Some(&headers),
+        &headers,
         payload.as_bytes(),
         true,
     )
@@ -146,7 +146,6 @@ fn with_tcp(
     let server = HttpServer::new(
         parts.seal(),
         EmbeddedFrontend::embedded(),
-        None,
         owner.failure_sink(),
         Arc::default(),
         Default::default(),
@@ -223,7 +222,7 @@ fn request_status(
     ];
     fields.extend(headers);
     let fields: Vec<_> = fields.iter().map(String::as_str).collect();
-    let wire = raw_http::desktop_http(port, method, path, Some(&fields), body.as_bytes(), false)?;
+    let wire = raw_http::send(port, method, path, &fields, body.as_bytes(), false)?;
     Ok(WireResponse::parse(&wire)?.status)
 }
 
@@ -254,14 +253,8 @@ fn builtin_cookies_session_csrf_generation_origins_and_bearer_precedence_use_the
             let cookie = cookie_header(set_cookie);
             let csrf = primitive_content(logged.body.as_bytes(), &[], "csrf_token")?;
             let host = format!("Host: 127.0.0.1:{port}");
-            let session = raw_http::desktop_http(
-                port,
-                "GET",
-                "/api/v1/session",
-                Some(&[&host, &cookie]),
-                b"",
-                true,
-            )?;
+            let session =
+                raw_http::send(port, "GET", "/api/v1/session", &[&host, &cookie], b"", true)?;
             let session = WireResponse::parse(&session)?;
             assert_eq!(session.status, StatusCode::OK);
             assert!(session.body.contains("\"authenticated\":true"));

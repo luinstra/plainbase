@@ -121,7 +121,7 @@ impl Default for ServerRunControl {
             build_route_parts: Box::new(|build| build()),
             create_http_server: Box::new(|_, state, frontend, sink, latch, http| {
                 Ok(Arc::new(HttpServer::new(
-                    state, frontend, None, sink, latch, http,
+                    state, frontend, sink, latch, http,
                 )?))
             }),
             on_http_acquired: Box::new(|_| {}),

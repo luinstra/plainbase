@@ -12,9 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use indexmap::IndexMap;
-use plainbase_cli::cli::{
-    AdminCommand, AdoptCommand, PathsCommand, ReindexCommand, RootCommand, managed_config,
-};
+use plainbase_cli::cli::{AdminCommand, AdoptCommand, PathsCommand, ReindexCommand, RootCommand};
 use plainbase_cli::lifecycle::ServerRunControl;
 use plainbase_cli::runtime::ServerOpeners;
 use plainbase_cli::{exit_code, run_server};
@@ -380,12 +378,6 @@ fn partial_controls_orphan_sidecars_indeterminate_db_and_deleted_enrollment_cont
                 0,
                 "{case}"
             );
-            assert_eq!(admission_tree(&state)?, before, "{case}");
-
-            env.insert("PLAINBASE_HOST".into(), "127.0.0.1".into());
-            env.insert("PLAINBASE_PORT".into(), "0".into());
-            env.insert("PLAINBASE_AUTH_MODE".into(), "off".into());
-            managed_config(&InvocationInputs::new(env, base.into(), base.into())?)?;
             assert_eq!(admission_tree(&state)?, before, "{case}");
             Ok(())
         })?;

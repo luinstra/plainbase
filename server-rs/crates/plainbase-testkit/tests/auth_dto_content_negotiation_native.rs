@@ -101,7 +101,6 @@ fn native_setup_and_reset_reject_plain_media_then_consume_the_same_token_as_json
         let router = plainbase_module(
             state.clone(),
             EmbeddedFrontend::embedded(),
-            None,
             CancellationToken::new(),
         )?
         .into_router(admission, READ_TIMEOUT)

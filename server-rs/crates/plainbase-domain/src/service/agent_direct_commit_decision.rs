@@ -173,8 +173,7 @@ impl CommitGlob {
     /// `root` is the root the DECLARING config key names: [`RootName::PRIMARY`] for the main `globs` list, so an
     /// existing `globs` list keeps meaning exactly what it means today.
     // Invalid patterns fail configuration decoding. The command loader prints `<command>: <message>`
-    // and refuses to run. Wiring reparses only lists already accepted during decoding. The desktop
-    // serve command loads configuration outside that command loader.
+    // and refuses to run. Wiring reparses only lists already accepted during decoding.
     pub fn parse(raw: &str, root: RootName) -> Result<CommitGlob, CommitGlobError> {
         // Unlike `str::trim().is_empty()`, U+001C to U+001F count as whitespace and U+0085 does not.
         if compat::is_blank(raw) {

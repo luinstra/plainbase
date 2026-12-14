@@ -14,7 +14,7 @@ fn actual_ordinary_server_ready_notifies_once_with_bound_tcp_and_open_admission(
         ..Default::default()
     })?;
     let outcome = (|| -> Result<(), BoxError> {
-        let engine = Engine::new(parts.seal(), None, HttpServerControl::default())?;
+        let engine = Engine::new(parts.seal(), HttpServerControl::default())?;
         // The listener is published synchronously, so ordinary readiness can observe it directly.
         engine.start(0, EngineFailureOwner::Stop)?;
         let ready = engine
