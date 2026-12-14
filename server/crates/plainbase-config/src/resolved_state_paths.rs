@@ -146,6 +146,8 @@ mod tests {
                     std::process::id(),
                     NEXT.fetch_add(1, Ordering::Relaxed)
                 ));
+            // The target dir is absent in a fresh checkout whose CARGO_TARGET_DIR points elsewhere.
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::create_dir(&path).unwrap();
             Self(normalize_path(&path))
         }
