@@ -133,8 +133,8 @@ development run at a live `~/.plainbase` or a live server's port.
   remote that is not Plainbase and embeds cross-origin iframes has those frames opened in the
   browser.
 - Camera and microphone permission requests are denied.
-- Cmd+R, quitting and links that open a file discard unsaved editor changes without asking: the
-  window shows no leave-page prompt. Save first.
+- Cmd+R, quitting and any link that loads a whole new document, such as a file, discard unsaved
+  editor changes without asking: the window shows no leave-page prompt. Save first.
 - If DNS for a custom host changes between the app's lookup and `serve`'s own, the app stays on the
   starting page. There is no start-up timeout; quit and relaunch.
 - Downloads follow the server's own redirects.
