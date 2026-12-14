@@ -23,7 +23,7 @@ static MOD: LazyLock<Regex> =
 /// One production source file.
 #[derive(Debug)]
 pub struct SourceFile {
-    /// The path below `server-rs/crates`, `/`-separated, for example `plainbase-fs/src/local_content_store.rs`.
+    /// The path below `server/crates`, `/`-separated, for example `plainbase-fs/src/local_content_store.rs`.
     pub path: String,
     pub text: String,
 }
@@ -35,11 +35,11 @@ impl SourceFile {
     }
 }
 
-/// `server-rs/crates`.
+/// `server/crates`.
 pub fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .expect("the testkit crate sits in server-rs/crates")
+        .expect("the testkit crate sits in server/crates")
         .to_owned()
 }
 
@@ -47,7 +47,7 @@ pub fn crates_dir() -> PathBuf {
 pub fn production_files() -> Vec<SourceFile> {
     let crates = crates_dir();
     let mut paths = Vec::new();
-    for entry in fs::read_dir(&crates).expect("read server-rs/crates") {
+    for entry in fs::read_dir(&crates).expect("read server/crates") {
         let crate_dir = entry.expect("read a crate entry").path();
         if crate_dir
             .file_name()
@@ -67,7 +67,7 @@ pub fn production_files() -> Vec<SourceFile> {
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display())),
             path: path
                 .strip_prefix(&crates)
-                .expect("a source below server-rs/crates")
+                .expect("a source below server/crates")
                 .to_str()
                 .expect("a UTF-8 source path")
                 .to_owned(),

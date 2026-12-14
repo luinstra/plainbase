@@ -47,14 +47,14 @@ Read [workflow details](docs/agents/workflow.md) for scope, host capabilities an
 
 - The code-change floor is `mise run build`. It includes the frontend build and tests plus Cargo
   formatting, Clippy and workspace tests through `mise run rust`.
-- Changes under `server-rs/` also require `mise run rust:dist-check`.
+- Changes under `server/` also require `mise run rust:dist-check`.
 - Changes under `desktop/`, to `plainbase-config` or the path crates it depends on, or to
-  `server-rs/Cargo.toml` or `server-rs/rust-toolchain.toml` also require `mise run desktop:check` on
+  `server/Cargo.toml` or `server/rust-toolchain.toml` also require `mise run desktop:check` on
   Apple Silicon macOS; a dependency change in those crates' manifests also needs
   `cargo update --workspace` from `desktop/`. The desktop tests also exercise `serve` at run time
   (its `Responding at` startup line, plain log format and `/healthz` response), so changes there
   also need `mise run desktop:check`. `desktop/Cargo.toml` repeats the exact indexmap, rustix,
-  signal-hook, tempfile and toml_edit pins, so bumping one of those in server-rs needs the same
+  signal-hook, tempfile and toml_edit pins, so bumping one of those in `server/` needs the same
   edit in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`. CI catches desktop
   toolchain pin, version and lockfile drift and checks `desktop/deny.toml`, never a compile break.
 - In a nested worktree under `.worktrees/` or `.claude/worktrees/`, set `MISE_CEILING_PATHS` to that

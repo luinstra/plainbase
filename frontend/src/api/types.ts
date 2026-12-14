@@ -1,6 +1,6 @@
 /**
  * The server wire shapes mirrored client-side. Shared protocol owners live under
- * `server-rs/crates/plainbase-protocol/src/`; retained HTTP DTOs live in its `rest/` module.
+ * `server/crates/plainbase-protocol/src/`; retained HTTP DTOs live in its `rest/` module.
  * `error_dtos.rs`, `rest_dtos.rs`, `search_dtos.rs`, and `proposal_dtos.rs` (frozen shared shapes),
  * `rest/rest_dtos.rs`, `rest/proposal_dtos.rs`, and `rest/write_dtos.rs` (retained HTTP shapes),
  * plus HTTP `rest/preview_dtos.rs` (non-frozen), `rest/history_dtos.rs` (non-frozen), and `rest/auth_dtos.rs`
@@ -237,7 +237,7 @@ export interface ErrorEnvelope {
 
 /**
  * PB-SEARCH-1 §A2 wire shapes (frozen) — transcribed from the server DTO
- * (server-rs/crates/plainbase-protocol/src/search_dtos.rs). Present-null fields are typed `| null`.
+ * (server/crates/plainbase-protocol/src/search_dtos.rs). Present-null fields are typed `| null`.
  * The SPA consumes `url`/`heading_id`/`heading_text`/`heading_path`/`snippet`/`highlights`
  * verbatim — no client re-derivation (§A4).
  */
@@ -269,7 +269,7 @@ export interface SearchResponse {
 
 /**
  * PB-WRITE-1 wire shapes (frozen, §A4) — transcribed from the server DTOs
- * (server-rs/crates/plainbase-protocol/src/rest/write_dtos.rs). The variant 200/201 DTOs encode field ABSENCE as
+ * (server/crates/plainbase-protocol/src/rest/write_dtos.rs). The variant 200/201 DTOs encode field ABSENCE as
  * shape: a clean save has no `warning` key; only `WrittenButUnindexed` carries one. The hash is
  * SERVER-OWNED — `content_hash` is the next CAS token, echoed verbatim into `If-Match`, never
  * re-derived client-side. The 409/422/413 envelopes are richer than the bare `ErrorEnvelope`.
@@ -373,7 +373,7 @@ export interface PreviewResponse {
 /**
  * W5 history/diff read shapes (NON-FROZEN — server-as-authority; the shared wire golden pins the
  * transcription SYNC like every section here, so evolving a shape means touching fixture + twins
- * together; transcribed from server-rs/crates/plainbase-protocol/src/rest/history_dtos.rs). `git_enabled` lets the client tell
+ * together; transcribed from server/crates/plainbase-protocol/src/rest/history_dtos.rs). `git_enabled` lets the client tell
  * "Git off" (false) apart from "Git on, no commits yet" (true + empty `commits`). Timestamps are
  * ISO-8601 strings (the server's timestamp type never reaches the wire).
  */

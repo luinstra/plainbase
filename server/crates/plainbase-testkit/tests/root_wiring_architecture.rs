@@ -597,7 +597,7 @@ fn scanner_control_files_declared_by_a_gated_mod_are_not_production() {
     let gated = regex(r"(?m)^#\[cfg\(test\)\]\nmod (\w+);$");
     let crates = source_scan::crates_dir();
     let mut declared = Vec::new();
-    for entry in fs::read_dir(&crates).expect("read server-rs/crates") {
+    for entry in fs::read_dir(&crates).expect("read server/crates") {
         let crate_dir = entry.expect("read a crate entry").path();
         let lib = crate_dir.join("src/lib.rs");
         if !lib.is_file() {

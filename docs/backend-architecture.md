@@ -1,7 +1,7 @@
 # Backend architecture
 
-Plainbase 0.8 serves from the Rust workspace in [`server-rs/`](../server-rs/). Its
-[`Cargo.toml`](../server-rs/Cargo.toml) declares the crates under `crates/` as workspace members.
+Plainbase 0.8 serves from the Rust workspace in [`server/`](../server/). Its
+[`Cargo.toml`](../server/Cargo.toml) declares the crates under `crates/` as workspace members.
 
 - `plainbase-cli` runs the server and offline commands and assembles their dependencies.
 - `plainbase-config` loads environment and TOML settings and validates startup configuration.
@@ -46,11 +46,11 @@ The description was last reviewed on 2026-09-18, before that release. Its source
 | Published reads | `IndexBuilder.current` is the atomically published immutable `PageIndex`. It is a serving snapshot, not a transaction spanning the app DB, search DB and content source. |
 | History | Git and object-mode history bundles preserve optional commit history, which cannot be rebuilt from current content alone. They do not replace current content authority. See [Git ADR](decisions/0006-git-via-system-binary-not-jgit.md), [object-storage ADR](decisions/0010-object-storage-backend.md) and [operating guidance](operating-plainbase.md). |
 
-The authority split is implemented by [`PageIdentityService::resolve`](../server-rs/crates/plainbase-domain/src/service/page_identity_service.rs),
-the [`IdMapRepository`](../server-rs/crates/plainbase-domain/src/repository/id_map_repository.rs),
-the [identity schema](../server-rs/crates/plainbase-store/sql/IdMap.sq),
-[`SearchDb`](../server-rs/crates/plainbase-store/src/search/search_db.rs),
-and [`ObjectContentStore`](../server-rs/crates/plainbase-objectstore/src/object_content_store.rs).
+The authority split is implemented by [`PageIdentityService::resolve`](../server/crates/plainbase-domain/src/service/page_identity_service.rs),
+the [`IdMapRepository`](../server/crates/plainbase-domain/src/repository/id_map_repository.rs),
+the [identity schema](../server/crates/plainbase-store/sql/IdMap.sq),
+[`SearchDb`](../server/crates/plainbase-store/src/search/search_db.rs),
+and [`ObjectContentStore`](../server/crates/plainbase-objectstore/src/object_content_store.rs).
 See [ADR-0012](decisions/0012-per-root-page-identity.md) for rooted identity and retirement guarantees.
 
 ## Composition and ownership

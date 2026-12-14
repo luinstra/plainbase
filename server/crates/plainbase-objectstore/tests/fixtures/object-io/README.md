@@ -20,7 +20,7 @@ The localhost certificate and key are public test-only material. Regenerate both
 worktree root with OpenSSL:
 
 ```sh
-openssl req -x509 -newkey rsa:2048 -nodes -keyout server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-key.pem -out server-rs/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-cert.pem -days 36500 -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE
+openssl req -x509 -newkey rsa:2048 -nodes -keyout server/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-key.pem -out server/crates/plainbase-objectstore/tests/fixtures/object-io/localhost-cert.pem -days 36500 -subj /CN=localhost -addext subjectAltName=DNS:localhost -addext basicConstraints=critical,CA:FALSE
 ```
 
 The valid HTTPS redirect tests explicitly trust this certificate. The untrusted-TLS tests

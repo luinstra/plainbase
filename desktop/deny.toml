@@ -1,5 +1,5 @@
 # Dependency policy checked by `cargo deny check` (CI job "Rust dependency policy"). It matches
-# server-rs/deny.toml except for the advisory ignores and the MPL-2.0 exceptions below.
+# server/deny.toml except for the advisory ignores and the MPL-2.0 exceptions below.
 # A new crate, license or source is an explicit decision: extend the lists below in the same change.
 
 [graph]

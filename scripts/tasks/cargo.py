@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Runs one Cargo command in server-rs with the pinned toolchain and the frontend dist it embeds.
+"""Runs one Cargo command in server/ with the pinned toolchain and the frontend dist it embeds.
 
 Usage: cargo.py --dist fixture|production <cargo subcommand> [args...]
 
-By convention, every server-rs Cargo call in mise.toml and scripts/tasks goes through this file, plus the desktop
+By convention, every server Cargo call in mise.toml and scripts/tasks goes through this file, plus the desktop
 lockfile check in rust:lint, so each one gets the toolchain check and the build environment. Desktop builds and
 tests go through desktop.py.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKSPACE = ROOT / "server-rs"
+WORKSPACE = ROOT / "server"
 DISTS = {
     "fixture": WORKSPACE / "crates" / "plainbase-testkit" / "fixtures" / "frontend",
     "production": ROOT / "frontend" / "dist",

@@ -64,15 +64,15 @@ jobs:
           if match is None:
               raise SystemExit("::error::Expected a release tag vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N.")
 
-          workspace = tomllib.loads(Path("server-rs/Cargo.toml").read_text(encoding="utf-8"))
+          workspace = tomllib.loads(Path("server/Cargo.toml").read_text(encoding="utf-8"))
           version = workspace["workspace"]["package"]["version"]
           if version != match[1]:
               raise SystemExit(f"::error::Tag {tag} requires workspace version {match[1]}, found {version}.")
 
-          toolchain = tomllib.loads(Path("server-rs/rust-toolchain.toml").read_text(encoding="utf-8"))
+          toolchain = tomllib.loads(Path("server/rust-toolchain.toml").read_text(encoding="utf-8"))
           rust_version = toolchain["toolchain"]["channel"]
           if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", rust_version):
-              raise SystemExit("::error::Expected a numeric Rust release channel in server-rs/rust-toolchain.toml.")
+              raise SystemExit("::error::Expected a numeric Rust release channel in server/rust-toolchain.toml.")
 
           with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
               print(f"version={tag[1:]}", file=output)
@@ -139,7 +139,7 @@ jobs:
             --user "$(id -u):$(id -g)" \
             --volume "$GITHUB_WORKSPACE:/checkout:ro" \
             --volume "$GITHUB_WORKSPACE/dist:/out" \
-            --workdir /checkout/server-rs \
+            --workdir /checkout/server \
             --env CARGO_TARGET_DIR=/tmp/plainbase-target \
             --env CFLAGS=-ffp-contract=off \
             --env PLAINBASE_FRONTEND_DIST=/checkout/frontend/dist \
@@ -176,7 +176,7 @@ jobs:
           path: frontend/dist
 
       - name: Build release binary with the pinned toolchain
-        working-directory: server-rs
+        working-directory: server
         env:
           RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
           CFLAGS: -ffp-contract=off
@@ -190,7 +190,7 @@ jobs:
         run: |
           mkdir -p dist
           asset=dist/plainbase-macos-arm64
-          cp server-rs/target/release/plainbase "$asset"
+          cp server/target/release/plainbase "$asset"
           minos="$(otool -l "$asset" | awk '$2 == "LC_BUILD_VERSION" { in_build=1; next } in_build && $1 == "minos" { print $2; exit }')"
           if [ "$minos" != "14.0" ]; then
             echo "::error::Expected macOS minos 14.0, got ${minos:-<missing>}."

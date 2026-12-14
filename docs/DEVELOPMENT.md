@@ -13,9 +13,9 @@ lists the server crates.
   `ceiling_paths` in your global mise config) to that parent directory. Otherwise mise also loads the main
   checkout's config, and a worktree whose branch has no `mise.toml` runs the main checkout's tasks
   against the main checkout.
-- Install rustup and put its `cargo` and `rustc` shims on `PATH`. From `server-rs/`, rustup
+- Install rustup and put its `cargo` and `rustc` shims on `PATH`. From `server/`, rustup
   selects the pinned channel and the Clippy and rustfmt components in
-  [`rust-toolchain.toml`](../server-rs/rust-toolchain.toml). Homebrew Rust ignores this file.
+  [`rust-toolchain.toml`](../server/rust-toolchain.toml). Homebrew Rust ignores this file.
   Check `rustc --version` and `cargo --version` from that directory if a Rust task reports a mismatch.
 - Use a host C toolchain for bundled SQLite and other native dependencies, and Python 3.11.4 or newer
   as `python3` for the build scripts and the release smoke. Full builds use one of the pinned builder
@@ -31,7 +31,7 @@ mise run rust:dist-check
 
 `build` runs the frontend checks (`mise run frontend`), then `mise run rust` for Rust workspace
 formatting, Clippy and tests. The Cargo checks use a fixture frontend. `rust:release` builds and embeds
-the production frontend and writes the host executable to `server-rs/target/release/plainbase`.
+the production frontend and writes the host executable to `server/target/release/plainbase`.
 `rust:dist-check` builds that executable, runs the bundle and shell checks, and smokes the binary.
 Build and test tasks never skip; only the npm install is skipped while its inputs are unchanged. Set
 `CARGO_NET_OFFLINE=true` to keep Cargo offline; `rust:lint`'s desktop lock check then needs the
@@ -49,7 +49,7 @@ mkdir "$dev_dir/content" "$dev_dir/state"
 export DATA_DIR="$dev_dir/state"
 export CONTENT_DIR="$dev_dir/content"
 
-server-rs/target/release/plainbase serve
+server/target/release/plainbase serve
 ```
 
 Use the same explicit paths when trying offline commands against the development instance. Stop it
@@ -61,7 +61,7 @@ The [PR and main workflow](../.github/workflows/ci.yml) runs its checks as paral
 runs `mise run frontend`, `rust-lint` runs `mise run rust:lint` for formatting, Clippy, desktop lock
 resolution and pins,
 `rust-test` runs `mise run rust:test`, `rust-production-dist` runs `mise run rust:dist-check`,
-`rust-deny` runs cargo-deny on `server-rs/` and `desktop/`, and `converter-test` runs the config
+`rust-deny` runs cargo-deny on `server/` and `desktop/`, and `converter-test` runs the config
 converter tests. The enforced-auth, server-home, multi-root, startup, Playwright and Docker smokes
 run against the Rust release executable. The Dockerfile copies the Rust executable from
 `dist/docker/plainbase`. For a local image, stage it with the checkout's script.
@@ -92,10 +92,10 @@ only the `# Unreleased` heading for subsequent changes. When reconciling a long-
 a release, retain only its new unreleased bullets. The versioned notes must be present at the tagged
 commit.
 
-Set `[workspace.package].version` in [`server-rs/Cargo.toml`](../server-rs/Cargo.toml) to `X.Y.Z`,
+Set `[workspace.package].version` in [`server/Cargo.toml`](../server/Cargo.toml) to `X.Y.Z`,
 and `version` in [`desktop/Cargo.toml`](../desktop/Cargo.toml) to the same value.
-From `server-rs/`, run `cargo update --workspace` to refresh the workspace package versions in
-[`Cargo.lock`](../server-rs/Cargo.lock). Then run it from `desktop/`, which refreshes the desktop
+From `server/`, run `cargo update --workspace` to refresh the workspace package versions in
+[`Cargo.lock`](../server/Cargo.lock). Then run it from `desktop/`, which refreshes the desktop
 package and the server crates it depends on in [`desktop/Cargo.lock`](../desktop/Cargo.lock).
 Include all four files in the release-preparation PR before running the gates, which use Cargo's
 `--locked` flag.
@@ -104,14 +104,14 @@ requires the tag's base version to equal the workspace version. Both tags use `X
 stamps `X.Y.Z-rc.N` into the binary, uses the image `ghcr.io/luinstra/plainbase:X.Y.Z-rc.N`, and
 leaves the GitHub release as a draft.
 
-Keep `desktop/` in step with server-rs in the same PR outside releases too. `rust:lint` catches only
+Keep `desktop/` in step with `server/` in the same PR outside releases too. `rust:lint` catches only
 toolchain pin, version and lockfile drift; a change that breaks the desktop build or its tests shows
-only in `desktop:check`. A change to `server-rs/rust-toolchain.toml` or the workspace `rust-version`
+only in `desktop:check`. A change to `server/rust-toolchain.toml` or the workspace `rust-version`
 also updates `desktop/rust-toolchain.toml` and `rust-version` in `desktop/Cargo.toml`. A dependency
 change that reaches `plainbase-config` or the path crates it depends on, including a workspace
-dependency in `server-rs/Cargo.toml`, needs `cargo update --workspace` from `desktop/` and the
+dependency in `server/Cargo.toml`, needs `cargo update --workspace` from `desktop/` and the
 refreshed `desktop/Cargo.lock`. `desktop/Cargo.toml` repeats the exact indexmap, rustix,
-signal-hook, tempfile and toml_edit pins, so bumping one of those in server-rs needs the same edit
+signal-hook, tempfile and toml_edit pins, so bumping one of those in `server/` needs the same edit
 in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`.
 
 The release attaches three executables (`plainbase-linux-x64`, `plainbase-linux-arm64` and
@@ -157,7 +157,7 @@ image separately. The object-storage checks below require real credentials and a
 
 ## Architecture
 
-The Rust workspace in [`server-rs/`](../server-rs/) separates the domain from configuration,
+The Rust workspace in [`server/`](../server/) separates the domain from configuration,
 persistence and transport. The CLI crate composes the server and offline commands. Both REST and MCP
 call the same guarded application facades. See the [crate map](backend-architecture.md) and
 [engineering rules](agents/engineering.md) for the authority and dependency boundaries.

@@ -8,7 +8,7 @@ for cmd in curl perl; do
   command -v "$cmd" >/dev/null 2>&1 || { echo "missing required tool: $cmd" >&2; exit 1; }
 done
 
-BIN=${1:-./server-rs/target/release/plainbase}
+BIN=${1:-./server/target/release/plainbase}
 [ -x "$BIN" ] || { echo "launcher not found or not executable: '$BIN'" >&2; exit 1; }
 PORT=${2:-8082}
 BUDGET=${3:-1000}

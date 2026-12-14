@@ -17,7 +17,7 @@ unsafe_code = "deny"
 [dependencies]
 # settings.json is edited as raw values in file order, so Save changes only remoteUrl.
 indexmap = { version = "=2.14.2", features = ["serde"] }
-plainbase-config = { path = "../server-rs/crates/plainbase-config" }
+plainbase-config = { path = "../server/crates/plainbase-config" }
 # The default features are Linux portal and Wayland backends; the macOS folder picker needs none.
 rfd = { version = "=0.18.0", default-features = false }
 rustix = { version = "=1.1.6", features = ["process"] }

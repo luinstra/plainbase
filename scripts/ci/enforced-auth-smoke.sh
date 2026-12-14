@@ -78,7 +78,7 @@ done
 JAR="$tmp/cookies.txt"
 
 # 1. Anonymous write -> 401 (the audited enforced-mode deny; the in-process twin is
-#    server-rs/crates/plainbase-testkit/tests/conformance/auth_matrix.rs).
+#    server/crates/plainbase-testkit/tests/conformance/auth_matrix.rs).
 code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/v1/admin/rescan")
 expect_status 401 "$code" "anonymous POST /api/v1/admin/rescan"
 pass "anonymous write -> 401"

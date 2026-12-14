@@ -1,7 +1,7 @@
 /**
  * Splits a Markdown buffer into its leading YAML frontmatter block and the body beneath it.
  *
- * This MIRRORS the server's single authoritative grammar (`server-rs/crates/plainbase-domain/src/page/frontmatter_block.rs`,
+ * This MIRRORS the server's single authoritative grammar (`server/crates/plainbase-domain/src/page/frontmatter_block.rs`,
  * §A3) — it must strip EXACTLY what the server treats as frontmatter and nothing it treats as body, or a
  * "save as new" would either resurrect a stale `id:` block as rendered content or drop real body text.
  * The server grammar: after an optional UTF-8 BOM, the first line is exactly `---` (three dashes, NO

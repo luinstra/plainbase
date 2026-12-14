@@ -1,7 +1,7 @@
 `tinted-regex.tsv`, `discussion-regex.tsv` and `frontmatter-regex.tsv` record the match outcomes of Plainbase 0.7's
 own compiled regular expressions for the tinted-scheme parser, the discussion codec and the frontmatter patcher.
 The outcomes were recorded from the pre-0.8 server; the generating program was removed after commit 4e295244.
-The Rust reader is `assert_cases` in `server-rs/crates/plainbase-domain/src/regex_oracle.rs`.
+The Rust reader is `assert_cases` in `server/crates/plainbase-domain/src/regex_oracle.rs`.
 
 ## What the generator recorded
 

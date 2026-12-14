@@ -8,9 +8,9 @@ fi
 
 CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 rust_version=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]*)"[[:space:]]*(#.*)?$/\1/p' \
-  server-rs/rust-toolchain.toml)
+  server/rust-toolchain.toml)
 if [[ ! $rust_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  printf 'Expected a numeric Rust release channel in server-rs/rust-toolchain.toml\n' >&2
+  printf 'Expected a numeric Rust release channel in server/rust-toolchain.toml\n' >&2
   exit 1
 fi
 
@@ -27,7 +27,7 @@ docker run --rm \
   --user "$(id -u):$(id -g)" \
   --volume "$PWD:/checkout:ro" \
   --volume "$output_dir:/out" \
-  --workdir /checkout/server-rs \
+  --workdir /checkout/server \
   --env CARGO_TARGET_DIR=/tmp/plainbase-target \
   --env CFLAGS=-ffp-contract=off \
   --env PLAINBASE_FRONTEND_DIST=/checkout/frontend/dist \

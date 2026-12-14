@@ -10,15 +10,15 @@ executable reference.
 1. Run `mise run build`. It runs the frontend build and tests, plus `mise run rust` for
    Cargo formatting, Clippy with warnings denied, and workspace tests. See
    [the Rust toolchain setup](../DEVELOPMENT.md#building).
-2. For changes under `server-rs/`, also run `mise run rust:dist-check`. It checks
+2. For changes under `server/`, also run `mise run rust:dist-check`. It checks
    the production frontend bundle and shell and runs a smoke against the release executable.
 3. Changes under `desktop/`, to `plainbase-config` or the path crates it depends on, or to
-   `server-rs/Cargo.toml` or `server-rs/rust-toolchain.toml` also require `mise run desktop:check` on
+   `server/Cargo.toml` or `server/rust-toolchain.toml` also require `mise run desktop:check` on
    Apple Silicon macOS; a dependency change in those crates' manifests also needs
    `cargo update --workspace` from `desktop/`. The desktop tests also exercise `serve` at run time
    (its `Responding at` startup line, plain log format and `/healthz` response), so changes there
    also need `mise run desktop:check`. `desktop/Cargo.toml` repeats the exact indexmap, rustix,
-   signal-hook, tempfile and toml_edit pins, so bumping one of those in server-rs needs the same
+   signal-hook, tempfile and toml_edit pins, so bumping one of those in `server/` needs the same
    edit in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`. CI catches desktop
    toolchain pin, version and lockfile drift and checks `desktop/deny.toml`, never a compile break.
    See the [desktop README](../../desktop/README.md).

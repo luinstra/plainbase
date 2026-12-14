@@ -268,7 +268,7 @@ def main() -> None:
     args = parser.parse_args()
     expected_version = args.expected_version
     if expected_version is None:
-        manifest = Path(__file__).resolve().parents[2] / "server-rs" / "Cargo.toml"
+        manifest = Path(__file__).resolve().parents[2] / "server" / "Cargo.toml"
         with manifest.open("rb") as cargo_toml:
             expected_version = tomllib.load(cargo_toml)["workspace"]["package"]["version"]
     logging.basicConfig(level=logging.INFO, format="%(message)s")

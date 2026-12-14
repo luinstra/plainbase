@@ -3,7 +3,7 @@
  * `result.created.url` is the sole navigation truth). Pure — no React, no DOM (mirrors lib/unifiedDiff.ts).
  *
  * The REAL slug authority is the server's `HeadingSlugger::slugify` in
- * `server-rs/crates/plainbase-domain/src/render/heading_slugger.rs`. A browser cannot replicate it exactly; this is a
+ * `server/crates/plainbase-domain/src/render/heading_slugger.rs`. A browser cannot replicate it exactly; this is a
  * deliberate APPROXIMATION whose only job is to help the author guess the filename. Known divergences:
  *  - **Whitespace set:** the server folds a data-pinned 25-element `White_Space=Yes` set (one `-` per code
  *    point, no run-collapsing); JS `\p{White_Space}` tracks the engine's Unicode version, which can drift
