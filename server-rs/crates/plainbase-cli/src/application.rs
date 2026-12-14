@@ -1149,7 +1149,7 @@ mod rust_only {
     use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
     use plainbase_git::Restored;
     use plainbase_http::{EngineFailureOwner, HttpServerControl};
-    use plainbase_lifecycle::StopCause;
+    use plainbase_lifecycle::{StopCause, TerminationSignal};
     use plainbase_store::app_db::{
         DatabaseFactory, SqliteIdMapRepository, SqliteRetirementRepository,
     };
@@ -1765,7 +1765,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -1822,7 +1822,7 @@ mod rust_only {
             false,
             ServerRunControl {
                 arm: Some(Box::new(|latch| {
-                    latch.request(StopCause::StdinClosed);
+                    latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
                 })),
                 start_server: Box::new(|_, _| Err("start called with a pending stop".into())),
                 ..ServerRunControl::default()
@@ -1848,7 +1848,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -1951,7 +1951,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -1985,7 +1985,7 @@ mod rust_only {
                         stop_at_start
                             .get()
                             .expect("intake is armed")
-                            .request(StopCause::StdinClosed)
+                            .request(StopCause::Signal(TerminationSignal::Terminate.number()))
                     );
                     let result = start();
                     assert!(server.bound_address().is_none());

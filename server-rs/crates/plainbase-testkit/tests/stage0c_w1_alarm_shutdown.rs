@@ -13,7 +13,7 @@ use plainbase_cli::{exit_code, run_server};
 use plainbase_domain::compat;
 use plainbase_domain::service::{IndexBuilder, RebuildScheduler};
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_lifecycle::{StopCause, StopLatch};
+use plainbase_lifecycle::{StopCause, StopLatch, TerminationSignal};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 
 use support::child::{
@@ -460,7 +460,8 @@ fn a_real_rebuild_remains_live_through_both_alarm_waits_and_retains_data_dir_own
                                     Ok(released)
                                 },
                             )?);
-                            let _ = stop.request(StopCause::StdinClosed);
+                            let _ = stop
+                                .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                             Ok(())
                         }),
                         ..captured_closers(&captured, Some(Arc::clone(&held.events)))

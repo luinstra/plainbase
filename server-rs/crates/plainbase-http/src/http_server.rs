@@ -1948,6 +1948,7 @@ mod tests {
     use hyper::body::Incoming;
     use hyper::client::conn::http1::{self, SendRequest};
     use hyper_util::rt::{TokioIo, TokioTimer};
+    use plainbase_lifecycle::TerminationSignal;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
     use tokio::time::timeout;
 
@@ -2925,12 +2926,14 @@ mod tests {
     #[test]
     fn engine_terminal_accept_failure_records_once_and_preserves_first_stop_cause() {
         let runtime = engine_test_runtime();
-        for eof_first in [false, true] {
+        for stop_first in [false, true] {
             let (mut server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
             let latch = Arc::clone(&server.stop_latch);
             server.control.before_accept = Some(Arc::new(move || {
-                if eof_first {
-                    assert!(latch.request(StopCause::StdinClosed));
+                if stop_first {
+                    assert!(
+                        latch.request(StopCause::Signal(TerminationSignal::Terminate.number()))
+                    );
                     AcceptAction::Terminate(io::Error::other("accept terminated"))
                 } else {
                     panic!("accept terminated");
@@ -2942,8 +2945,8 @@ mod tests {
                 server.stop_latch.is_requested() && !report.is_clean()
             });
             match server.stop_latch.wait() {
-                Some(StopCause::StdinClosed) if eof_first => {}
-                Some(StopCause::EngineFailed(error)) if !eof_first => {
+                Some(StopCause::Signal(_)) if stop_first => {}
+                Some(StopCause::EngineFailed(error)) if !stop_first => {
                     assert_eq!(error.to_string(), "accept terminated")
                 }
                 other => panic!("unexpected stop cause {other:?}"),
@@ -2990,11 +2993,15 @@ mod tests {
             })
             .unwrap();
         dropped.recv_timeout(WIRE_TIMEOUT).unwrap();
-        assert!(server.stop_latch.request(StopCause::StdinClosed));
+        assert!(
+            server
+                .stop_latch
+                .request(StopCause::Signal(TerminationSignal::Terminate.number()))
+        );
         server.stop(&mut || {}).unwrap();
         assert!(matches!(
             server.stop_latch.wait(),
-            Some(StopCause::StdinClosed)
+            Some(StopCause::Signal(_))
         ));
         assert_eq!(
             report.failures(),

@@ -19,12 +19,12 @@ fn non_signal_stop_wins_the_latch_and_sigterm_during_drain_exits_143() -> io::Re
             "http drain",
             Closer::new(|| Ok(raise(SIGTERM)?)),
         );
-        assert!(latch.request(StopCause::StdinClosed));
+        assert!(latch.request(StopCause::EngineFailed("accept failed".into())));
         Ok(())
     });
     outcome.armed_signal = intake.close();
 
-    assert!(matches!(latch.wait(), Some(StopCause::StdinClosed)));
+    assert!(matches!(latch.wait(), Some(StopCause::EngineFailed(_))));
     assert!(outcome.report.is_clean());
     assert_eq!(exit_code(&outcome), 143);
     Ok(())

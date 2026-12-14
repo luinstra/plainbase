@@ -16,7 +16,7 @@ use plainbase_cli::{exit_code, run_server};
 use plainbase_config::{ConfigLoader, PlainbaseConfig};
 use plainbase_domain::repository::StoreError;
 use plainbase_fs::{DataDirLock, Marker};
-use plainbase_lifecycle::{StopCause, StopLatch};
+use plainbase_lifecycle::{StopCause, StopLatch, TerminationSignal};
 use plainbase_objectstore::{ObjectContentStore, S3ObjectClient};
 use plainbase_testkit::write_page;
 
@@ -103,7 +103,7 @@ fn a_port_zero_run_publishes_its_complete_bound_port_marker_before_returning_nat
                         .get()
                         .ok_or_else(|| io::Error::other("server was not armed"))?;
                     // A normal stop wakes the waiting owner after the marker assertions have run.
-                    let _ = latch.request(StopCause::StdinClosed);
+                    let _ = latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 }
             })),

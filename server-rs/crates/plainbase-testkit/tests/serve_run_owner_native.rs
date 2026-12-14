@@ -19,7 +19,7 @@ use plainbase_cli::{RunFailureSource, RunOutcome, exit_code, run_server};
 use plainbase_config::{InvocationInputs, PlainbaseConfig};
 use plainbase_fs::{DataDirLock, Marker, close_file};
 use plainbase_http::{EngineFailureOwner, HttpServer, HttpStartError};
-use plainbase_lifecycle::{LifecycleFailure, StopCause};
+use plainbase_lifecycle::{LifecycleFailure, StopCause, TerminationSignal};
 
 pub mod support;
 
@@ -233,7 +233,7 @@ fn boot_and_bind_failures_release_acquired_resources_and_do_not_reach_the_next_e
                 stop_at_ready
                     .get()
                     .ok_or("ready before arm")?
-                    .request(StopCause::StdinClosed);
+                    .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                 Ok(())
             })),
             ..ServerRunControl::default()
@@ -273,7 +273,7 @@ fn engine_task_panic_after_ready_closes_http_before_releasing_the_lock()
                     .block_on(async { tokio::time::timeout(WAIT, recorded).await })??;
                 let latch = latch.get().ok_or("ready before arm")?;
                 assert!(!latch.is_requested());
-                latch.request(StopCause::StdinClosed);
+                latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
                 Ok(())
             })),
             close_http: Box::new(move |server| {
