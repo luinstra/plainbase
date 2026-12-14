@@ -6,7 +6,7 @@ import { sessionQuery, treeQuery } from "../api/queries";
 import type { RootTree, TreeFolder, TreeDiagram } from "../api/types";
 import { ROOT_UNAVAILABLE } from "../components/ErrorView";
 import { SidebarNav } from "../components/Sidebar";
-import { writeSidebarPreferences } from "../lib/sidebarPreferences";
+import { readSidebarPreferences, writeSidebarPreferences } from "../lib/sidebarPreferences";
 import { createAppRouter } from "../router";
 
 afterEach(() => {
@@ -507,11 +507,11 @@ function renderShell(roots: RootTree[], initialEntry = "/docs") {
   queryClient.setQueryData(treeQuery.queryKey, { roots });
   queryClient.setQueryData(sessionQuery.queryKey, { authenticated: false, username: null, csrf_token: null, auth_mode: "off" });
   const router = createAppRouter(queryClient, createMemoryHistory({ initialEntries: [initialEntry] }));
-  return render(
+  return { ...render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
     </QueryClientProvider>,
-  );
+  ), router };
 }
 
 function findResizeHandle(container: HTMLElement): Promise<HTMLElement> {
@@ -614,6 +614,27 @@ describe("Sidebar (the tree-fed parent)", () => {
     await waitFor(() => expect(selector.getAttribute("data-pb-selected-root")).toBe("extra"));
     expect(container.querySelector("[data-pb-root-menu]")).toBeNull();
     expect(container.querySelector('[data-pb-root-section="extra"]')).not.toBeNull();
+  });
+
+  it("keeps the stored root when the switch's navigation is refused", async () => {
+    const { container, router } = renderShell([DOCS, EXTRA]);
+    const selector = await waitFor(() => {
+      const element = container.querySelector<HTMLButtonElement>("[data-pb-root-selector]");
+      expect(element).not.toBeNull();
+      return element!;
+    });
+    await waitFor(() => expect(readSidebarPreferences().selectedRoot).toBe("docs"));
+    router.history.block({ blockerFn: () => true });
+
+    fireEvent.click(selector);
+    fireEvent.click(await waitFor(() => {
+      const option = container.querySelector<HTMLButtonElement>('[data-pb-root-option="extra"]');
+      expect(option).not.toBeNull();
+      return option!;
+    }));
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(router.history.location.pathname).toBe("/docs");
+    expect(readSidebarPreferences().selectedRoot).toBe("docs");
   });
 
   it("closes an open root menu when Escape is pressed on the trigger", async () => {

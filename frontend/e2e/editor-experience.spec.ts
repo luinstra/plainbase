@@ -83,8 +83,8 @@ for (const theme of ["light", "dark"] as const) {
     await content.press("ControlOrMeta+End"); await page.keyboard.insertText("\nUnsaved marker");
     await expect(editor.getByRole("status", { name: "Save state" })).toHaveText("Unsaved changes");
     await expect(mark).toHaveCount(0);
-    page.once("dialog", (dialog) => dialog.accept());
     await editor.getByRole("button", { name: "Discard", exact: true }).click();
+    await page.getByRole("dialog", { name: "Discard unsaved changes?" }).getByRole("button", { name: "Discard changes" }).click();
     await expect(content).not.toContainText("Unsaved marker");
     expect(puts).toBe(0);
     await content.focus(); await content.press("ControlOrMeta+End"); await page.keyboard.insertText("\nSaved shortcut marker");

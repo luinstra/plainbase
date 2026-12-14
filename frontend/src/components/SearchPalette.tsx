@@ -24,7 +24,9 @@ export function SearchPalette({ disabled = false }: { disabled?: boolean }) {
   const close = useCallback(() => setIsOpen(false), []);
 
   const reopen = useCallback(() => {
-    if (disabled) return;
+    // Behind a modal dialog the palette would open inert. Every app <dialog> opens modal, so [open] stands in for
+    // :modal, which jsdom does not match.
+    if (disabled || document.querySelector("dialog[open]")) return;
     openerRef.current = (document.activeElement as HTMLElement | null) ?? null;
     setIsOpen(true);
   }, [disabled]);

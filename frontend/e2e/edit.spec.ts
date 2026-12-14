@@ -11,6 +11,7 @@ import { expectNoReload, gotoExpectStatus, plantNoReloadMarker } from "./helpers
  */
 
 const PAGE = "/docs/guides/deploy-guide";
+const LEAVE = "Discard unsaved changes and leave the editor?";
 
 test("edit a fixture page: preview updates, save persists, the reading view reflects it", async ({ page }) => {
   const marker = `e2e edit ${Date.now()}`;
@@ -28,13 +29,13 @@ test("edit a fixture page: preview updates, save persists, the reading view refl
   await page.keyboard.press("End");
   await content.pressSequentially(`\n\n${marker}\n`);
 
-  // Canceling Done keeps the unsaved buffer and mode intact.
-  page.once("dialog", async (dialog) => {
-    expect(dialog.type()).toBe("confirm");
-    expect(dialog.message()).toContain("Discard unsaved changes");
-    await dialog.dismiss();
-  });
+  // Keeping the draft from Done's question keeps the unsaved buffer and mode intact, and hands focus back to Done.
   await view.click();
+  const question = page.getByRole("dialog", { name: LEAVE });
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page.locator("[data-pb-view-page]")).toBeFocused();
   await expect(page).toHaveURL(`${PAGE}?mode=edit`);
   await expect(content).toContainText(marker);
   await page.locator("[data-pb-preview-toggle]").click();
@@ -92,8 +93,8 @@ test("edit a metadata field via the rail form: save persists, the read view's ra
   // participate in the discard check even if no render happened between the events.
   await page.locator(".pb-editor-property summary").filter({ hasText: "Tags" }).click();
   await page.getByRole("textbox", { name: "Add tag" }).fill("view-guard");
-  page.once("dialog", (dialog) => dialog.dismiss());
   await page.locator("[data-pb-view-page]").click();
+  await page.getByRole("dialog", { name: LEAVE }).getByRole("button", { name: "Keep editing" }).click();
   await expect(page).toHaveURL(`${PAGE}?mode=edit`);
   await expect(page.locator(".pb-editor-property summary").filter({ hasText: "Tags" })).toContainText("view-guard");
 
@@ -147,9 +148,58 @@ test("a concurrent edit shows the content_changed conflict and keeps the buffer"
   await expect(page.locator("[data-pb-codemirror]")).toContainText(myEdit);
 
   // View can discard an explicitly confirmed draft without writing it to the page.
-  page.once("dialog", (dialog) => dialog.accept());
   await page.locator("[data-pb-view-page]").click();
+  await page.getByRole("dialog", { name: LEAVE }).getByRole("button", { name: "Discard changes" }).click();
   await expect(page).toHaveURL(PAGE);
   await expect(page.locator("[data-pb-selection-surface]")).not.toContainText(myEdit);
   await expect(page.locator("[data-pb-selection-surface]")).toContainText("out-of-band landed.");
+});
+
+test("a dirty editor asks before the page unloads, and a saved one does not", async ({ page }) => {
+  await gotoExpectStatus(page, `${PAGE}?mode=edit`);
+  const content = page.locator("[data-pb-codemirror] .cm-content");
+  await content.click();
+  await page.keyboard.press("End");
+  await content.pressSequentially("\n\nunload guard");
+  const unloadRefused = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+  expect(await unloadRefused()).toBe(true);
+  await page.locator("[data-pb-save]").click();
+  await expect(page.locator("[data-pb-editor]").getByRole("status", { name: "Save state" })).toHaveText("Saved");
+  expect(await unloadRefused()).toBe(false);
+});
+
+test("Back asks before leaving a dirty editor and Keep editing restores it", async ({ page }) => {
+  await gotoExpectStatus(page, PAGE);
+  await page.locator("[data-pb-header] [data-pb-edit-page]").click();
+  const editor = page.locator("[data-pb-editor]");
+  await expect(editor).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(PAGE);
+  await expect(editor).toHaveCount(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // The entry Back returns to carries the editor's skip marker, as a created or recovered page's entry does.
+  // Only the push or replace that set it was already asked about, so traversing onto it must still ask.
+  await page.evaluate(() => history.replaceState({ ...history.state, pbSkipLeaveGuard: true }, ""));
+
+  await page.goForward();
+  await expect(page).toHaveURL(`${PAGE}?mode=edit`);
+  const marker = `e2e back ${Date.now()}`;
+  const content = page.locator("[data-pb-codemirror] .cm-content");
+  await content.click();
+  await page.keyboard.press("End");
+  await content.pressSequentially(`\n\n${marker}`);
+
+  const question = page.getByRole("dialog", { name: LEAVE });
+  await page.evaluate(() => history.back());
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(question).toHaveCount(0);
+  await expect(page).toHaveURL(`${PAGE}?mode=edit`);
+  await expect(content).toContainText(marker);
+
+  await page.evaluate(() => history.back());
+  await expect(question).toBeVisible();
+  await question.getByRole("button", { name: "Discard changes" }).click();
+  await expect(page).toHaveURL(PAGE);
+  await expect(editor).toHaveCount(0);
 });

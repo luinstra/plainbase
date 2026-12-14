@@ -147,6 +147,9 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+- **Leaving the editor with unsaved changes asks first.** Moving to another Plainbase page, search
+  results, Back and Forward, Done, Discard and New page ask in Plainbase's own dialog. Browsers also
+  warn before a reload or closing the tab.
 
 ## Fixed
 

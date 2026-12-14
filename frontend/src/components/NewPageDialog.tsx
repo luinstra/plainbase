@@ -41,7 +41,7 @@ export function creationUrlPreview(target: RootTree | null, folder: string, titl
 }
 
 export function NewPageDialog({ root, initialFolder, onClose, canLeave }: {
-  root?: string; initialFolder: string; onClose: () => void; canLeave: () => boolean;
+  root?: string; initialFolder: string; onClose: () => void; canLeave: () => boolean | Promise<boolean>;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -92,7 +92,9 @@ export function NewPageDialog({ root, initialFolder, onClose, canLeave }: {
   }, []);
   function close() { if (!pendingRef.current) onClose(); }
   async function submit() {
-    if (pendingRef.current || notice || !title.trim() || !sectionReady || !writable || !root || !canLeave()) return;
+    if (pendingRef.current || notice || !title.trim() || !sectionReady || !writable || !root) return;
+    // The leave question can stay open while another click submits or the dialog closes.
+    if (!(await canLeave()) || pendingRef.current || !alive.current) return;
     pendingRef.current = true;
     setPending(true);
     setError(null);
@@ -114,7 +116,8 @@ export function NewPageDialog({ root, initialFolder, onClose, canLeave }: {
           unblock.current = null;
           // A separate guard may keep navigation unresolved. The write is already
           // complete, so it must not keep this form in a pending or resubmittable state.
-          void router.navigate({ to: result.created.url, search: { mode: "edit" }, replace: true });
+          // canLeave() already asked, so an open editor's leave guard skips this replace.
+          void router.navigate({ to: result.created.url, search: { mode: "edit" }, replace: true, state: { pbSkipLeaveGuard: true } });
         }
       } else if (result.kind === "degraded") setNotice("Submitted as a proposal for review.");
       else setError(result.kind === "exists" ? `A page already exists at ${result.exists.path}.` : result.error.message);

@@ -6,7 +6,7 @@ import { Annotation, EditorState } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ApiError, createPage, putPageRaw, type SaveResult } from "../api/client";
 import { RetainedReadNotice } from "./RetainedReadNotice";
 import { byPathKeyForUrl, encodeTreePath, invalidateAfterWrite, pageByPathQuery, previewQuery, treeQuery } from "../api/queries";
@@ -56,7 +56,9 @@ export function EditorPage({ path, property }: { path: string; property?: "statu
         queryClient.setQueryData(pageByPathQuery(canonicalPath).queryKey, resolved);
       }
       const suffix = location.hash ? `${location.searchStr}#${location.hash}` : location.searchStr;
-      router.history.replace(canonicalUrl + suffix);
+      // The same (root, id) stays mounted with its draft, so the editor's leave guard skips this replace.
+      // Other blockers, such as a pending create's, still hold it.
+      router.history.replace(canonicalUrl + suffix, { pbSkipLeaveGuard: true });
     }
   }, [resolved, location, resolvedKey, router, queryClient]);
 
@@ -160,6 +162,8 @@ function Editor({
   const dirty = buffer !== savedBuffer;
 
   const [outcome, setOutcome] = useState<SaveOutcome | null>(null);
+  // Held here so Discard waits for a running save-as-new; discarding would unmount its banner mid-request.
+  const [savingAsNew, setSavingAsNew] = useState(false);
   // Keeping the source mounted preserves its selection and undo while Preview covers it.
   const [showPreview, setShowPreview] = useState(false);
   // The live body `EditorView`, lifted out of `CodeMirrorEditor` (private there) so the formatting
@@ -274,16 +278,30 @@ function Editor({
     }
   }
 
-  useCreationLeaveGuard(() => !save.isPending && (bufferRef.current === savedBuffer
-    || window.confirm("Discard unsaved changes and create another page?")));
+  const { discardDialog, askDiscard } = useDiscardDialog();
+  const unsaved = () => { flushMetadata(); return bufferRef.current !== savedBuffer; };
+  const mayLeave = (question: string) => savePending.current || save.isPending ? Promise.resolve(false)
+    : unsaved() ? askDiscard(question) : Promise.resolve(true);
+  // Unlike `unsaved`, this must not flush: a cancelled reload prompt would leave focus moved.
+  const atRiskOnUnload = () => savePending.current || save.isPending || bufferRef.current !== savedBuffer || metadataDraft;
+  const guard = useRef({ atRiskOnUnload, mayLeave });
+  guard.current = { atRiskOnUnload, mayLeave };
+  useEffect(() => router.history.block({
+    // The same path and query keep this editor mounted (New page opening and closing, a fragment). A marked
+    // push or replace keeps the draft (the canonical address), carries it away (save as new) or was already
+    // asked about (New page's create). Back and Forward onto a marked entry were never asked about, so they ask.
+    // shortcut: router-core's documentNavigation reports the current location on both sides, so a future
+    // reloadDocument or absolute-href navigate would skip this question; guard it if one is added.
+    blockerFn: async ({ currentLocation, nextLocation, action }) =>
+      (nextLocation.pathname !== currentLocation.pathname || nextLocation.search !== currentLocation.search)
+      && !((action === "PUSH" || action === "REPLACE") && nextLocation.state.pbSkipLeaveGuard)
+      && !(await guard.current.mayLeave(LEAVE_QUESTION)),
+    // The default asks before every unload, even with nothing to lose.
+    enableBeforeUnload: () => guard.current.atRiskOnUnload(),
+  }), [router]);
+  useCreationLeaveGuard(() => mayLeave("Discard unsaved changes and create another page?"));
 
-  function viewPage() {
-    if (save.isPending) return;
-    // Metadata inputs can commit on blur immediately before this click. Read the live
-    // buffer, as Save does, so that a just-entered value is included in the discard guard.
-    if (bufferRef.current !== savedBuffer && !window.confirm("Discard unsaved changes and view this page?")) return;
-    router.history.push(initialUrl ?? permalinkOf(root, id));
-  }
+  const viewPage = () => router.history.push(initialUrl ?? permalinkOf(root, id));
 
   function flushMetadata() {
     const active = document.activeElement;
@@ -291,14 +309,14 @@ function Editor({
   }
   function requestSave() {
     flushMetadata();
-    if (savePending.current || save.isPending || !editable || bufferRef.current === savedBuffer) return;
+    if (savePending.current || save.isPending || savingAsNew || !editable || bufferRef.current === savedBuffer) return;
     savePending.current = true;
     save.mutate();
   }
-  function discard() {
+  async function discard() {
     flushMetadata();
     if (savePending.current || save.isPending || bufferRef.current === savedBuffer) return;
-    if (!window.confirm("Discard unsaved changes?")) return;
+    if (!(await askDiscard("Discard unsaved changes?"))) return;
     commitBuffer(() => savedBuffer);
     setBaseHash(savedHash);
     setOutcome(null);
@@ -329,12 +347,12 @@ function Editor({
               Preview
             </button>
             </div>
-            <button type="button" className="pb-editor-discard text-sm text-muted" disabled={save.isPending || (!dirty && !metadataDraft)} onClick={discard}>Discard</button>
+            <button type="button" className="pb-editor-discard text-sm text-muted" disabled={save.isPending || savingAsNew || (!dirty && !metadataDraft)} onClick={() => void discard()}>Discard</button>
             <button
               type="button"
               className="pb-editor-save rounded-md border border-primary-edge bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink"
               data-pb-save
-              disabled={save.isPending || (!dirty && !metadataDraft) || !editable}
+              disabled={save.isPending || savingAsNew || (!dirty && !metadataDraft) || !editable}
               onClick={requestSave}
             >
               {save.isPending ? "Saving…" : "Save"}<kbd className="ml-2 font-mono text-xs" aria-hidden="true" data-pb-save-hint>⌘S</kbd>
@@ -352,7 +370,8 @@ function Editor({
         {/* The narrowed outcome is a SUPERSET of the prop's {field, message} — legal only because TS
             skips excess-property checks on non-literal args; don't assume the prop type is exact. */}
         {outcome?.kind === "refusal" && <RefusalBanner refusal={outcome} />}
-        {outcome?.kind === "deleted" && <DeletedBanner buffer={buffer} root={root} initialPath={initialPath} />}
+        {outcome?.kind === "deleted" && <DeletedBanner buffer={buffer} root={root} initialPath={initialPath} saving={savingAsNew} setSaving={setSavingAsNew}
+          liveBuffer={() => { flushMetadata(); return bufferRef.current; }} />}
         {outcome?.kind === "notice" && (
           <p className="text-sm text-muted" data-pb-editor-notice>
             {outcome.message}
@@ -373,9 +392,66 @@ function Editor({
           )}
         </div>
       </div>
-
+      {discardDialog}
     </div>
   );
+}
+
+const LEAVE_QUESTION = "Discard unsaved changes and leave the editor?";
+
+interface DiscardQuestion { id: number; text: string; answer: (discard: boolean) => void }
+
+/**
+ * Asks in the page rather than through the native confirm(): the desktop app's WKWebView shows no confirm
+ * panel and answers false, so every guarded action refused silently there.
+ */
+function useDiscardDialog() {
+  const [question, setQuestion] = useState<DiscardQuestion | null>(null);
+  const open = useRef<DiscardQuestion | null>(null);
+  const asked = useRef(0);
+  useEffect(() => () => open.current?.answer(false), []);
+  function askDiscard(text: string): Promise<boolean> {
+    // A second way out while one question is open is refused, so an answer only acts on what it was asked.
+    if (open.current) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const next: DiscardQuestion = { id: ++asked.current, text, answer: (discard) => {
+        if (open.current !== next) return;
+        open.current = null;
+        setQuestion(null);
+        resolve(discard);
+      } };
+      open.current = next;
+      setQuestion(next);
+    });
+  }
+  return { discardDialog: question && <DiscardDialog key={question.id} question={question} />, askDiscard };
+}
+
+function DiscardDialog({ question }: { question: DiscardQuestion }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
+  // A fixed id could match a preview heading's slug.
+  const label = useId();
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    keep.current?.focus();
+    return () => { if (element.open) element.close(); };
+  }, []);
+  // Closing while still mounted lets the browser hand focus back to the control that asked.
+  const reply = (discard: boolean) => { dialog.current?.close(); question.answer(discard); };
+  return <dialog ref={dialog} className="pb-new-dialog max-w-md" aria-labelledby={label}
+    onCancel={(event) => { event.preventDefault(); reply(false); }}
+    // A StrictMode effect replay reopens the dialog before its queued close arrives; that close is not an answer.
+    onClose={(event) => { if (!event.currentTarget.open) question.answer(false); }}>
+    <h2 id={label} className="text-lg font-semibold text-ink">{question.text}</h2>
+    <footer className="mt-5 flex justify-end gap-3">
+      <button ref={keep} type="button" className="rounded-md px-3 py-2 text-sm text-muted hover:bg-hovered hover:text-ink"
+        onClick={() => reply(false)}>Keep editing</button>
+      <button type="button" className="rounded-md border border-primary-edge bg-primary px-4 py-2 text-sm font-medium text-primary-ink"
+        onClick={() => reply(true)}>Discard changes</button>
+    </footer>
+  </dialog>;
 }
 
 /**
@@ -480,11 +556,17 @@ async function sha256Hex(text: string): Promise<string | null> {
 const stripHashPrefix = (hash: string): string => (hash.startsWith("sha256:") ? hash.slice("sha256:".length) : hash);
 
 /** page_deleted — no rebase target; offer "save as new page" prefilled with the buffer (no dead-end, D-5). */
-function DeletedBanner({ buffer, root, initialPath }: { buffer: string; root: string; initialPath: string }) {
+function DeletedBanner({ buffer, root, initialPath, saving, setSaving, liveBuffer }: {
+  buffer: string; root: string; initialPath: string; saving: boolean; setSaving: (saving: boolean) => void; liveBuffer: () => string;
+}) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
 
   const folder = initialPath.includes("/") ? initialPath.slice(0, initialPath.lastIndexOf("/")) : "";
   const fallbackTitle = stripExtension(initialPath.slice(initialPath.lastIndexOf("/") + 1)) || "Untitled";
@@ -514,7 +596,11 @@ function DeletedBanner({ buffer, root, initialPath }: { buffer: string; root: st
         setError((result.created.warning ?? { message: "Saved, but not yet indexed." }).message);
         return;
       }
-      await router.navigate({ to: result.created.url });
+      // After the reader left this editor, an unguarded navigation would drop whatever they edit now.
+      if (!alive.current) return;
+      // The submitted draft now lives in the created page, so the marker skips only this editor's question (a pending
+      // New page create still holds the navigation). Edits made during the request are not in it, so they get asked about.
+      await router.navigate({ to: result.created.url, state: { pbSkipLeaveGuard: liveBuffer() === buffer } });
       return;
     }
     if (result.kind === "degraded") {

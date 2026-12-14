@@ -127,4 +127,10 @@ describe("interceptableHref", () => {
     expect(clickOn('<a href="/docs/guides/deploy-guide#rollback">x</a>')).toBeNull();
     window.history.replaceState(null, "", "/");
   });
+
+  it("routes a fragment link whose query differs from the current address", () => {
+    window.history.replaceState(null, "", "/docs/guides/deploy-guide?mode=edit");
+    expect(clickOn('<a href="/docs/guides/deploy-guide#rollback">x</a>')).toBe("/docs/guides/deploy-guide#rollback");
+    window.history.replaceState(null, "", "/");
+  });
 });

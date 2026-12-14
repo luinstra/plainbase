@@ -83,11 +83,7 @@ export function Sidebar({ showReview = false }: { showReview?: boolean }) {
           selected={selectedEntry}
           onSelect={(entry) => {
             if (!entry.tree.url) return;
-            setPreferences((current) => {
-              const next = { ...current, selectedRoot: entry.root };
-              writeSidebarPreferences(next);
-              return next;
-            });
+            // The effect above stores the root once the navigation lands; a refused one leaves the stored choice alone.
             router.history.push(entry.tree.url);
           }}
         />

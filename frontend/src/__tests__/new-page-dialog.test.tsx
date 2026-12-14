@@ -49,6 +49,17 @@ function mount(at = "/docs", options: { tree?: TreeResponse; initialTree?: Promi
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+/** Lets queued navigations and blockers run before asserting that nothing happened. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const CREATE_ANOTHER = "Discard unsaved changes and create another page?";
+const posts = (fetchSpy: ReturnType<typeof mount>["fetchSpy"]) =>
+  fetchSpy.mock.calls.filter(([input, init]) => init?.method === "POST" && String(input) === "/api/v1/pages");
+async function dirtyEditor(view: ReturnType<typeof render>) {
+  const dom = await waitFor(() => { const node = view.container.querySelector<HTMLElement>(".cm-content"); expect(node).not.toBeNull(); return node!; });
+  const editor = EditorView.findFromDOM(dom)!;
+  act(() => editor.dispatch({ changes: { from: editor.state.doc.length, insert: "Unsaved draft" } }));
+}
+
 async function open(view: ReturnType<typeof render>) {
   const action = await waitFor(() => {
     const link = view.container.querySelector<HTMLAnchorElement>("[data-pb-new-page]");
@@ -270,6 +281,74 @@ describe("new page modal navigation", () => {
     expect(EditorView.findFromDOM(dom)).toBe(editor);
     expect(editor.state.selection.main.anchor).toBe(3);
     expect(editor.state.selection.main.head).toBe(7);
+  });
+
+  it("asks before creating over a dirty editor and creates once after Discard changes", async () => {
+    const { view, history, fetchSpy } = mount(record.url + "?mode=edit", {
+      create: Promise.resolve(json({ id: "01900000-0000-7000-8000-000000000002", url: "/docs/created", content_hash: record.content_hash, commit: null }, 201)) });
+    await dirtyEditor(view);
+    await open(view);
+    await settle();
+    expect(view.queryByRole("dialog", { name: CREATE_ANOTHER })).toBeNull();
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Another page" } });
+    fireEvent.click(view.getByRole("button", { name: "Create page" }));
+    fireEvent.click(await view.findByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(view.queryByRole("dialog", { name: CREATE_ANOTHER })).toBeNull());
+    await settle();
+    expect(posts(fetchSpy)).toHaveLength(0);
+    fireEvent.click(view.getByRole("button", { name: "Create page" }));
+    await view.findByRole("dialog", { name: CREATE_ANOTHER });
+    fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+    const leave = () => view.queryByRole("dialog", { name: "Discard unsaved changes and leave the editor?" });
+    await waitFor(() => expect(history.location.pathname === "/docs/created" || leave() !== null).toBe(true));
+    expect(leave()).toBeNull();
+    expect(history.location.pathname).toBe("/docs/created");
+    await settle();
+    expect(posts(fetchSpy)).toHaveLength(1);
+  });
+
+  it("never creates after its dialog closes while the discard question is open", async () => {
+    const { view, history, fetchSpy } = mount(record.url + "?mode=edit");
+    await dirtyEditor(view);
+    await open(view);
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Another page" } });
+    fireEvent.click(view.getByRole("button", { name: "Create page" }));
+    await view.findByRole("dialog", { name: CREATE_ANOTHER });
+    act(() => history.back());
+    await waitFor(() => expect(view.queryByRole("dialog", { name: "New page" })).toBeNull());
+    fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+    await settle();
+    expect(posts(fetchSpy)).toHaveLength(0);
+  });
+
+  it("keeps a pending create's blocker in force over the editor's canonical replace", async () => {
+    let resolve!: (response: Response) => void;
+    const create = new Promise<Response>((done) => { resolve = done; });
+    const { view, history, client, fetchSpy } = mount(record.url + "?mode=edit", { create });
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
+    await open(view);
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Held" } });
+    fireEvent.click(view.getByRole("button", { name: "Create page" }));
+    await waitFor(() => expect(posts(fetchSpy)).toHaveLength(1));
+    act(() => client.setQueryData(pageByPathQuery("docs/handbook/current").queryKey, { ...record, url: "/docs/handbook/moved" }));
+    await settle();
+    expect(history.location.pathname).toBe(record.url);
+    expect(view.getByRole("dialog", { name: "New page" })).toBeTruthy();
+    await act(async () => resolve(json({ error: { code: "page_exists", message: "Exists", path: "taken.md" } }, 409)));
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("taken.md"));
+  });
+
+  it("sends one create for two quick clicks over a clean editor", async () => {
+    const { view, fetchSpy } = mount(record.url + "?mode=edit");
+    await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).not.toBeNull());
+    await open(view);
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Another page" } });
+    const create = view.getByRole("button", { name: "Create page" });
+    fireEvent.click(create);
+    fireEvent.click(create);
+    await waitFor(() => expect(view.getByRole("alert").textContent).toContain("taken.md"));
+    await settle();
+    expect(posts(fetchSpy)).toHaveLength(1);
   });
 
   it.each([

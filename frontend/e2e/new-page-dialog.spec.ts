@@ -149,12 +149,14 @@ test("dirty editor survives cancel and failed create, and discard refusal sends 
     posts++;
     await route.fulfill({ status: 409, json: { error: { code: "page_exists", message: "Already exists", path: "taken.md" } } });
   });
-  page.once("dialog", (dialog) => dialog.dismiss());
+  const question = page.getByRole("dialog", { name: "Discard unsaved changes and create another page?" });
   await page.locator("[data-pb-new-create]").click();
+  await question.getByRole("button", { name: "Keep editing" }).click();
+  await expect(question).toHaveCount(0);
   expect(posts).toBe(0);
   await expect(page.getByRole("dialog", { name: "New page" })).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
   await page.locator("[data-pb-new-create]").click();
+  await question.getByRole("button", { name: "Discard changes" }).click();
   await expect(page.getByRole("alert")).toContainText("taken.md");
   expect(posts).toBe(1);
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
