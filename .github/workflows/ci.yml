@@ -44,7 +44,7 @@ jobs:
           install_args: --locked
 
       - name: Install pinned Rust toolchain
-        working-directory: server-rs
+        working-directory: server
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
@@ -60,7 +60,7 @@ jobs:
         id: manifest
         # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
         shell: bash
-        working-directory: server-rs
+        working-directory: server
         run: |
           test "$(grep -c '^version = ' Cargo.toml)" -eq 1
           hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
@@ -69,7 +69,7 @@ jobs:
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: server-rs -> target
+          workspaces: server -> target
           key: ${{ steps.manifest.outputs.hash }}
 
       - name: Check Rust formatting, Clippy lints, desktop lock resolution and pins
@@ -93,7 +93,7 @@ jobs:
           install_args: --locked
 
       - name: Install pinned Rust toolchain
-        working-directory: server-rs
+        working-directory: server
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
@@ -109,7 +109,7 @@ jobs:
         id: manifest
         # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
         shell: bash
-        working-directory: server-rs
+        working-directory: server
         run: |
           test "$(grep -c '^version = ' Cargo.toml)" -eq 1
           hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
@@ -118,12 +118,12 @@ jobs:
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: server-rs -> target
+          workspaces: server -> target
           key: ${{ steps.manifest.outputs.hash }}
 
       # The release-graph test runs an offline `cargo tree --target all`, which needs every platform's crates.
       - name: Fetch Cargo dependencies for every target
-        working-directory: server-rs
+        working-directory: server
         run: cargo fetch --locked
 
       - name: Run Rust workspace tests
@@ -142,7 +142,7 @@ jobs:
           install_args: --locked
 
       - name: Install pinned Rust toolchain
-        working-directory: server-rs
+        working-directory: server
         run: |
           channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
           rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
@@ -158,7 +158,7 @@ jobs:
         id: manifest
         # Explicit bash adds pipefail, so a failed grep fails the step instead of hashing empty input.
         shell: bash
-        working-directory: server-rs
+        working-directory: server
         run: |
           test "$(grep -c '^version = ' Cargo.toml)" -eq 1
           hash=$(grep -v '^version = ' Cargo.toml | sha256sum | cut -c1-16)
@@ -167,26 +167,26 @@ jobs:
       - name: Cache Cargo downloads and build output
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: server-rs -> target
+          workspaces: server -> target
           key: ${{ steps.manifest.outputs.hash }}
 
       - name: Build and verify the Rust release distribution
         run: mise run rust:dist-check
 
       - name: Enforced auth smoke (Rust release)
-        run: bash scripts/ci/enforced-auth-smoke.sh ./server-rs/target/release/plainbase
+        run: bash scripts/ci/enforced-auth-smoke.sh ./server/target/release/plainbase
 
       - name: Server home directory CLI smoke (Rust release)
-        run: scripts/ci/server-home-smoke.sh "$GITHUB_WORKSPACE/server-rs/target/release/plainbase"
+        run: scripts/ci/server-home-smoke.sh "$GITHUB_WORKSPACE/server/target/release/plainbase"
 
       - name: Rust startup bound (2 s on shared runners)
-        run: bash scripts/ci/native-startup-bound.sh ./server-rs/target/release/plainbase 8082 2000
+        run: bash scripts/ci/native-startup-bound.sh ./server/target/release/plainbase 8082 2000
 
       - name: Upload Rust release executable
         uses: actions/upload-artifact@v7
         with:
           name: plainbase-rust-linux-x64
-          path: server-rs/target/release/plainbase
+          path: server/target/release/plainbase
           if-no-files-found: error
 
   multi-root-smoke:
@@ -318,17 +318,17 @@ jobs:
           path: |
             frontend/test-results/
 
-  # ---- Rust dependency policy: advisories, licenses, bans and sources (server-rs/deny.toml, desktop/deny.toml) ----
+  # ---- Rust dependency policy: advisories, licenses, bans and sources (server/deny.toml, desktop/deny.toml) ----
   rust-deny:
     name: Rust dependency policy (cargo-deny)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Check the server-rs dependency policy
+      - name: Check the server dependency policy
         uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
         with:
-          manifest-path: server-rs/Cargo.toml
+          manifest-path: server/Cargo.toml
           command: check
 
       - name: Check the desktop dependency policy

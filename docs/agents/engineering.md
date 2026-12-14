@@ -17,7 +17,7 @@ Read for code, architecture, dependency, storage and configuration work. The
 - A scan proves what it read, not that unread pages were deleted. Unwitnessed bindings require the
   existing absence-proof/freshness protocol, not percentages, empty-directory heuristics or watcher
   events alone. Preserve limbo and recovery records. Review the
-  [absence pass](../../server-rs/crates/plainbase-domain/src/service/index_builder/absence_pass.rs),
+  [absence pass](../../server/crates/plainbase-domain/src/service/index_builder/absence_pass.rs),
   `AbsenceProof` and the retirement transaction together when changing deletion or publication.
 - Safety/authority inputs get no implicit defaults. Require callers to supply evidence explicitly,
   especially where an empty witness set permits more deletion. Put these requirements in types and
@@ -41,7 +41,7 @@ Read for code, architecture, dependency, storage and configuration work. The
   lock from BEGIN. Keep expensive non-DB work (hashing, file I/O, network) outside it while retaining
   necessary transactional checks. Audit callers and cleanup whenever a change moves where exceptions
   can occur. See [SQLite operations](../operating-plainbase.md) and the
-  [driver](../../server-rs/crates/plainbase-store/src/app_db/begin_immediate_sqlite_driver.rs).
+  [driver](../../server/crates/plainbase-store/src/app_db/begin_immediate_sqlite_driver.rs).
 - Size memory bounds for the workload and concurrency. In object mode, measure cold hydration as
   well as serving against the deployment's memory limit. See
   [container trust and memory](../deploy/object-storage.md#container-trust-and-memory).
@@ -56,7 +56,7 @@ Read for code, architecture, dependency, storage and configuration work. The
 - When a pre-1.0 namespace decision arises, propose useful reservations while they are cheap to remove;
   adding them later can refuse existing installations. Check actual registrations and refusal paths.
   Update test names/rationale with the behavior, not just booleans. See
-  [reserved root segments](../../server-rs/crates/plainbase-domain/src/root/reserved_segments.rs).
+  [reserved root segments](../../server/crates/plainbase-domain/src/root/reserved_segments.rs).
 - Reader addresses come from server-provided page/folder URLs. After a by-path 404, compare the pathname
   with folder URLs through the shared content key and use the server URL for navigation. An authored
   index/README replaces the generated listing, and its bare-page address canonicalizes to the folder

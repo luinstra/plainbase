@@ -30,7 +30,7 @@ const contribReferenceAllowlist: Record<string, { reason: string; lines?: string
   "frontend/src/__tests__/theme-boundary.test.ts": { reason: "this test" },
   "frontend/src/__tests__/theme-docs.test.ts": { reason: "checks that the contrib Tinted README cites the pinned corpus" },
   "frontend/src/__tests__/tinted/pipeline.ts": { reason: "the offline Tinted check, run by its own vitest config" },
-  "server-rs/crates/plainbase-fs/src/local_theme_stylesheets.rs": {
+  "server/crates/plainbase-fs/src/local_theme_stylesheets.rs": {
     reason: "shipping source; its one mention is a fixture path inside #[cfg(test)]",
     lines: ['.join("../../../contrib/tinted/sources/upstream/base16-dracula.yaml"),'],
   },
@@ -38,7 +38,7 @@ const contribReferenceAllowlist: Record<string, { reason: string; lines?: string
 
 // Known build inputs, checked even without git, since each one decides what enters the frontend bundle or binary.
 const buildInputs = [
-  "scripts/tasks/cargo.py", "server-rs/crates/plainbase-http/build.rs", "server-rs/crates/plainbase-http/frontend_table.rs",
+  "scripts/tasks/cargo.py", "server/crates/plainbase-http/build.rs", "server/crates/plainbase-http/frontend_table.rs",
   ".github/workflows/release.yml", "scripts/ci/stage-docker-binary.sh", "Dockerfile", "frontend/vite.config.ts",
   "frontend/plugins/themeStylesheets.ts", "mise.toml", "frontend/package.json",
 ];

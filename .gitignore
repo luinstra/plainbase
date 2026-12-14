@@ -4,7 +4,6 @@ build/
 # Left by the pre-0.8 Gradle build in older checkouts
 .gradle/
 .kotlin/
-/server/test-results-native/
 
 # Staged Linux executable for the OCI image
 /dist/docker/
@@ -38,7 +37,7 @@ frontend/playwright-report/
 *.db-wal
 *.db-shm
 # ...but the app database schema baselines ARE committed
-!server-rs/crates/plainbase-store/schema/*.db
+!server/crates/plainbase-store/schema/*.db
 
 # Env
 .env

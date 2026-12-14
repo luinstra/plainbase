@@ -260,7 +260,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the guide states the stylesheet byte cap", () => {
-    const cap = byteCap(readFileSync("../server-rs/crates/plainbase-fs/src/local_theme_stylesheets.rs", "utf8"));
+    const cap = byteCap(readFileSync("../server/crates/plainbase-fs/src/local_theme_stylesheets.rs", "utf8"));
     expect(guide(), "stylesheet byte cap").toContain(`${code(String(cap))} bytes`);
   });
 
@@ -282,7 +282,7 @@ describe("the theming guide matches its sources", () => {
   });
 
   it("the scheme failure reasons match the parser", () => {
-    const source = readFileSync("../server-rs/crates/plainbase-domain/src/theming/tinted_scheme.rs", "utf8");
+    const source = readFileSync("../server/crates/plainbase-domain/src/theming/tinted_scheme.rs", "utf8");
     expect(documentedSchemeReasons(guide())).toEqual(schemeReasons(source).map(code).sort());
   });
 

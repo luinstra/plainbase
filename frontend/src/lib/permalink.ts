@@ -1,8 +1,8 @@
 /**
  * The client half of the `/p/` permalink contract. Two mirrors of server code, deliberately in one
  * file so emission and parse cannot drift:
- *  - `permalinkOf` mirrors `Permalink::of` in `server-rs/crates/plainbase-domain/src/root/rooted_page_id.rs`;
- *  - `parsePermalink` mirrors `server-rs/crates/plainbase-http/src/routes/permalink_route.rs`'s dispatch ORDER: a leading
+ *  - `permalinkOf` mirrors `Permalink::of` in `server/crates/plainbase-domain/src/root/rooted_page_id.rs`;
+ *  - `parsePermalink` mirrors `server/crates/plainbase-http/src/routes/permalink_route.rs`'s dispatch ORDER: a leading
  *    id-shaped segment is a BARE permalink (trailing segments decorative), otherwise a leading root
  *    segment followed by a CANONICAL-id one is the ROOTED form.
  *

@@ -171,7 +171,7 @@ being ambiguous with the bare `/p/{id}` permalink.
 - one of Plainbase's own top-level URLs, live or foreseeable - `api`, `assets`, `browse`, `healthz`,
   `p`, `fonts`, the SPA's `admin`, `discussions`, `new` and `review`, and the auth/ops/discovery vocabulary
   (`login`, `search`, `session`, `settings`, `static`, `metrics`, `well-known` and the rest). The
-  [full reserved-segment list](../server-rs/crates/plainbase-domain/src/root/reserved_segments.rs)
+  [full reserved-segment list](../server/crates/plainbase-domain/src/root/reserved_segments.rs)
   includes names reserved for future use.
 - anything beginning `pb-` or `plainbase-`, or the bare stems `pb` and `plainbase`;
 - a `v` followed by digits and nothing else (`v1`, `v2`, `v10`), which keeps the API-version namespace

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks, tests or bundles the desktop shell in desktop/ with the server-rs toolchain and release executable.
+"""Checks, tests or bundles the desktop shell in desktop/ with the server toolchain and release executable.
 
 Usage: desktop.py pins|check|build
 
@@ -39,14 +39,14 @@ def _toml(path: Path) -> dict[str, Any]:
 
 
 def pins() -> None:
-    """Fails unless desktop/ uses the server-rs toolchain, rust-version and release version."""
+    """Fails unless desktop/ uses the server toolchain, rust-version and release version."""
     if _toml(DESKTOP / "rust-toolchain.toml") != _toml(cargo.WORKSPACE / "rust-toolchain.toml"):
-        cargo.fail("desktop/rust-toolchain.toml must equal server-rs/rust-toolchain.toml")
+        cargo.fail("desktop/rust-toolchain.toml must equal server/rust-toolchain.toml")
     server = _toml(cargo.WORKSPACE / "Cargo.toml")["workspace"]["package"]
     desktop = _toml(DESKTOP / "Cargo.toml")["package"]
     for key in ("rust-version", "version"):
         if desktop.get(key) != server[key]:
-            cargo.fail(f"desktop/Cargo.toml has {key} {desktop.get(key)!r}; the server-rs workspace has {server[key]!r}")
+            cargo.fail(f"desktop/Cargo.toml has {key} {desktop.get(key)!r}; the server workspace has {server[key]!r}")
 
 
 def _host(rustc: str) -> str:
