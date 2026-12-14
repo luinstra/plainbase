@@ -10,19 +10,19 @@ import { useFormEntry } from "../lib/useFormEntry";
 import { NewPageDialog } from "./NewPageDialog";
 
 interface CreationEntry { sourceHref: string; root: string; folder: string; sessionKey: string }
-declare module "@tanstack/history" { interface HistoryState { pbNewPage?: CreationEntry } }
+declare module "@tanstack/history" { interface HistoryState { pbNewPage?: CreationEntry; pbSkipLeaveGuard?: boolean } }
 interface CreationContext {
   isOpen: boolean;
   ready: boolean;
   root: string | undefined;
   folder: string;
   open: (root: string, folder: string, opener: HTMLElement) => void;
-  registerLeaveGuard: (guard: () => boolean) => () => void;
+  registerLeaveGuard: (guard: () => boolean | Promise<boolean>) => () => void;
 }
 const Creation = createContext<CreationContext | null>(null);
 export function useNewPageFlow() { return useContext(Creation); }
 
-export function useCreationLeaveGuard(guard: () => boolean) {
+export function useCreationLeaveGuard(guard: () => boolean | Promise<boolean>) {
   const flow = useNewPageFlow();
   const latest = useRef(guard);
   latest.current = guard;
@@ -74,8 +74,8 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
     : null) === true;
   const opener = useRef<{ element: HTMLElement; href: string } | null>(null);
   const opening = useRef(false);
-  const leaveGuard = useRef<(() => boolean) | null>(null);
-  const registerLeaveGuard = useCallback((guard: () => boolean) => {
+  const leaveGuard = useRef<(() => boolean | Promise<boolean>) | null>(null);
+  const registerLeaveGuard = useCallback((guard: () => boolean | Promise<boolean>) => {
     leaveGuard.current = guard;
     return () => { if (leaveGuard.current === guard) leaveGuard.current = null; };
   }, []);

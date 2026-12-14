@@ -31,7 +31,9 @@ use plainbase_domain::service::{
 };
 use plainbase_fs::{DataDirLock, Marker};
 use plainbase_git::GitExecutor;
-use plainbase_http::{HttpAdmission, HttpFailure, HttpServer, HttpStopOutcome, http_runtime};
+use plainbase_http::{
+    EngineFailureOwner, HttpAdmission, HttpFailure, HttpServer, HttpStopOutcome, http_runtime,
+};
 use plainbase_lifecycle::{
     CleanupDomain, FailureSink, LifecycleFailure, Phase, StopCause, StopLatch,
 };
@@ -406,7 +408,7 @@ impl HookChild {
                     runtime.handle(),
                     (Ipv4Addr::LOCALHOST, u16::try_from(fixture.args.port)?).into(),
                     PlainbaseConfig::DEFAULT_HOST,
-                    server.configured_engine_failure_owner(),
+                    EngineFailureOwner::Join,
                 )?;
                 publish_bound_port_on_ready(server, fixture.args.required_path("--bound-port")?)?;
                 if !wait_for_file(fixture.args.required_path("--trigger")?, || {

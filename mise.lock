@@ -19,6 +19,15 @@ url = "https://nodejs.org/dist/v26.8.2/node-v26.8.2-linux-x64.tar.gz"
 checksum = "sha256:974b6d5fb2fc7c33ff2354db0902b4e91c2de01ec8acc6de48e543c97e18c9e1"
 url = "https://nodejs.org/dist/v26.8.2/node-v26.8.2-darwin-arm64.tar.gz"
 
+[[tools."npm:@tauri-apps/cli"]]
+version = "2.13.0"
+aube = { path = ".mise/locks/npm-tauri-apps-cli/2.13.0", digest = "sha256:843ed17694c78321a9af480271df74037456122d239f5488c627189dccb2c94b" }
+backend = "npm:@tauri-apps/cli"
+specifiers = ["2.13.0"]
+
+[tools."npm:@tauri-apps/cli".provenance]
+repository = "github.com/tauri-apps/tauri"
+
 [[tools."npm:npm"]]
 version = "12.0.2"
 aube = { path = ".mise/locks/npm-npm/12.0.2", digest = "sha256:3ed3e14903ee7b444a8e77318856561ede05bcc131425a2c12718d69f3029503" }

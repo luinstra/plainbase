@@ -72,12 +72,16 @@ async function appendToEditor(view: ReturnType<typeof render>, text: string) {
   });
 }
 
+/** Lets queued navigations and blockers run before asserting that nothing happened. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const LEAVE = "Discard unsaved changes and leave the editor?";
+
 afterEach(() => vi.unstubAllGlobals());
 
 describe("W6 editor", () => {
-  it("keeps Done separate from modes and preserves a dirty draft when discard is cancelled", async () => {
+  it("keeps Done separate from modes and asks in the app before leaving a dirty draft", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ html: "", headings: [] })));
-    const confirm = vi.fn(() => false);
+    const confirm = vi.fn();
     vi.stubGlobal("confirm", confirm);
     const { view, history } = renderEditorAt("/docs/guides/deploy-guide?mode=edit", (qc) => {
       qc.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse("/docs/guides/deploy-guide"));
@@ -92,8 +96,38 @@ describe("W6 editor", () => {
     expect(viewAction?.closest('[aria-label="Editor mode"]')).toBeNull();
     expect(view.container.querySelector("[data-pb-header] [data-pb-view-page]")).toBeNull();
     fireEvent.click(viewAction!);
-    expect(confirm).toHaveBeenCalledWith("Discard unsaved changes and view this page?");
+    expect(confirm).not.toHaveBeenCalled();
+    await view.findByRole("dialog", { name: LEAVE });
+    fireEvent.click(view.getByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await settle();
     expect(history.location.href).toBe("/docs/guides/deploy-guide?mode=edit");
+    expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("Keep this draft.");
+
+    fireEvent.click(viewAction!);
+    fireEvent(await view.findByRole("dialog", { name: LEAVE }), new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+    await settle();
+    expect(history.location.href).toBe("/docs/guides/deploy-guide?mode=edit");
+
+    fireEvent.click(viewAction!);
+    await view.findByRole("dialog", { name: LEAVE });
+    fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(history.location.href).toBe("/docs/guides/deploy-guide"));
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it("keeps a dirty draft without asking when the page's canonical address moves", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => jsonResponse(String(input).includes("/by-path/")
+      ? pageResponse("/docs/guides/moved") : { html: "", headings: [] })));
+    const { view, history, queryClient } = renderEditorAt("/docs/guides/deploy-guide?mode=edit", (qc) => {
+      qc.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse("/docs/guides/deploy-guide"));
+    });
+    await appendToEditor(view, "Keep this draft.\n");
+    act(() => queryClient.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse("/docs/guides/moved")));
+    await waitFor(() => expect(history.location.href).toBe("/docs/guides/moved?mode=edit"));
+    await settle();
+    expect(view.queryByRole("dialog")).toBeNull();
     expect(view.container.querySelector("[data-pb-codemirror]")?.textContent).toContain("Keep this draft.");
   });
 

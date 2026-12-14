@@ -203,7 +203,6 @@ pub fn with_app<T>(
         let client = plainbase_module(
             state.clone(),
             EmbeddedFrontend::embedded(),
-            None,
             CancellationToken::new(),
         )?
         .into_router(admission.clone(), READ_TIMEOUT)

@@ -6,5 +6,6 @@
   {"argv": ["-h"], "status": 0},
   {"argv": ["--version"], "status": 0},
   {"argv": ["-V"], "status": 0},
-  {"argv": ["--"], "status": 2}
+  {"argv": ["--"], "status": 2},
+  {"argv": ["desktop-serve"], "status": 2}
 ]

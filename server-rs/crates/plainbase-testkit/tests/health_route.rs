@@ -16,8 +16,7 @@ use plainbase_domain::{
 use plainbase_http::mcp::MCP_PATH;
 use plainbase_http::routes::{EmbeddedFrontend, FrontendBundle, SpaTopLevel};
 use plainbase_http::{
-    HttpAdmission, HttpModule, ManagedHttpPolicy, READ_TIMEOUT, mounted_top_level_segments,
-    plainbase_module,
+    HttpAdmission, HttpModule, READ_TIMEOUT, mounted_top_level_segments, plainbase_module,
 };
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -28,7 +27,7 @@ use support::mcp::McpDiscussionFixture;
 use support::rest::{
     BoxError, NativeRestOptions, RestHarness, TestRouteOptions, with_rest_services,
 };
-use support::rest_module::{assert_shell_cache_policy, bundle_top_level, module_client};
+use support::rest_module::{assert_shell_cache_policy, bundle_top_level, rest_module_client};
 use support::rest_multiroot::finish_rest_fixture;
 
 pub mod support;
@@ -36,7 +35,7 @@ pub mod support;
 #[test]
 fn healthz_returns_ok_with_version() -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
-        let client = module_client(parts, None)?;
+        let client = rest_module_client(parts)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -124,38 +123,6 @@ fn registrations_are_reached_in_public_mode() -> Result<(), BoxError> {
 }
 
 #[test]
-fn managed_module_has_no_mcp_route() -> Result<(), BoxError> {
-    with_rest_services(NativeRestOptions::default(), |parts| {
-        let policy = Arc::new(ManagedHttpPolicy::new("test-instance".to_owned()));
-        let origin = policy.bind("127.0.0.1", 8675)?;
-        let authority = origin.parse::<http::Uri>()?;
-        let authority = authority.authority().ok_or("missing managed authority")?;
-        let router = module_client(parts, Some(policy))?;
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(async {
-                let health = router
-                    .clone()
-                    .oneshot(
-                        Request::get("/healthz")
-                            .header(header::HOST, authority.as_str())
-                            .body(Body::empty())?,
-                    )
-                    .await?;
-                assert_eq!(health.status(), StatusCode::OK);
-                assert_eq!(
-                    health.headers()[ManagedHttpPolicy::INSTANCE_HEADER],
-                    "test-instance"
-                );
-                let mcp = request(&router, Method::GET, MCP_PATH, authority.as_str()).await?;
-                assert_api_fallback(&mcp, MCP_PATH);
-                Ok(())
-            })
-    })
-}
-
-#[test]
 fn root_redirects_to_the_primary_root() -> Result<(), BoxError> {
     assert_root_redirect("/", "/docs")
 }
@@ -183,7 +150,7 @@ fn mounted_top_level_inventory_reaches_handlers_in_every_auth_mode() -> Result<(
                 ..NativeRestOptions::default()
             },
             |parts| {
-                let router = module_client(parts, None)?;
+                let router = rest_module_client(parts)?;
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
@@ -267,7 +234,7 @@ fn public_mode_serves_content_assets_and_permalinks() -> Result<(), BoxError> {
             ..NativeRestOptions::default()
         },
         |parts| {
-            let router = module_client(parts, None)?;
+            let router = rest_module_client(parts)?;
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?
@@ -307,7 +274,7 @@ fn the_tree_carries_public_true_only_in_public_mode() -> Result<(), BoxError> {
                 ..NativeRestOptions::default()
             },
             |parts| {
-                let router = module_client(parts, None)?;
+                let router = rest_module_client(parts)?;
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()?
@@ -332,7 +299,7 @@ fn the_tree_carries_public_true_only_in_public_mode() -> Result<(), BoxError> {
 
 fn assert_root_redirect(path: &str, location: &str) -> Result<(), BoxError> {
     with_rest_services(NativeRestOptions::default(), |parts| {
-        let router = module_client(parts, None)?;
+        let router = rest_module_client(parts)?;
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?
@@ -397,7 +364,6 @@ fn with_registration_module<T>(
                 .with_discussions(Some(discussions.transport.clone()))
                 .seal(),
             EmbeddedFrontend::embedded(),
-            None,
             CancellationToken::new(),
         )?;
         check(module)

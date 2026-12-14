@@ -207,7 +207,7 @@ mod rust_only {
     use std::sync::OnceLock;
 
     use plainbase_config::AuthMode;
-    use plainbase_lifecycle::StopCause;
+    use plainbase_lifecycle::{StopCause, TerminationSignal};
 
     use super::*;
     use crate::RunFailureSource;
@@ -238,7 +238,7 @@ mod rust_only {
         let bound = Arc::clone(&bound_at_close);
         let control = ServerRunControl {
             arm: Some(Box::new(|latch| {
-                assert!(latch.request(StopCause::StdinClosed));
+                assert!(latch.request(StopCause::Signal(TerminationSignal::Terminate.number())));
             })),
             start_server: Box::new(|_, _| Err("start called after the stop request".into())),
             close_http: Box::new(move |server| {

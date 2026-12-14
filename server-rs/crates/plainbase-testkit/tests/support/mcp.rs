@@ -532,7 +532,6 @@ pub fn mcp_module(parts: RouteParts, token: CancellationToken) -> Result<HttpMod
     Ok(plainbase_module(
         parts.seal(),
         EmbeddedFrontend::embedded(),
-        None,
         token,
     )?)
 }
@@ -545,7 +544,6 @@ pub fn mcp_module_with<H: rmcp::ServerHandler>(
     Ok(plainbase_module_with_mcp(
         parts.seal(),
         EmbeddedFrontend::embedded(),
-        None,
         token,
         build_server,
     )?)

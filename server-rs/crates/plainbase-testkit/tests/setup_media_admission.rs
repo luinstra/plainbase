@@ -80,7 +80,6 @@ fn check_rejected_media(
         let server = HttpServer::new(
             state.clone(),
             EmbeddedFrontend::embedded(),
-            None,
             owner.failure_sink(),
             Arc::default(),
             Default::default(),

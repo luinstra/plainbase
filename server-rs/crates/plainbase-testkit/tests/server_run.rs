@@ -44,7 +44,9 @@ use plainbase_domain::service::{
 use plainbase_fs::{DataDirLock, LocalContentStore, Marker, RealFileAtomics, close_file};
 use plainbase_http::mcp::MCP_PATH;
 use plainbase_http::{HttpAdmission, RouteState};
-use plainbase_lifecycle::{CleanupDomain, LifecycleFailure, StopCause, StopLatch};
+use plainbase_lifecycle::{
+    CleanupDomain, LifecycleFailure, StopCause, StopLatch, TerminationSignal,
+};
 use plainbase_store::app_db::{
     AppDb, AppDbCleanupFailure, DatabaseFactory, DatabaseVersionError, SqliteIdMapRepository,
     SqliteProposalRepository, query,
@@ -921,7 +923,7 @@ impl RunningFixture {
             let latch = latch
                 .get()
                 .ok_or_else(|| io::Error::other("the serving stop latch was not armed"))?;
-            let _ = latch.request(StopCause::StdinClosed);
+            let _ = latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
             match stopped {
                 Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
                 Err(error) => Err(error.into()),
@@ -2726,7 +2728,7 @@ fn the_observed_cleanup_thread_converges_with_normal_return_and_removes_its_hook
             .recv_timeout(START_WAIT)
             .map_err(|error| io::Error::other(format!("start control was not entered: {error}")))?;
         let latch = armed.try_recv()?;
-        assert!(latch.request(StopCause::StdinClosed));
+        assert!(latch.request(StopCause::Signal(TerminationSignal::Terminate.number())));
         drop(allow_return);
         // Only the owner runs teardown. Completion is observed by joining that owner.
         let outcome = join_worker(

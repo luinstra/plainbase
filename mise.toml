@@ -64,11 +64,14 @@ depends = ["npm-install"]
 run = "python3 scripts/tasks/frontend_smoke.py"
 
 [tasks."rust:lint"]
-description = "Checks formatting and lints all targets of the Rust workspace"
+description = "Checks formatting, Clippy, desktop lock resolution and pins"
 depends = ["tools:check"]
 run = [
   "python3 scripts/tasks/cargo.py --dist fixture fmt --all --check",
   "python3 scripts/tasks/cargo.py --dist fixture clippy --workspace --all-targets -- -D warnings",
+  # Proves only that desktop/Cargo.lock still resolves; compile breaks surface in desktop:check on macOS.
+  "python3 scripts/tasks/cargo.py --dist fixture metadata --format-version 1 --manifest-path ../desktop/Cargo.toml > /dev/null",
+  "python3 scripts/tasks/desktop.py pins",
 ]
 
 [tasks."rust:test"]
@@ -93,6 +96,17 @@ run = "python3 scripts/tasks/release_binary.py"
 description = "Tests the production frontend bundle and smokes the Rust release executable"
 depends = ["rust:release"]
 run = "python3 scripts/tasks/production_dist_check.py"
+
+[tasks."desktop:check"]
+description = "Checks formatting, lints, builds and tests the desktop shell on Apple Silicon macOS"
+depends = ["rust:release"]
+run = "python3 scripts/tasks/desktop.py check"
+
+[tasks."desktop:build"]
+description = "Bundles the desktop shell as Plainbase.app on Apple Silicon macOS"
+depends = ["rust:release"]
+tools = { "npm:@tauri-apps/cli" = "2.13.0" }
+run = "python3 scripts/tasks/desktop.py build"
 
 [tasks.build]
 description = "The code-change floor: the frontend, then the Rust workspace"

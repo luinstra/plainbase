@@ -20,7 +20,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::put_service;
 use axum::{Extension, Router};
-use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use http_body_util::BodyExt;
 use hyper::body::{Body as HttpBody, Frame, Incoming, SizeHint};
 use hyper::server::conn::http1;
@@ -56,9 +56,8 @@ use crate::routes::{
     with_remaining_api_route_matching,
 };
 use crate::{
-    AdmissionError, Admitted, HttpAdmission, InlineScriptHashError, LocalAuthority,
-    ManagedHttpPolicy, ManagedHttpPolicyRefusal, RouteState, install_shell_security_headers,
-    shell_security_headers_plugin,
+    AdmissionError, Admitted, HttpAdmission, InlineScriptHashError, LocalAuthority, RouteState,
+    install_shell_security_headers, shell_security_headers_plugin,
 };
 
 /// Time from a response to the next request's headers, including any unread body.
@@ -138,8 +137,6 @@ enum StopFailureReplay {
 pub enum EngineFailureOwner {
     Stop,
     Join,
-    /// The HTTP closer reports the failure at its teardown position.
-    Closer,
 }
 
 pub type HttpEngineHook = Arc<dyn Fn() -> Result<(), BoxError> + Send + Sync>;
@@ -279,7 +276,7 @@ struct EngineFailures {
 }
 
 impl EngineFailures {
-    fn record(&self, failure: HttpFailure, owner: EngineFailureOwner) {
+    fn record(&self, failure: HttpFailure) {
         // Snapshot the cause chain outside the lock so delivery keeps sole ownership of the original payload.
         let (diagnostic, report_error): (String, BoxError) = match &failure {
             HttpFailure::Error(error) => {
@@ -301,10 +298,7 @@ impl EngineFailures {
         {
             let mut first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
             if first.is_none() {
-                // The closer records its own failure when it reaches this payload during teardown.
-                if owner != EngineFailureOwner::Closer {
-                    self.sink.record(CleanupDomain::Construction, report_error);
-                }
+                self.sink.record(CleanupDomain::Construction, report_error);
                 *first = Some(failure);
             }
         }
@@ -326,7 +320,6 @@ pub struct HttpServer {
     admission: Arc<HttpAdmission>,
     router: Router,
     control: HttpServerControl,
-    configured_failure_owner: EngineFailureOwner,
     failures: Arc<EngineFailures>,
     stop_latch: Arc<StopLatch>,
     shutdown: CancellationToken,
@@ -348,14 +341,12 @@ impl HttpServer {
     pub fn new(
         state: RouteState,
         frontend: EmbeddedFrontend,
-        managed: Option<Arc<ManagedHttpPolicy>>,
         sink: FailureSink,
         stop_latch: Arc<StopLatch>,
         control: HttpServerControl,
     ) -> Result<Self, HttpModuleError> {
         Self::with_router(sink, stop_latch, control, |admission, read_timeout, mcp| {
-            Ok(plainbase_module(state, frontend, managed, mcp)?
-                .into_router(admission, read_timeout))
+            Ok(plainbase_module(state, frontend, mcp)?.into_router(admission, read_timeout))
         })
     }
 
@@ -378,7 +369,6 @@ impl HttpServer {
             admission,
             router,
             control,
-            configured_failure_owner: EngineFailureOwner::Join,
             failures: Arc::new(EngineFailures {
                 sink,
                 first: Mutex::default(),
@@ -393,17 +383,6 @@ impl HttpServer {
 
     pub fn admission(&self) -> &Arc<HttpAdmission> {
         &self.admission
-    }
-
-    /// Selects which lifecycle boundary receives an application-task failure.
-    #[must_use]
-    pub fn with_engine_failure_owner(mut self, owner: EngineFailureOwner) -> Self {
-        self.configured_failure_owner = owner;
-        self
-    }
-
-    pub fn configured_engine_failure_owner(&self) -> EngineFailureOwner {
-        self.configured_failure_owner
     }
 
     pub fn arm(&self, on_terminal: impl FnOnce() + Send + 'static) -> Result<(), HttpStartError> {
@@ -449,7 +428,7 @@ impl HttpServer {
                 let _runtime = runtime.enter();
                 Arc::new(TcpListener::from_std(listener)?)
             };
-            self.spawn_engine(&mut state, runtime, failure_owner, move || {
+            self.spawn_engine(&mut state, runtime, move || {
                 let listener = listener.clone();
                 async move {
                     let (socket, peer) = listener.accept().await?;
@@ -492,7 +471,7 @@ impl HttpServer {
     {
         let mut state = self.admit_start(failure_owner)?;
         let mcp = self.mcp.clone();
-        self.spawn_engine(&mut state, runtime, failure_owner, move || accept(&mcp));
+        self.spawn_engine(&mut state, runtime, move || accept(&mcp));
         Ok(())
     }
 
@@ -524,7 +503,6 @@ impl HttpServer {
         &self,
         state: &mut ServerState,
         runtime: &Handle,
-        failure_owner: EngineFailureOwner,
         accept: impl FnMut() -> F + Send + 'static,
     ) where
         I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -537,7 +515,6 @@ impl HttpServer {
             admission: self.admission.clone(),
             router: self.router.clone(),
             control: self.control.clone(),
-            failure_owner,
             failures: self.failures.clone(),
             stop_latch: self.stop_latch.clone(),
             shutdown: self.shutdown.clone(),
@@ -557,7 +534,7 @@ impl HttpServer {
                 if let Err(error) = worker.await
                     && error.is_panic()
                 {
-                    failures.record(HttpFailure::Panic(error.into_panic()), failure_owner);
+                    failures.record(HttpFailure::Panic(error.into_panic()));
                 }
                 let _ = engine_joined.send(());
             }
@@ -637,22 +614,10 @@ impl HttpServer {
         )
     }
 
-    /// The resource owner uses this form to preserve stop order and claim the closer's engine failure.
+    /// The resource owner uses this form to preserve stop order.
     /// Payloads for the resource report are delivered once across all stop callers.
     pub fn stop_retaining(&self, tick: &mut dyn FnMut()) -> HttpStopOutcome {
         std::mem::take(&mut self.drain_stop(tick).stop_outcome)
-    }
-
-    /// Delivers the failures that belong in the HTTP closer's resource report.
-    pub fn closer_failures(
-        &self,
-        mut stopped: HttpStopOutcome,
-    ) -> impl Iterator<Item = HttpFailure> {
-        // A direct stop owner already recorded its engine diagnostic at construction.
-        if self.lock().failure_owner != Some(EngineFailureOwner::Closer) {
-            stopped.engine_failure = None;
-        }
-        stopped.into_failures()
     }
 
     fn drain_stop(&self, tick: &mut dyn FnMut()) -> MutexGuard<'_, ServerState> {
@@ -709,12 +674,9 @@ impl HttpServer {
                 receive_engine(&engine.joined, tick, || {})
             });
         }
-        let engine_failure = matches!(
-            owner,
-            Some(EngineFailureOwner::Stop | EngineFailureOwner::Closer)
-        )
-        .then(|| self.failures.take())
-        .flatten();
+        let engine_failure = matches!(owner, Some(EngineFailureOwner::Stop))
+            .then(|| self.failures.take())
+            .flatten();
         let stop_failure = stop_failures.first().map(|failure| match failure {
             HttpFailure::Error(_) => StopFailureReplay::Error(
                 catch_unwind(AssertUnwindSafe(|| failure.diagnostic()))
@@ -825,7 +787,6 @@ struct RunningEngine {
     admission: Arc<HttpAdmission>,
     router: Router,
     control: HttpServerControl,
-    failure_owner: EngineFailureOwner,
     failures: Arc<EngineFailures>,
     stop_latch: Arc<StopLatch>,
     shutdown: CancellationToken,
@@ -857,13 +818,12 @@ impl RunningEngine {
 
     fn spawn_application(&self, tasks: &mut JoinSet<()>, task: ApplicationTask) {
         let failures = self.failures.clone();
-        let owner = self.failure_owner;
         tasks.spawn(
             async move {
                 match contain_future(task.future).await {
                     Ok(Ok(())) => {}
-                    Ok(Err(error)) => failures.record(HttpFailure::Error(error), owner),
-                    Err(payload) => failures.record(HttpFailure::Panic(payload), owner),
+                    Ok(Err(error)) => failures.record(HttpFailure::Error(error)),
+                    Err(payload) => failures.record(HttpFailure::Panic(payload)),
                 }
                 let _ = task.observed.send(());
             }
@@ -875,8 +835,7 @@ impl RunningEngine {
         if let Err(error) = result
             && error.is_panic()
         {
-            self.failures
-                .record(HttpFailure::Panic(error.into_panic()), self.failure_owner);
+            self.failures.record(HttpFailure::Panic(error.into_panic()));
         }
     }
 
@@ -1159,7 +1118,6 @@ pub struct HttpModule {
     routes: Router,
     state: RouteState,
     auth_mode: AuthMode,
-    managed: Option<Arc<ManagedHttpPolicy>>,
     shell_csp: Option<HeaderValue>,
 }
 
@@ -1177,28 +1135,19 @@ impl HttpModule {
         let routes = with_proposal_history_route_matching(routes);
         let routes = with_discussion_route_matching(routes, &self.state);
         let routes = with_page_route_matching(routes);
-        apply_layers(
-            routes,
-            self.managed,
-            admission,
-            self.shell_csp,
-            read_timeout,
-        )
+        apply_layers(routes, admission, self.shell_csp, read_timeout)
     }
 }
 
-/// Build the same module for the server and in-process clients. Managed listeners expose the
-/// instance identity through health and never construct the MCP service.
+/// Build the same module for the server and in-process clients.
 pub fn plainbase_module(
     state: RouteState,
     frontend: EmbeddedFrontend,
-    managed: Option<Arc<ManagedHttpPolicy>>,
     cancellation_token: CancellationToken,
 ) -> Result<HttpModule, HttpModuleError> {
     plainbase_module_with_mcp(
         state,
         frontend,
-        managed,
         cancellation_token,
         build_plainbase_mcp_server,
     )
@@ -1209,7 +1158,6 @@ pub fn plainbase_module(
 pub fn plainbase_module_with_mcp<H: ServerHandler>(
     state: RouteState,
     frontend: EmbeddedFrontend,
-    managed: Option<Arc<ManagedHttpPolicy>>,
     cancellation_token: CancellationToken,
     build_mcp_handler: impl Fn(RouteState) -> H + Send + Sync + 'static,
 ) -> Result<HttpModule, HttpModuleError> {
@@ -1228,8 +1176,7 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
     for registration in REGISTRATIONS.iter().filter(|r| r.mounts(auth_mode, public)) {
         match registration {
             Registration::Health => {
-                let instance_id = managed.as_deref().map(ManagedHttpPolicy::instance_id);
-                routes = routes.merge(health_route(instance_id).with_state(state.clone()));
+                routes = routes.merge(health_route().with_state(state.clone()));
             }
             Registration::Rest(_, mount) => {
                 routes = routes.merge(mount().with_state(state.clone()));
@@ -1250,7 +1197,7 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
             Registration::Discussions => {
                 routes = routes.merge(discussion_routes(&state).with_state(state.clone()));
             }
-            Registration::Mcp if managed.is_none() => {
+            Registration::Mcp => {
                 if let Some(build_handler) = build_mcp_handler.take() {
                     routes = routes.merge(mcp_routes_with(
                         state.clone(),
@@ -1268,7 +1215,6 @@ pub fn plainbase_module_with_mcp<H: ServerHandler>(
         routes,
         state,
         auth_mode,
-        managed,
         shell_csp,
     })
 }
@@ -1669,7 +1615,6 @@ impl HttpReadDeadline {
 /// Apply the common request boundary after registering routes and supplying their state.
 pub fn apply_layers(
     router: Router,
-    managed: Option<Arc<ManagedHttpPolicy>>,
     admission: Arc<HttpAdmission>,
     shell_csp: Option<HeaderValue>,
     read_timeout: Duration,
@@ -1690,7 +1635,6 @@ pub fn apply_layers(
         .layer(middleware::from_fn(catch_panic))
         .layer(middleware::from_fn(malformed_target))
         .layer(middleware::from_fn_with_state(admission, admit))
-        .layer(middleware::from_fn_with_state(managed, managed_refusal))
         .layer(middleware::from_fn(refuse_unknown_expectation))
         .layer(middleware::from_fn_with_state(read_timeout, drain_request))
 }
@@ -1856,41 +1800,6 @@ impl Drop for DrainBody {
     }
 }
 
-async fn managed_refusal(
-    State(managed): State<Option<Arc<ManagedHttpPolicy>>>,
-    request: Request,
-    next: Next,
-) -> Response {
-    if let Some(managed) = managed {
-        let hosts = managed_header_values(request.headers(), header::HOST);
-        let origins = managed_header_values(request.headers(), header::ORIGIN);
-        if let Some(refusal) = managed.refusal(request.method().as_str(), &hosts, &origins) {
-            let status = match refusal {
-                ManagedHttpPolicyRefusal::Host => StatusCode::MISDIRECTED_REQUEST,
-                ManagedHttpPolicyRefusal::Origin => StatusCode::FORBIDDEN,
-            };
-            let response = respond_error(
-                request.method(),
-                status,
-                refusal.code(),
-                "Managed request authority refused",
-            );
-            return close_after_response(response);
-        }
-    }
-    next.run(request).await
-}
-
-fn managed_header_values(headers: &HeaderMap, name: HeaderName) -> Vec<&str> {
-    // Keep every field, including undecodable ones. Empty text cannot match a bound authority
-    // or origin, while dropping an invalid Origin would make it indistinguishable from absence.
-    headers
-        .get_all(name)
-        .iter()
-        .map(|value| value.to_str().unwrap_or_default())
-        .collect()
-}
-
 #[derive(Clone)]
 struct BodyEntryObserver(Arc<dyn Fn() + Send + Sync>);
 
@@ -2035,9 +1944,11 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::routing::{get, put};
+    use http::HeaderName;
     use hyper::body::Incoming;
     use hyper::client::conn::http1::{self, SendRequest};
     use hyper_util::rt::{TokioIo, TokioTimer};
+    use plainbase_lifecycle::TerminationSignal;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
     use tokio::time::timeout;
 
@@ -2062,7 +1973,7 @@ mod tests {
         let routes = Router::new()
             .route("/probe", get(probe.clone()))
             .fallback(probe);
-        let service = apply_layers(routes, None, admission, None, READ_TIMEOUT);
+        let service = apply_layers(routes, admission, None, READ_TIMEOUT);
         let (client, _) = raw_connection(service);
         let (send, connection) = http1::handshake(TokioIo::new(client.into_inner()))
             .await
@@ -2210,8 +2121,6 @@ mod tests {
     #[derive(Debug)]
     struct RefusalCase {
         target: &'static str,
-        host: &'static str,
-        origin: &'static str,
         framing: &'static str,
         initially_sent: usize,
         status: &'static str,
@@ -2226,7 +2135,7 @@ mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/http-layers/refused-bodies.tsv"
             ));
-            assert_eq!(fixture.lines().count(), 9);
+            assert_eq!(fixture.lines().count(), 8);
             let mut fields = fixture
                 .lines()
                 .map(|row| row.split('\t'))
@@ -2235,8 +2144,6 @@ mod tests {
             assert_eq!(fields.next(), Some(case));
             let [
                 target,
-                host,
-                origin,
                 framing,
                 initially_sent,
                 status,
@@ -2247,8 +2154,6 @@ mod tests {
             assert!(fields.next().is_none());
             Self {
                 target,
-                host,
-                origin,
                 framing,
                 initially_sent: initially_sent.parse().unwrap(),
                 status,
@@ -2260,10 +2165,7 @@ mod tests {
 
         async fn begin(&self, wire: &mut BufReader<DuplexStream>) {
             let length = REMAINDER_SIZE + self.initially_sent;
-            let mut head = format!("PUT {} HTTP/1.1\r\nHost: {}\r\n", self.target, self.host);
-            if self.origin != "-" {
-                head.push_str(&format!("Origin: {}\r\n", self.origin));
-            }
+            let mut head = format!("PUT {} HTTP/1.1\r\nHost: plainbase\r\n", self.target);
             if self.outcome == "expect" {
                 head.push_str("Expect: 100-Continue\r\n");
             }
@@ -2352,7 +2254,7 @@ mod tests {
             "/probe",
             get(|| async { StatusCode::OK }).put(|| async { StatusCode::CREATED }),
         );
-        apply_layers(routes, None, admission, None, READ_TIMEOUT)
+        apply_layers(routes, admission, None, READ_TIMEOUT)
     }
 
     #[tokio::test]
@@ -2423,11 +2325,6 @@ mod tests {
         if case.status != "503" {
             assert_eq!(admission.arm(), Ok(true));
         }
-        let managed = matches!(name, "managed_host" | "managed_origin").then(|| {
-            let policy = ManagedHttpPolicy::new("test".into());
-            policy.bind("127.0.0.1", 8675).unwrap();
-            Arc::new(policy)
-        });
         let routes = Router::new()
             .route("/probe", get(|| async { StatusCode::OK }))
             .route("/cap", put(over_cap));
@@ -2436,7 +2333,7 @@ mod tests {
         } else {
             READ_TIMEOUT
         };
-        let service = apply_layers(routes, managed, Arc::clone(&admission), None, read_timeout);
+        let service = apply_layers(routes, Arc::clone(&admission), None, read_timeout);
         let (mut wire, deadline) = raw_connection(service);
         case.begin(&mut wire).await;
         assert_response(&mut wire, case.status, case.connection, case.body).await;
@@ -2504,13 +2401,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drain_managed_host_refusal_then_close() {
-        exercise_refused_body("managed_host").await;
-    }
-
-    #[tokio::test]
-    async fn drain_managed_origin_refusal_then_close() {
-        exercise_refused_body("managed_origin").await;
+    async fn drain_chunked_admission_refusal_then_close() {
+        exercise_refused_body("admission_chunked").await;
     }
 
     #[tokio::test]
@@ -2635,7 +2527,7 @@ mod tests {
             Arc::default(),
             control,
             |admission, timeout, _| {
-                Ok::<_, Infallible>(apply_layers(routes, None, admission, None, timeout))
+                Ok::<_, Infallible>(apply_layers(routes, admission, None, timeout))
             },
         )
         .unwrap();
@@ -2658,10 +2550,7 @@ mod tests {
             sink: owner.failure_sink(),
             first: Mutex::default(),
         };
-        failures.record(
-            HttpFailure::Error(Box::new(UnprintableError)),
-            EngineFailureOwner::Join,
-        );
+        failures.record(HttpFailure::Error(Box::new(UnprintableError)));
         let kept = failures.take().expect("the first failure is kept");
         assert!(matches!(&kept, HttpFailure::Error(error) if error.is::<UnprintableError>()));
         let mut written = Vec::new();
@@ -3037,12 +2926,14 @@ mod tests {
     #[test]
     fn engine_terminal_accept_failure_records_once_and_preserves_first_stop_cause() {
         let runtime = engine_test_runtime();
-        for eof_first in [false, true] {
+        for stop_first in [false, true] {
             let (mut server, report) = engine_fixture(HttpServerControl::default(), engine_probe());
             let latch = Arc::clone(&server.stop_latch);
             server.control.before_accept = Some(Arc::new(move || {
-                if eof_first {
-                    assert!(latch.request(StopCause::StdinClosed));
+                if stop_first {
+                    assert!(
+                        latch.request(StopCause::Signal(TerminationSignal::Terminate.number()))
+                    );
                     AcceptAction::Terminate(io::Error::other("accept terminated"))
                 } else {
                     panic!("accept terminated");
@@ -3054,8 +2945,8 @@ mod tests {
                 server.stop_latch.is_requested() && !report.is_clean()
             });
             match server.stop_latch.wait() {
-                Some(StopCause::StdinClosed) if eof_first => {}
-                Some(StopCause::EngineFailed(error)) if !eof_first => {
+                Some(StopCause::Signal(_)) if stop_first => {}
+                Some(StopCause::EngineFailed(error)) if !stop_first => {
                     assert_eq!(error.to_string(), "accept terminated")
                 }
                 other => panic!("unexpected stop cause {other:?}"),
@@ -3102,11 +2993,15 @@ mod tests {
             })
             .unwrap();
         dropped.recv_timeout(WIRE_TIMEOUT).unwrap();
-        assert!(server.stop_latch.request(StopCause::StdinClosed));
+        assert!(
+            server
+                .stop_latch
+                .request(StopCause::Signal(TerminationSignal::Terminate.number()))
+        );
         server.stop(&mut || {}).unwrap();
         assert!(matches!(
             server.stop_latch.wait(),
-            Some(StopCause::StdinClosed)
+            Some(StopCause::Signal(_))
         ));
         assert_eq!(
             report.failures(),
@@ -3562,7 +3457,7 @@ mod tests {
                 Arc::default(),
                 control,
                 |admission, timeout, _| {
-                    Ok::<_, Infallible>(apply_layers(routes, None, admission, None, timeout))
+                    Ok::<_, Infallible>(apply_layers(routes, admission, None, timeout))
                 },
             )
             .unwrap(),

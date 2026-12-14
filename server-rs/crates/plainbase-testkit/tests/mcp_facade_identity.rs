@@ -113,7 +113,6 @@ fn identity_test(
             Ok(plainbase_module_with_mcp(
                 composed,
                 EmbeddedFrontend::embedded(),
-                None,
                 cancellation,
                 move |mounted| {
                     observation

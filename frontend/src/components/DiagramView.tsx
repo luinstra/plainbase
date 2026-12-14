@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRouterState } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { ApiError } from "../api/client";
 import { diagramSourceQuery, diagramSourceUrl } from "../api/queries";
 import { parseDiagramPath } from "../lib/diagramPath";
@@ -26,7 +26,7 @@ function DiagramDocument({ root, path }: { root: string; path: string }) {
     document.title = `${title} · Plainbase`;
   }, [title]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (source.data === undefined || source.isError || !sourceRef.current) return;
     return renderMermaidBlocks(sourceRef.current);
   }, [source.data, source.isError, root, path]);

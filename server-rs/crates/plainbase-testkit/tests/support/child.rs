@@ -25,7 +25,7 @@ use plainbase_domain::service::{Alarm, AlarmAction};
 use plainbase_fs::close_file;
 use plainbase_http::HttpServer;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_lifecycle::{StopCause, StopLatch};
+use plainbase_lifecycle::{StopCause, StopLatch, TerminationSignal};
 use plainbase_store::app_db::{AppDb, DatabaseFactory};
 use plainbase_store::search::{SearchDb, SearchDbCleanupFailure, SearchDbConnection};
 use rusqlite::Connection;
@@ -1032,7 +1032,7 @@ pub struct FixtureStop {
 impl FixtureStop {
     pub fn arm(&self, latch: Arc<StopLatch>) {
         if self.latch.set(Arc::clone(&latch)).is_ok() && self.cancelled.is_cancelled() {
-            let _ = latch.request(StopCause::StdinClosed);
+            let _ = latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
         }
     }
 
@@ -1043,7 +1043,7 @@ impl FixtureStop {
     fn request(&self) {
         self.cancelled.cancel();
         if let Some(latch) = self.latch.get() {
-            let _ = latch.request(StopCause::StdinClosed);
+            let _ = latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
         }
     }
 }

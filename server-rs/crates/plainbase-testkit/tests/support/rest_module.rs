@@ -17,9 +17,7 @@ use plainbase_http::routes::{
     CONTENT_SECURITY_POLICY, EmbeddedFrontend, X_CONTENT_TYPE_OPTIONS, bundle_resource_bytes,
     take_media_range,
 };
-use plainbase_http::{
-    HttpAdmission, LocalAuthority, ManagedHttpPolicy, READ_TIMEOUT, RouteParts, plainbase_module,
-};
+use plainbase_http::{HttpAdmission, LocalAuthority, READ_TIMEOUT, RouteParts, plainbase_module};
 use regex::Regex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -32,21 +30,13 @@ use super::mcp::serve_mcp_connection;
 use super::rest::{BoxError, RestHarness, TestRouteOptions};
 use super::rest_multiroot::finish_rest_fixture;
 
-pub fn module_client(
-    parts: RouteParts,
-    managed: Option<Arc<ManagedHttpPolicy>>,
-) -> Result<Router, BoxError> {
-    Ok(module_router(parts, managed, CancellationToken::new())?
-        .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST))))
-}
-
 pub fn rest_module_client(parts: RouteParts) -> Result<Router, BoxError> {
-    module_client(parts, None)
+    Ok(module_router(parts, CancellationToken::new())?
+        .layer(Extension(IpAddr::V4(Ipv4Addr::LOCALHOST))))
 }
 
 fn module_router(
     parts: RouteParts,
-    managed: Option<Arc<ManagedHttpPolicy>>,
     cancellation_token: CancellationToken,
 ) -> Result<Router, BoxError> {
     let admission = Arc::new(HttpAdmission::new());
@@ -58,7 +48,6 @@ fn module_router(
     Ok(plainbase_module(
         parts.seal(),
         EmbeddedFrontend::embedded(),
-        managed,
         cancellation_token,
     )?
     .into_router(admission, READ_TIMEOUT))
@@ -301,7 +290,7 @@ pub fn wire_server<T>(block: impl AsyncFnOnce(u16) -> Result<T, BoxError>) -> Re
             .enable_all()
             .build()?;
         let token = CancellationToken::new();
-        let router = module_router(parts, None, token.clone())?;
+        let router = module_router(parts, token.clone())?;
         runtime.block_on(async {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
             let local = listener.local_addr()?;

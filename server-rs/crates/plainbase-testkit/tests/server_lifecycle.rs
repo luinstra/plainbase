@@ -25,8 +25,7 @@ use std::time::Duration;
 use plainbase_config::AuthMode;
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
-    EngineFailureOwner, HttpServer, HttpServerControl, HttpStartError, ManagedHttpPolicy,
-    RouteState,
+    EngineFailureOwner, HttpServer, HttpServerControl, HttpStartError, RouteState,
 };
 use plainbase_lifecycle::{CleanupReport, ServerResources, StopLatch};
 use tokio::io::DuplexStream;
@@ -49,17 +48,12 @@ struct Engine {
 }
 
 impl Engine {
-    fn new(
-        state: RouteState,
-        managed: Option<Arc<ManagedHttpPolicy>>,
-        control: HttpServerControl,
-    ) -> Result<Self, BoxError> {
+    fn new(state: RouteState, control: HttpServerControl) -> Result<Self, BoxError> {
         let owner = ServerResources::new();
         let latch = Arc::new(StopLatch::default());
         let server = Arc::new(HttpServer::new(
             state,
             EmbeddedFrontend::embedded(),
-            managed,
             owner.failure_sink(),
             latch.clone(),
             control,

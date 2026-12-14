@@ -74,7 +74,7 @@ The Summary column is an orientation aid for the generic layer. It is neither co
 | `--pb-theme-primary` | color | yes | none | Primary action fill, and the base for links, accents, the default selection and the default focus outline. |
 | `--pb-theme-primary-foreground` | color | yes | none | Text on primary actions and accent fills. |
 | `--pb-theme-card` | color | no | `color-mix(in srgb, var(--pb-theme-background), var(--pb-theme-foreground) 3%)` | Raised surfaces such as cards, dialogs, form fields, code blocks and diagram nodes. |
-| `--pb-theme-card-foreground` | color | no | `var(--pb-theme-foreground)` | Text in discussion cards, list cards, evidence and notices, the new-page dialog, code text (code blocks, diffs and code in the editor) and diagram node labels. |
+| `--pb-theme-card-foreground` | color | no | `var(--pb-theme-foreground)` | Text in discussion cards, list cards, evidence and notices, the new-page and unsaved-changes dialogs, code text (code blocks, diffs and code in the editor) and diagram node labels. |
 | `--pb-theme-muted` | color | no | `color-mix(in srgb, var(--pb-theme-background), var(--pb-theme-foreground) 6%)` | Quiet surfaces such as the header, sidebar, table headers and inline code. |
 | `--pb-theme-muted-foreground` | color | no | `color-mix(in srgb, var(--pb-theme-foreground), var(--pb-theme-background) 15%)` | Secondary and faint text, archived status and the default comment color. |
 | `--pb-theme-border` | color | no | `color-mix(in srgb, var(--pb-theme-foreground), var(--pb-theme-background) 75%)` | Edges and dividers, and the base for stronger edges, blockquote rules and diagram node borders. |
@@ -114,7 +114,7 @@ Compatibility policy: `--pb-text-faint` is a private role and is not versioned.
 
 ## Cards and dialogs
 
-In the generic layer, `--pb-theme-card-foreground` colors text in discussion cards, list cards, evidence and notices, the new-page dialog (including the dialog's fields), code text (code blocks, diffs and code in the editor) and diagram node labels. Inside cards and the dialog, hover and checked states drawn from the page keep page text.
+In the generic layer, `--pb-theme-card-foreground` colors text in discussion cards, list cards, evidence and notices, the new-page dialog (including the dialog's fields), the unsaved-changes dialog, code text (code blocks, diffs and code in the editor) and diagram node labels. Inside cards and the dialogs, hover and checked states drawn from the page keep page text.
 
 Card text applies nowhere else: other raised and field surfaces, such as the search palette and the header search field, do not use it.
 

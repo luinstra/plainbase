@@ -8,6 +8,11 @@ type MermaidLibraries = {
 
 const MAX_SOURCE_LENGTH = 50000;
 const MAX_EDGES = 500;
+// How long queued source stays hidden. A cold chunk load and render normally finish well inside it;
+// after it a stalled render (an image that never loads holds the shared queue) shows readable source.
+// It runs from a block's first schedule, so late diagrams on a busy page may show source briefly
+// before their SVG.
+export const PENDING_SOURCE_HIDE_MS = 3000;
 
 const SECURE_CONFIG_KEYS = [
   "secure",
@@ -48,6 +53,10 @@ function enqueueRender(job: () => Promise<void>): Promise<void> {
     () => undefined,
   );
   return queued;
+}
+
+function mermaidSource(pre: HTMLElement): string {
+  return pre.querySelector<HTMLElement>("code.language-mermaid")?.textContent ?? "";
 }
 
 function findMermaidBlocks(container: HTMLElement): HTMLElement[] {
@@ -162,7 +171,7 @@ function renderBlock(
   let scratch: HTMLDivElement | undefined;
   return (async () => {
     if (!isCurrent()) return;
-    const source = pre.querySelector<HTMLElement>("code.language-mermaid")?.textContent ?? "";
+    const source = mermaidSource(pre);
     if (source.length > MAX_SOURCE_LENGTH) {
       showFailure(pre, rendered, failures);
       return;
@@ -220,11 +229,17 @@ export function renderMermaidBlocks(container: HTMLElement): () => void {
   const rendered = new Map<HTMLElement, HTMLElement>();
   const failures = new Map<HTMLElement, HTMLElement>();
   const scratches = new Set<HTMLElement>();
+  const timers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
   let subscribed = false;
   let unsubscribe: (() => void) | undefined;
 
   function current(generationAtSchedule: number, pre: HTMLElement): boolean {
     return !cancelled && generation === generationAtSchedule && container.isConnected && container.contains(pre);
+  }
+
+  function clearTimers(): void {
+    timers.forEach((timer) => clearTimeout(timer));
+    timers.clear();
   }
 
   function clearAll(): void {
@@ -238,8 +253,6 @@ export function renderMermaidBlocks(container: HTMLElement): () => void {
   function rerender(): void {
     if (cancelled) return;
     generation += 1;
-    failures.forEach((notice) => notice.remove());
-    failures.clear();
     blocks = findMermaidBlocks(container);
     if (blocks.length === 0) {
       unsubscribe?.();
@@ -252,7 +265,18 @@ export function renderMermaidBlocks(container: HTMLElement): () => void {
       unsubscribe = subscribeDisplayMode(rerender);
     }
     const generationAtSchedule = generation;
+    // Only the first schedule hides source, so a rerender never hides source the reader can already see
+    // (a failure, an oversized fence, or a render past the bound); every other block is already hidden.
+    const firstSchedule = generationAtSchedule === 1;
     blocks.forEach((pre) => {
+      if (firstSchedule && mermaidSource(pre).length <= MAX_SOURCE_LENGTH) pre.hidden = true;
+      // A rerender keeps a pending block's running timer, so the reveal deadline never restarts.
+      if (pre.hidden && !rendered.has(pre) && !timers.has(pre)) {
+        timers.set(pre, setTimeout(() => {
+          timers.delete(pre);
+          if (!cancelled && container.contains(pre) && !rendered.has(pre)) pre.hidden = false;
+        }, PENDING_SOURCE_HIDE_MS));
+      }
       void enqueueRender(() =>
         renderBlock(pre, () => current(generationAtSchedule, pre), rendered, failures, scratches),
       );
@@ -263,6 +287,7 @@ export function renderMermaidBlocks(container: HTMLElement): () => void {
   return () => {
     cancelled = true;
     generation += 1;
+    clearTimers();
     unsubscribe?.();
     clearAll();
   };

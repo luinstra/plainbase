@@ -8,7 +8,7 @@ import { rootEntryOfUrl } from "./tree";
  * `/p/...` (the prefix, so both the rooted `/p/{root}/{id}` and the bare `/p/{id}` form match),
  * `/new`, and bare `/` (the first-page redirect route — the header logo) hrefs route
  * through the SPA router; everything else — external URLs, `/assets`,
- * downloads, new-tab/modified clicks, same-page `#fragment` jumps, and percent-encoded
+ * downloads, new-tab/modified clicks, `#fragment` jumps within the same path and query, and percent-encoded
  * permalinks — keeps native behavior.
  *
  * When `roots` is undefined (tree pending or permanently failed), no root-content href is internal and clicks
@@ -54,7 +54,8 @@ export function interceptableHref(event: MouseEvent, roots: RootTree[] | undefin
   if (path.startsWith("/p/") && path.includes("%")) return null;
 
   // Same-page fragment: native anchor navigation scrolls without a reload — leave it alone.
-  if (anchor.hash && path === window.location.pathname) return null;
+  // A different query (the editor's `?mode=edit`) is another view, so that jump goes through the router's guards.
+  if (anchor.hash && path === window.location.pathname && anchor.search === window.location.search) return null;
 
   return path + anchor.search + anchor.hash;
 }

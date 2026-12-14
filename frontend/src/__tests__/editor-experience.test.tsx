@@ -38,9 +38,13 @@ async function mount(buffer = "---\ntitle: Guide\nstatus: draft\n---\n# Guide\n\
     const node = view.container.querySelector<HTMLElement>(".cm-editor");
     expect(node).not.toBeNull(); return EditorView.findFromDOM(node!)!;
   });
-  return { view, cm, fetch, hash };
+  return { view, cm, fetch, hash, history };
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+/** Lets queued navigations and blockers run before asserting that nothing happened. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+const LEAVE = "Discard unsaved changes and leave the editor?";
+const home = (view: ReturnType<typeof render>) => view.container.querySelector<HTMLAnchorElement>("[data-pb-home]")!;
 
 it("has an explicit Write/Preview switch and keeps source state behind a disabled toolbar", async () => {
   const { view, cm } = await mount();
@@ -76,8 +80,9 @@ it.each(["\r\n", "\r", "\r\nsecond\rthird\n"])("preserves original bytes through
   expect((first.headers as Record<string, string>)["if-match"]).toBe(`"${hash}"`);
   await waitFor(() => expect(view.container.querySelector<HTMLButtonElement>("[data-pb-save]")?.disabled).toBe(true));
   act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Changed" } }));
-  vi.stubGlobal("confirm", () => true);
   fireEvent.click(view.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await view.findByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(cm.state.doc.toString()).not.toContain("Changed"));
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   fireEvent.change(view.container.querySelector("[data-pb-field-status]")!, { target: { value: "active" } });
   fireEvent.click(view.container.querySelector("[data-pb-save]")!);
@@ -90,7 +95,7 @@ it.each(["\r\n", "\r", "\r\nsecond\rthird\n"])("preserves original bytes through
 it("uses one guarded shortcut save and keeps newer edits unsaved while a request settles", async () => {
   let complete!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { complete = resolve; });
-  const { view, cm, fetch } = await mount(undefined, () => pending);
+  const { view, cm, fetch, history } = await mount(undefined, () => pending);
   expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Saved");
   act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "First" } }));
   expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Unsaved changes");
@@ -100,6 +105,10 @@ it("uses one guarded shortcut save and keeps newer edits unsaved while a request
   await waitFor(() => expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1));
   expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Saving");
   expect(view.getByRole("button", { name: "Discard" }).hasAttribute("disabled")).toBe(true);
+  fireEvent.click(home(view));
+  await settle();
+  expect(history.location.href).toBe(URL + "?mode=edit");
+  expect(view.queryByRole("dialog")).toBeNull();
   act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Second" } }));
   await act(async () => complete(json({ content_hash: hashOf("sent"), commit: null })));
   await waitFor(() => expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Unsaved changes"));
@@ -150,12 +159,14 @@ it("restores the saved CAS token after a conflict and respects canceled Discard"
   act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Unsaved" } }));
   fireEvent.click(view.container.querySelector("[data-pb-save]")!);
   await waitFor(() => expect(view.container.querySelector("[data-pb-conflict]")).not.toBeNull());
-  vi.stubGlobal("confirm", () => false);
   fireEvent.click(view.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await view.findByRole("button", { name: "Keep editing" }));
+  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  await settle();
   expect(cm.state.doc.toString()).toContain("Unsaved");
-  vi.stubGlobal("confirm", () => true);
   fireEvent.click(view.getByRole("button", { name: "Discard" }));
-  expect(cm.state.doc.toString()).toBe(original);
+  fireEvent.click(await view.findByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(cm.state.doc.toString()).toBe(original));
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
   act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "New edit" } }));
   fireEvent.click(view.container.querySelector("[data-pb-save]")!);
@@ -170,11 +181,10 @@ it("flushes a pending tag before deciding whether Discard needs confirmation", a
   const input = view.getByRole("textbox", { name: "Add tag" });
   input.focus();
   fireEvent.change(input, { target: { value: "draft-tag" } });
-  const confirm = vi.fn(() => true);
-  vi.stubGlobal("confirm", confirm);
   fireEvent.click(view.getByRole("button", { name: "Discard" }));
-  expect(confirm).toHaveBeenCalledOnce();
-  expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Saved");
+  await view.findByRole("dialog", { name: "Discard unsaved changes?" });
+  fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(view.getByRole("status", { name: "Save state" }).textContent).toBe("Saved"));
   expect(view.container.querySelector<HTMLInputElement>("[data-pb-tag-add]")?.value).toBe("");
   expect(fetch.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(0);
 });
@@ -200,4 +210,66 @@ it("aborts superseded diagnostics, ignores late results and reports an unavailab
   expect(view.queryByRole("button", { name: "Broken link: x" })).toBeNull();
   fireEvent.click(view.getByRole("button", { name: "Preview" }));
   expect(view.container.querySelector("[data-pb-preview]")?.textContent).toContain("Preview unavailable");
+});
+
+it("asks before a link leaves an editor whose only change is a focused tag draft", async () => {
+  const { view, history } = await mount();
+  fireEvent.click(view.getByText("Tags", { selector: "summary span" }));
+  const input = view.getByRole("textbox", { name: "Add tag" });
+  input.focus();
+  fireEvent.change(input, { target: { value: "draft-tag" } });
+  fireEvent.click(home(view));
+  await view.findByRole("dialog", { name: LEAVE });
+  fireEvent.click(view.getByRole("button", { name: "Keep editing" }));
+  await waitFor(() => expect(view.queryByRole("dialog")).toBeNull());
+  await settle();
+  expect(history.location.href).toBe(URL + "?mode=edit");
+  fireEvent.click(home(view));
+  await view.findByRole("dialog", { name: LEAVE });
+  fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).toBeNull());
+});
+
+it("leaves a clean editor through a link without asking", async () => {
+  const { view } = await mount();
+  fireEvent.click(home(view));
+  await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).toBeNull());
+  expect(view.queryByRole("dialog")).toBeNull();
+});
+
+it("refuses a second way out while the first question is open", async () => {
+  const { view, cm, history } = await mount();
+  act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Draft" } }));
+  fireEvent.click(view.getByRole("button", { name: "Done editing" }));
+  await view.findByRole("dialog", { name: LEAVE });
+  fireEvent.click(home(view));
+  await settle();
+  fireEvent.click(view.getByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(view.container.querySelector("[data-pb-editor]")).toBeNull());
+  await settle();
+  expect(history.location.href).toBe(URL);
+});
+
+it("refuses the navigation an open question was asking about when the editor goes away", async () => {
+  const { view, cm, history } = await mount();
+  act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Draft" } }));
+  expect(history._getBlockers()).toHaveLength(1);
+  const asked = vi.spyOn(history._getBlockers()[0], "blockerFn");
+  fireEvent.click(home(view));
+  await view.findByRole("dialog", { name: LEAVE });
+  view.unmount();
+  const unanswered = new Promise((resolve) => setTimeout(resolve, 50, "unanswered"));
+  expect(await Promise.race([asked.mock.results[0].value, unanswered])).toBe(true);
+  expect(history.location.href).toBe(URL + "?mode=edit");
+  history.push("/docs");
+  expect(history.location.href).toBe("/docs");
+});
+
+it("keeps the search shortcut shut while a leave question is open", async () => {
+  const { view, cm } = await mount();
+  act(() => cm.dispatch({ changes: { from: cm.state.doc.length, insert: "Draft" } }));
+  fireEvent.click(view.getByRole("button", { name: "Done editing" }));
+  await view.findByRole("dialog", { name: LEAVE });
+  fireEvent.keyDown(document, { key: "k", metaKey: true });
+  expect(view.queryByRole("dialog", { name: "Search your docs" })).toBeNull();
 });

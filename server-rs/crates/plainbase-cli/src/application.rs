@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::fmt;
 use std::io;
-use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -12,7 +11,7 @@ use std::time::Instant;
 use indexmap::{IndexMap, IndexSet};
 use plainbase_config::{
     AuthMode, ConfigBootInspectionError, ConfigBootInspector, ConfigValuePolicy, PlainbaseConfig,
-    StorageBackend, TransportSecurityPolicy,
+    StorageBackend, TransportSecurityPolicy, resolve_bind_address,
 };
 use plainbase_domain::compat;
 use plainbase_domain::compat::Clock as _;
@@ -30,7 +29,8 @@ use plainbase_domain::service::{
 use plainbase_fs::{DataDirLock, DiscussionWatcher, Marker, absolute_normalized, epoch_eligible};
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
-    HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError, http_runtime,
+    EngineFailureOwner, HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError,
+    http_runtime,
 };
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_lifecycle::{
@@ -550,8 +550,9 @@ pub fn serve_route_parts(
         Phase::Http,
         Phase::Http.label(),
         Closer::new(move || {
-            let mut failures = closing
-                .closer_failures((close_control.close_http)(&closing))
+            let mut failures = (close_control.close_http)(&closing)
+                .stop_failures
+                .into_iter()
                 .map(lifecycle_failure);
             if let Some(primary) = failures.next() {
                 sink.record_close_failure(Phase::Http, primary);
@@ -563,7 +564,7 @@ pub fn serve_route_parts(
         })
         .with_join(move || {
             // Drain even if a closer override unwinds before calling stop. The engine returns its failures only once.
-            for failure in joining.closer_failures(joining.stop_retaining(&mut || {})) {
+            for failure in joining.stop_retaining(&mut || {}).stop_failures {
                 join_sink.record_failure(CleanupDomain::Resource, lifecycle_failure(failure));
             }
             Ok(())
@@ -620,7 +621,7 @@ pub fn serve_route_parts(
             let bound = match server.start_with_pre_bind(
                 &handle,
                 &config.host,
-                server.configured_engine_failure_owner(),
+                EngineFailureOwner::Join,
                 || {
                     let seconds = application_start.elapsed().as_millis() as f64 / 1000.0;
                     tracing::info!(
@@ -643,68 +644,6 @@ pub fn serve_route_parts(
             Ok(())
         }),
     )
-}
-
-fn resolve_bind_address(config: &PlainbaseConfig) -> io::Result<SocketAddr> {
-    let port = u16::try_from(config.port).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("port out of range: {}", config.port),
-        )
-    })?;
-    let host = config.host.as_str();
-    let host = host
-        .strip_prefix('[')
-        .and_then(|host| host.strip_suffix(']'))
-        .filter(|host| {
-            let address = host.split_once('%').map_or(*host, |(address, _)| address);
-            address.parse::<Ipv6Addr>().is_ok()
-        })
-        .unwrap_or(host);
-    // Prefer IPv4, as Plainbase 0.7 did, keeping resolver order within each family.
-    (host, port)
-        .to_socket_addrs()?
-        .min_by_key(SocketAddr::is_ipv6)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::AddrNotAvailable,
-                format!("no address for {}", config.host),
-            )
-        })
-}
-
-#[cfg(test)]
-mod bind_address_tests {
-    use plainbase_config::ConfigLoader;
-
-    use super::{IndexMap, Path, SocketAddr, resolve_bind_address};
-
-    fn assert_bind_address(host: &str, expected: &str) {
-        let env = IndexMap::from([
-            (
-                "DATA_DIR".to_owned(),
-                "/plainbase-config-test-unused".to_owned(),
-            ),
-            ("PLAINBASE_HOST".to_owned(), host.to_owned()),
-            ("PLAINBASE_PORT".to_owned(), "8675".to_owned()),
-        ]);
-        let config = ConfigLoader::from_env(&env, Path::new("/")).unwrap();
-        let address = resolve_bind_address(&config)
-            .unwrap_or_else(|error| panic!("resolving {host}: {error}"));
-        assert_eq!(address, expected.parse::<SocketAddr>().unwrap(), "{host}");
-    }
-
-    #[test]
-    fn loopback_literals_resolve_to_the_configured_address() {
-        assert_bind_address("[::1]", "[::1]:8675");
-        assert_bind_address("::1", "[::1]:8675");
-        assert_bind_address("127.0.0.1", "127.0.0.1:8675");
-    }
-
-    #[test]
-    fn localhost_prefers_ipv4() {
-        assert_bind_address("localhost", "127.0.0.1:8675");
-    }
 }
 
 /// Latches the bucket binding, restores history, hydrates the mirror, then reconciles the restored tip.
@@ -1210,7 +1149,7 @@ mod rust_only {
     use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
     use plainbase_git::Restored;
     use plainbase_http::{EngineFailureOwner, HttpServerControl};
-    use plainbase_lifecycle::StopCause;
+    use plainbase_lifecycle::{StopCause, TerminationSignal};
     use plainbase_store::app_db::{
         DatabaseFactory, SqliteIdMapRepository, SqliteRetirementRepository,
     };
@@ -1668,72 +1607,6 @@ mod rust_only {
     }
 
     #[test]
-    fn desktop_closer_takes_the_typed_engine_failure_once_after_the_stop_steps()
-    -> Result<(), BoxError> {
-        for fail_stop in [false, true] {
-            let runtime = http_runtime()?;
-            let observed = Arc::new(Mutex::new(Vec::new()));
-            let before = Arc::clone(&observed);
-            let after = Arc::clone(&observed);
-            let outcome = run_owned_http(
-                ServerRunControl {
-                    create_http_server: Box::new(|_, state, frontend, sink, latch, http| {
-                        Ok(Arc::new(
-                            HttpServer::new(state, frontend, None, sink, latch, http)?
-                                .with_engine_failure_owner(EngineFailureOwner::Closer),
-                        ))
-                    }),
-                    http: HttpServerControl {
-                        before_engine_stop: Some(Arc::new(move || {
-                            before.lock().unwrap().push("before");
-                            Ok(())
-                        })),
-                        after_engine_stop: Some(Arc::new(move || {
-                            after.lock().unwrap().push("after");
-                            if fail_stop {
-                                return Err("after engine stop".into());
-                            }
-                            Ok(())
-                        })),
-                        ..HttpServerControl::default()
-                    },
-                    start_server: Box::new(move |server, _| {
-                        server.start_with_test_acceptor::<DuplexStream, _>(
-                            runtime.handle(),
-                            server.configured_engine_failure_owner(),
-                            |_| pending(),
-                        )?;
-                        let receipt = server.launch_application_child(|_| async {
-                            panic_any(PanicToken("desktop engine child"))
-                        })?;
-                        runtime.block_on(async {
-                            tokio::time::timeout(HTTP_DEADLINE, receipt).await
-                        })??;
-                        Ok(())
-                    }),
-                    ..ServerRunControl::default()
-                },
-                false,
-            )?;
-            assert_eq!(*observed.lock().unwrap(), ["before", "after"]);
-            let engine = (CleanupDomain::Resource, "cleanup step panicked".to_owned());
-            if fail_stop {
-                let stop = (CleanupDomain::Resource, "after engine stop".to_owned());
-                assert_eq!(outcome.report.failures(), [stop, engine]);
-                assert!(matches!(
-                    outcome.primary,
-                    Some((RunFailureSource::Cleanup, LifecycleFailure::Error(error)))
-                    if error.to_string() == "after engine stop"
-                ));
-            } else {
-                assert_eq!(outcome.report.failures(), [engine]);
-                assert_primary_panic(&outcome, RunFailureSource::Cleanup, "desktop engine child");
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
     fn admission_panic_stays_primary_when_the_http_closer_also_panics() -> Result<(), BoxError> {
         let outcome = run_started_http(
             HttpServerControl {
@@ -1892,7 +1765,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -1949,7 +1822,7 @@ mod rust_only {
             false,
             ServerRunControl {
                 arm: Some(Box::new(|latch| {
-                    latch.request(StopCause::StdinClosed);
+                    latch.request(StopCause::Signal(TerminationSignal::Terminate.number()));
                 })),
                 start_server: Box::new(|_, _| Err("start called with a pending stop".into())),
                 ..ServerRunControl::default()
@@ -1975,7 +1848,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -2078,7 +1951,7 @@ mod rust_only {
                     stop_at_ready
                         .get()
                         .ok_or("ready before arm")?
-                        .request(StopCause::StdinClosed);
+                        .request(StopCause::Signal(TerminationSignal::Terminate.number()));
                     Ok(())
                 })),
                 ..ServerRunControl::default()
@@ -2112,7 +1985,7 @@ mod rust_only {
                         stop_at_start
                             .get()
                             .expect("intake is armed")
-                            .request(StopCause::StdinClosed)
+                            .request(StopCause::Signal(TerminationSignal::Terminate.number()))
                     );
                     let result = start();
                     assert!(server.bound_address().is_none());

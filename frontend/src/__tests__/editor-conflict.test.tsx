@@ -260,6 +260,97 @@ describe("W6 conflict UX", () => {
     expect(order.indexOf("invalidate-dest")).toBeLessThan(order.indexOf("navigate"));
   });
 
+  it("save-as-new reaches the created page without asking about the draft it saved", async () => {
+    const { view, router } = renderEditor([
+      jsonResponse({ error: { code: "conflict", reason: "page_deleted", message: "gone", current_content: null, current_hash: null, current_path: null } }, 409),
+    ], jsonResponse({ id: "01900000-0000-7000-8000-000000000099", url: "/docs/recovered", content_hash: HASH, commit: null }, 201));
+    await editAndSave(view);
+    const banner = await waitFor(() => {
+      const el = view.container.querySelector('[data-pb-conflict][data-pb-conflict-reason="page_deleted"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(banner.querySelector<HTMLButtonElement>("[data-pb-save-as-new]")!);
+    await waitFor(() => expect(router.history.location.pathname).toBe("/docs/recovered"));
+    expect(view.queryByRole("dialog")).toBeNull();
+  });
+
+  it("save-as-new leaves a pending New page create in charge", async () => {
+    const { view, fetchSpy, router } = renderEditor([
+      jsonResponse({ error: { code: "conflict", reason: "page_deleted", message: "gone", current_content: null, current_hash: null, current_path: null } }, 409),
+    ]);
+    // Both POSTs are held: the first is save-as-new, the second the New page create. The tree and page refetch
+    // after save-as-new's invalidation.
+    const finishes: ((response: Response) => void)[] = [];
+    const answer = fetchSpy.getMockImplementation()!;
+    const isCreate = (input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST" && String(input) === "/api/v1/pages";
+    fetchSpy.mockImplementation(async (input, init) => String(input) === "/api/v1/tree" ? jsonResponse(emptyTree)
+      : String(input).includes("/by-path/docs/guides/deploy-guide") ? jsonResponse(pageResponse())
+      : isCreate(input, init) ? new Promise<Response>((done) => { finishes.push(done); }) : answer(input, init));
+    await editAndSave(view);
+    const banner = await waitFor(() => {
+      const el = view.container.querySelector('[data-pb-conflict][data-pb-conflict-reason="page_deleted"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(banner.querySelector<HTMLButtonElement>("[data-pb-save-as-new]")!);
+    await waitFor(() => expect(finishes).toHaveLength(1));
+
+    fireEvent.click(await waitFor(() => {
+      const link = view.container.querySelector<HTMLAnchorElement>("a[data-pb-new-page]");
+      expect(link).not.toBeNull();
+      return link!;
+    }));
+    await waitFor(() => expect(view.getByRole("dialog", { name: "New page" })).toBeTruthy());
+    fireEvent.change(view.getByRole("textbox", { name: "Title" }), { target: { value: "Another page" } });
+    fireEvent.click(view.getByRole("button", { name: "Create page" }));
+    fireEvent.click(await view.findByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(finishes).toHaveLength(2));
+    const at = router.history.location.href;
+
+    const navigate = vi.spyOn(router, "navigate");
+    await act(async () => finishes[0](jsonResponse({ id: "01900000-0000-7000-8000-000000000099", url: "/docs/recovered", content_hash: HASH, commit: null }, 201)));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ to: "/docs/recovered" })));
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(router.history.location.href).toBe(at);
+    expect(view.getByRole("dialog", { name: "New page" })).toBeTruthy();
+  });
+
+  it("save-as-new holds Save and Discard while it runs and does not navigate once its editor is gone", async () => {
+    const { view, fetchSpy, queryClient, router } = renderEditor([
+      jsonResponse({ error: { code: "conflict", reason: "page_deleted", message: "gone", current_content: null, current_hash: null, current_path: null } }, 409),
+    ]);
+    let finish!: (response: Response) => void;
+    const held = new Promise<Response>((done) => { finish = done; });
+    const answer = fetchSpy.getMockImplementation()!;
+    const isCreate = (input: RequestInfo | URL, init?: RequestInit) => init?.method === "POST" && String(input) === "/api/v1/pages";
+    fetchSpy.mockImplementation(async (input, init) => isCreate(input, init) ? held : answer(input, init));
+    await editAndSave(view);
+    const banner = await waitFor(() => {
+      const el = view.container.querySelector('[data-pb-conflict][data-pb-conflict-reason="page_deleted"]');
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    fireEvent.click(banner.querySelector<HTMLButtonElement>("[data-pb-save-as-new]")!);
+    await waitFor(() => expect(fetchSpy.mock.calls.some(([input, init]) => isCreate(input, init))).toBe(true));
+    expect(view.container.querySelector<HTMLButtonElement>(".pb-editor-discard")!.disabled).toBe(true);
+    expect(view.container.querySelector<HTMLButtonElement>("[data-pb-save]")!.disabled).toBe(true);
+    // jsdom ignores inert, so the smoke proves typing is refused; this pins which surfaces are locked.
+    expect(view.container.querySelector("[data-pb-codemirror]")!.closest("[inert]")).not.toBeNull();
+    expect(view.container.querySelector("[data-pb-meta-form]")!.closest("[inert]")).not.toBeNull();
+    expect(view.getByRole("button", { name: "Bold" }).hasAttribute("disabled")).toBe(true);
+    fireEvent.keyDown(view.container.querySelector("[data-pb-editor]")!, { key: "s", metaKey: true });
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    const navigate = vi.spyOn(router, "navigate");
+    view.unmount();
+    await act(async () => finish(jsonResponse({ id: "01900000-0000-7000-8000-000000000099", url: "/docs/recovered", content_hash: HASH, commit: null }, 201)));
+    await waitFor(() => expect(invalidate).toHaveBeenCalled());
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
   it("the client never re-derives the hash — base_hash always comes from the server", async () => {
     const { view, fetchSpy } = renderEditor([
       jsonResponse({ error: { code: "conflict", reason: "content_changed", message: "changed", current_content: "SERVER", current_hash: CURRENT_HASH, current_path: "guides/deploy-guide.md" } }, 409),

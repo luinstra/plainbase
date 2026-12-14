@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { expect, test, type Page } from "./smoke-fixtures";
 import { gotoExpectStatus } from "./helpers";
 
@@ -223,6 +225,53 @@ test("renders a saved page diagram with accessibility and hostile-input protecti
 
   const violations = await page.evaluate(() => (window as unknown as { __pbCspViolations: string[] }).__pbCspViolations);
   expect(violations).toEqual([]);
+});
+
+test("hides diagram source while Mermaid loads and shows it once the bound passes", async ({ page, smokeServer }) => {
+  writeFileSync(
+    path.join(smokeServer.contentDir, "pending-diagram.md"),
+    "# Pending diagram\n\n```mermaid\nflowchart LR\n  A[Held] --> B[Released]\n```\n",
+  );
+  await expect.poll(async () => (await page.request.get("/api/v1/pages/by-path/docs/pending-diagram")).status()).toBe(200);
+
+  let routed = false;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(/\/mermaid\.core-[^/]+\.js$/, async (route) => {
+    routed = true;
+    await held;
+    await route.continue();
+  });
+  // A paused page clock makes the 3s source bound independent of runner speed. pauseAt cannot move
+  // the running clock backwards, hence the margin.
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 1000);
+  try {
+    // "commit" cannot wait on the held chunk, which a "load" wait could when the import starts first.
+    const response = await page.goto("/docs/pending-diagram", { waitUntil: "commit" });
+    expect(response?.status()).toBe(200);
+    // The paused clock also holds the app's zero-delay timers (query notifications), so step it 1ms at
+    // a time until the render is queued. The checks below then run a few ms after scheduling.
+    await expect.poll(async () => {
+      await page.clock.runFor(1);
+      return routed;
+    }, { intervals: [50], timeout: 15_000 }).toBe(true);
+    await expect(page.locator(".pb-prose h1")).toContainText("Pending diagram");
+    await expect(page.locator(".pb-prose pre")).toHaveCount(1);
+    await expect(page.locator(".pb-prose pre")).toBeHidden();
+    await expect(page.locator("[data-pb-mermaid]")).toHaveCount(0);
+
+    await page.clock.runFor(3000);
+    await expect(page.locator(".pb-prose pre")).toBeVisible();
+    await expect(page.locator("[data-pb-mermaid]")).toHaveCount(0);
+
+    await page.clock.resume();
+    release();
+    await expect(page.locator(".pb-prose [data-pb-mermaid] svg")).toHaveCount(1);
+    await expect(page.locator(".pb-prose pre")).toBeHidden();
+  } finally {
+    release();
+  }
 });
 
 test("does not request Mermaid chunks for ordinary page prose", async ({ page }) => {

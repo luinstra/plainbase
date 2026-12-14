@@ -144,7 +144,6 @@ fn with_seeded_app<T>(
             let router = plainbase_module(
                 state.clone(),
                 EmbeddedFrontend::embedded(),
-                None,
                 CancellationToken::new(),
             )?
             .into_router(admission, READ_TIMEOUT)

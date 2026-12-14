@@ -88,10 +88,9 @@ impl RootRegistry {
     // Config validation already requires `docs` and distinct names behind private construction and copying;
     // reindex, adopt, boot preparation and admin pass that validated list. These errors guard direct construction.
     // In Plainbase 0.7, reindex and admin logged validation failures and exited 1. Boot preparation propagated them
-    // through server cleanup: desktop-serve reported `desktop-serve: <message>` and exited 1, managed-child exited 1,
-    // and ordinary serve propagated them. Root commands logged boot-gate failures and exited 1. Adopt caught only
-    // provisioning refusals, so these validation failures propagated to the process entry point. How Plainbase 0.7
-    // handled them above installation records and provision candidates has not been established.
+    // through server cleanup. Root commands logged boot-gate failures and exited 1. Adopt caught only provisioning
+    // refusals, so these validation failures propagated to the process entry point. How Plainbase 0.7 handled them
+    // above installation records and provision candidates has not been established.
     pub fn of(roots: Vec<Root>) -> Result<RootRegistry, RootRegistryError> {
         // The message lists the duplicates in first-appearance order, which the IndexMap keeps.
         let mut counts: IndexMap<&RootName, usize> = IndexMap::new();

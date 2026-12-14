@@ -233,7 +233,6 @@ fn forced_close_joins_the_negotiated_mcp_connection_before_cancelling_the_servic
     let server = HttpServer::new(
         state,
         EmbeddedFrontend::embedded(),
-        None,
         owner.failure_sink(),
         Arc::default(),
         HttpServerControl {

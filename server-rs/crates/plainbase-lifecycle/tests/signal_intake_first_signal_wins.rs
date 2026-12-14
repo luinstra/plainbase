@@ -33,6 +33,6 @@ fn the_first_armed_signal_wins() {
     raise(SIGHUP).expect("raise SIGHUP");
     assert_eq!(intake.close(), Some(SIGTERM));
     assert!(matches!(latch.wait(), Some(StopCause::Signal(SIGTERM))));
-    assert!(!latch.request(StopCause::StdinClosed));
+    assert!(!latch.request(StopCause::EngineFailed("accept failed".into())));
     assert_eq!(boot_runs.load(Ordering::SeqCst), 0);
 }

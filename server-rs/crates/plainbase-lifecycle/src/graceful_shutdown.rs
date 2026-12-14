@@ -15,8 +15,6 @@ use signal_hook::iterator::{Handle, Signals};
 pub enum StopCause {
     /// A termination signal received after arming.
     Signal(i32),
-    /// The desktop host closed the server's standard input.
-    StdinClosed,
     /// The HTTP engine's accept loop failed.
     EngineFailed(Box<dyn Error + Send + Sync>),
 }
@@ -124,8 +122,8 @@ impl IntakeShared {
                 let _ = catch_unwind(AssertUnwindSafe(|| action(signo)));
             }
             Mode::Armed(latch) => {
-                // Kept apart from the latch's first cause, because a stdin close or an engine failure can win the latch
-                // and the exit status still reports this signal after the intake closes.
+                // Kept apart from the latch's first cause, because an engine failure can win the latch and the exit
+                // status still reports this signal after the intake closes.
                 let _ = self.first_signal.set(signo);
                 latch.request(StopCause::Signal(signo));
             }

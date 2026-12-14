@@ -92,13 +92,16 @@ body {
   outline-offset: 2px;
 }
 
-/* Balanced outside columns keep search centered regardless of the available page actions. */
-.pb-header { grid-template-columns: minmax(0, 1fr) minmax(0, 480px) minmax(0, 1fr); }
+/* Equal flexible side columns center the 480px search. A bare 1fr never shrinks below its content's
+   min-content width: the nowrap actions give that floor, and the logo link sets it with min-width
+   because preflight's img max-width: 100% would let the image shrink to nothing. On a narrow header
+   the search drifts off-center, then shrinks. */
+.pb-header { grid-template-columns: 1fr minmax(0, 480px) 1fr; }
 .pb-search-trigger { width: 100%; }
-.pb-logo-home { justify-self: start; }
+.pb-logo-home { justify-self: start; min-width: max-content; }
 .pb-header-actions { white-space: nowrap; }
 @media (max-width: 1279px) {
-  .pb-header { grid-template-columns: auto minmax(0, 1fr) auto; gap: 1rem; padding-inline: 1rem; }
+  .pb-header { gap: 1rem; padding-inline: 1rem; }
 }
 @media (max-width: 639px) {
   .pb-header { gap: 0.5rem; }
@@ -184,7 +187,7 @@ body {
   background: var(--pb-surface-raised);
   color: var(--pb-card-foreground);
 }
-:is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog) .text-ink {
+:is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog, .pb-discard-dialog) .text-ink {
   color: var(--pb-card-foreground);
 }
 .pb-discussion-title { display: block; margin-bottom: 0.5rem; color: var(--pb-link); font-weight: 600; text-align: left; }
@@ -1519,7 +1522,7 @@ body {
 .pb-search-scope:disabled { color: var(--pb-text-faint); cursor: not-allowed; }
 .pb-search-snippet { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 
-.pb-new-dialog {
+.pb-new-dialog, .pb-discard-dialog {
   width: min(38rem, calc(100vw - 3rem));
   max-height: calc(100vh - 5rem);
   margin: auto;
@@ -1530,7 +1533,7 @@ body {
   background: var(--pb-surface-raised);
   color: var(--pb-card-foreground);
 }
-.pb-new-dialog::backdrop { background: var(--pb-search-scrim); backdrop-filter: blur(5px); }
+.pb-new-dialog::backdrop, .pb-discard-dialog::backdrop { background: var(--pb-search-scrim); backdrop-filter: blur(5px); }
 .pb-new-close { width: 2rem; height: 2rem; border-radius: var(--pb-radius-md); font-size: 1.5rem; color: var(--pb-text-muted); }
 .pb-new-close:hover { background: var(--pb-surface-hover); color: var(--pb-text); }
 .pb-new-location { width: 100%; padding: .4rem .5rem; border: 1px solid var(--pb-border); border-radius: var(--pb-radius-md); background: var(--pb-surface-field); color: var(--pb-card-foreground); }

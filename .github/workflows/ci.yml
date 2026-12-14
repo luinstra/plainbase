@@ -31,7 +31,7 @@ jobs:
         run: mise run frontend
 
   rust-lint:
-    name: Rust format and Clippy
+    name: Rust format, Clippy, desktop lock and pins
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -72,7 +72,7 @@ jobs:
           workspaces: server-rs -> target
           key: ${{ steps.manifest.outputs.hash }}
 
-      - name: Check Rust formatting and Clippy lints
+      - name: Check Rust formatting, Clippy lints, desktop lock resolution and pins
         run: mise run rust:lint
 
   rust-test:
@@ -318,16 +318,24 @@ jobs:
           path: |
             frontend/test-results/
 
-  # ---- Rust dependency policy: advisories, licenses, bans and sources (server-rs/deny.toml) ----
+  # ---- Rust dependency policy: advisories, licenses, bans and sources (server-rs/deny.toml, desktop/deny.toml) ----
   rust-deny:
     name: Rust dependency policy (cargo-deny)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+      - name: Check the server-rs dependency policy
+        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
         with:
           manifest-path: server-rs/Cargo.toml
+          command: check
+
+      - name: Check the desktop dependency policy
+        if: ${{ !cancelled() }}
+        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        with:
+          manifest-path: desktop/Cargo.toml
           command: check
 
   converter-test:

@@ -28,7 +28,7 @@ fn assert_start_refused(engine: &Engine, port: u16) {
 #[test]
 fn stop_before_start_completes_and_drains_admission() -> Result<(), BoxError> {
     with_ordinary_services(|state| {
-        let engine = Engine::new(state, None, HttpServerControl::default())?;
+        let engine = Engine::new(state, HttpServerControl::default())?;
         let stopped = caller(&engine, |server| server.stop(&mut || {}))?;
         let stop = stopped.recv_timeout(FINISH)?;
         assert_drained(&engine.server);
@@ -41,7 +41,7 @@ fn stop_before_start_completes_and_drains_admission() -> Result<(), BoxError> {
 fn explicit_start_still_detects_the_owned_occupied_endpoint() -> Result<(), BoxError> {
     with_ordinary_services(|state| {
         let occupied = TcpListener::bind(endpoint(0))?;
-        let engine = Engine::new(state, None, HttpServerControl::default())?;
+        let engine = Engine::new(state, HttpServerControl::default())?;
         let failure = engine
             .start(occupied.local_addr()?.port(), EngineFailureOwner::Stop)
             .unwrap_err();
@@ -78,7 +78,7 @@ fn stop_winner_refuses_both_later_start_modes_and_repeated_stops_join_its_worker
             })),
             ..Default::default()
         };
-        let engine = Engine::new(state, None, control)?;
+        let engine = Engine::new(state, control)?;
         let first = caller(&engine, |server| server.stop(&mut || {}))?;
         entered.recv_timeout(ENTER)?;
         assert_start_refused(&engine, port);
@@ -120,7 +120,7 @@ fn admitted_start_serves_real_http_while_its_caller_is_held_then_stop_drains()
             })),
             ..Default::default()
         };
-        let engine = Engine::new(state, None, control)?;
+        let engine = Engine::new(state, control)?;
         let runtime = engine.runtime.handle().clone();
         let starter = caller(&engine, move |server| {
             let result = server.start(&runtime, endpoint(0), HOST, EngineFailureOwner::Stop);

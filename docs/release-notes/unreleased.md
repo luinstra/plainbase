@@ -44,9 +44,26 @@
 - **Public read-only mode.** Set `PLAINBASE_PUBLIC=1` or `public = true` to serve pages, search,
   and the reader UI anonymously with writes, discussions, and history disabled. The `reindex` lock
   message now notes that the admin endpoint is not served in public mode.
+- **A macOS desktop app, built from source.** On Apple Silicon, `mise run desktop:build` bundles an
+  unsigned `Plainbase.app`: a window on Plainbase's own web page. It loads a remote URL from its
+  settings, or else attaches to the local server on the configured port or starts its bundled
+  `plainbase serve` and stops it on quit. In local mode, with nothing on the port, local storage, no
+  `plainbase.toml` or `plainbase.conf` and no `CONTENT_DIR`, its first run asks for a documents
+  folder and writes `DATA_DIR/plainbase.toml`. Releases do not include the app yet. See
+  `desktop/README.md` for its behavior and limitations.
 
 ## Changed
 
+- **The sidebar can be resized, and long tree titles stay whole.** Drag the sidebar's right edge, or
+  focus the handle there and use the arrow keys, Home and End, to set a width from 224 to 480px. The
+  width is kept on the device across reloads and restarts. Long page and folder titles no longer end
+  in an ellipsis: the sidebar scrolls sideways to show them.
+- **The header search keeps its 480px cap as the window narrows.** Below 1280px it no longer
+  stretches across the header or jumps at that width, and the logo and header buttons keep their
+  full size. It stays centered until the window gets narrow, then moves off center and shrinks.
+- **Mermaid diagrams no longer show their source while they load.** The source stays hidden until the
+  diagram appears. If a diagram takes longer than about 3 seconds, its source is shown until the
+  diagram replaces it. A diagram that fails to render still shows its source with a notice.
 - **Read-only controls apply in every installation.** When every root is read-only, Plainbase hides
   **New** and **New page here**. For a read-only root, `/new` opens no dialog and `?mode=edit` shows
   the page in the reading view.
@@ -130,6 +147,9 @@
   warnings, and the MCP `search` tool's `q` description drop references such as `(C5)`, `(§C2)`,
   `(advisory, §B3)`, `§B1`, `in C0` and `(the PB-SEARCH-1 §A1 grammar)`. Update scripts and log
   alerts that match the old text.
+- **Leaving the editor with unsaved changes asks first.** Moving to another Plainbase page, search
+  results, Back and Forward, Done, Discard and New page ask in Plainbase's own dialog. Browsers also
+  warn before a reload or closing the tab.
 
 ## Fixed
 

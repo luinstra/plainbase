@@ -122,7 +122,7 @@
         "--pb-card-foreground",
         "--pb-diagram-node-text"
       ],
-      "adaptation": "Text in discussion cards, list cards, evidence and notices, the new-page dialog, code text (code blocks, diffs and code in the editor) and diagram node labels.",
+      "adaptation": "Text in discussion cards, list cards, evidence and notices, the new-page and unsaved-changes dialogs, code text (code blocks, diffs and code in the editor) and diagram node labels.",
       "tinted-base16": null,
       "tinted-base24": null
     },

@@ -260,7 +260,6 @@ fn a_malformed_percent_escape_answers_400_invalid_path_in_the_envelope_never_a_5
         let server = HttpServer::new(
             parts.seal(),
             EmbeddedFrontend::embedded(),
-            None,
             resources.failure_sink(),
             Arc::default(),
             Default::default(),

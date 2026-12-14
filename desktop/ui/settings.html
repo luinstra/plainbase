@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Plainbase Settings</title>
+    <link rel="stylesheet" href="settings.css">
+    <script src="settings.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <section data-for="starting" hidden>
+        <h1>Starting Plainbase</h1>
+        <p>The first start indexes your documents, which can take a while on a large folder.</p>
+      </section>
+
+      <section data-for="first-run" hidden>
+        <h1>Choose your documents folder</h1>
+        <p>Plainbase serves the Markdown files in one folder. Pick it, and Plainbase saves the choice in:</p>
+        <p class="path" id="first-run-config"></p>
+        <button type="button" class="primary" id="choose" disabled>Choose folder…</button>
+      </section>
+
+      <section data-for="error" hidden>
+        <h1>Plainbase could not start</h1>
+        <p class="message" id="message"></p>
+        <pre id="stderr" tabindex="0" aria-label="Server output" hidden></pre>
+        <p>Server configuration: <span class="path" id="error-config"></span></p>
+        <button type="button" class="primary" id="retry" disabled>Retry</button>
+      </section>
+
+      <section data-for="idle" hidden>
+        <h1>Settings</h1>
+      </section>
+
+      <form id="remote" novalidate>
+        <h2>Server</h2>
+        <label for="remote-url">Remote server URL</label>
+        <input type="url" id="remote-url" name="url" placeholder="https://docs.example.com" autocomplete="url" spellcheck="false" aria-describedby="remote-hint" disabled>
+        <p class="hint" id="remote-hint">Leave empty to use Plainbase on this computer. Saving restarts the app.</p>
+        <button type="submit" id="save" disabled>Save</button>
+      </form>
+
+      <p class="status" id="status" role="alert"></p>
+
+      <footer>Settings file: <span class="path" id="settings-path"></span></footer>
+    </main>
+  </body>
+</html>
