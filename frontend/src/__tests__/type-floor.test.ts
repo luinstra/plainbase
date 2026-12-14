@@ -279,10 +279,10 @@ describe("semantic alias and consumer wiring", () => {
     expect.soft(stylesheetFiles, "application stylesheet population").toContain("src/styles/app.css");
     const cardSelectors = [
       ".pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice",
-      ":is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog) .text-ink",
+      ":is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog, .pb-discard-dialog) .text-ink",
       ".pb-discussion-list-card", ".pb-discussion-card-quote",
       ":is(.pb-discussion-card, .pb-discussion-list-card) .pb-discussion-author",
-      ".pb-new-dialog", ".pb-new-location", ".pb-new-title", ".pb-new-field",
+      ".pb-new-dialog, .pb-discard-dialog", ".pb-new-location", ".pb-new-title", ".pb-new-field",
     ];
     const expectedStylesheets = [...cardSelectors.map((selector) => `${selector} | color | --pb-card-foreground`),
       ".pb-prose pre code | color | --pb-code-text", ".pb-diff-code | color | --pb-code-text"].sort();
@@ -369,12 +369,12 @@ describe("semantic alias and consumer wiring", () => {
     [":is(.pb-discussion-card, .pb-discussion-list-card) .pb-discussion-author", "color", "var(--pb-card-foreground)"],
     [".pb-discussion-card-link:hover :is(.pb-discussion-card-quote, .pb-discussion-author)", "color", "var(--pb-text)"],
     [".pb-discussion-history .pb-discussion-evidence", "color", "inherit"],
-    [".pb-new-dialog", "color", "var(--pb-card-foreground)"],
+    [".pb-new-dialog, .pb-discard-dialog", "color", "var(--pb-card-foreground)"],
     [".pb-new-title", "color", "var(--pb-card-foreground)"],
     [".pb-new-location", "color", "var(--pb-card-foreground)"],
     [".pb-new-field", "color", "var(--pb-card-foreground)"],
     [".pb-template-card:has(:checked)", "color", "var(--pb-text)"],
-    [":is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog) .text-ink", "color", "var(--pb-card-foreground)"],
+    [":is(.pb-discussion-card, .pb-discussion-evidence, .pb-discussion-notice, .pb-discussion-list-card, .pb-new-dialog, .pb-discard-dialog) .text-ink", "color", "var(--pb-card-foreground)"],
     [".pb-discussion-history .pb-discussion-evidence .text-ink", "color", "var(--pb-text)"],
   ];
   it.each(bindings)("binds %s %s", (selector, key, value) => property(css, selector, key, value));

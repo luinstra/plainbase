@@ -440,7 +440,7 @@ function DiscardDialog({ question }: { question: DiscardQuestion }) {
   }, []);
   // Closing while still mounted lets the browser hand focus back to the control that asked.
   const reply = (discard: boolean) => { dialog.current?.close(); question.answer(discard); };
-  return <dialog ref={dialog} className="pb-new-dialog max-w-md" aria-labelledby={label}
+  return <dialog ref={dialog} className="pb-discard-dialog max-w-md" aria-labelledby={label}
     onCancel={(event) => { event.preventDefault(); reply(false); }}
     // A StrictMode effect replay reopens the dialog before its queued close arrives; that close is not an answer.
     onClose={(event) => { if (!event.currentTarget.open) question.answer(false); }}>
