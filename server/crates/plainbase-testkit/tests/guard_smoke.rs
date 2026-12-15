@@ -153,6 +153,7 @@ impl GuardedFacades {
                 .collect(),
             policies: harness.policies.clone(),
             public: false,
+            themes: Default::default(),
         });
         Self {
             mutate,

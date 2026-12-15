@@ -57,6 +57,7 @@ pub fn build_guarded_application(
         histories,
         policies: index.policies.clone(),
         public: security.public(),
+        themes: themes.catalog(),
     }));
 
     // Approved proposals use the guarded mutator. The reverse link for agent downgrades is weak

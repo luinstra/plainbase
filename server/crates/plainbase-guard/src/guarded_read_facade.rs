@@ -22,6 +22,7 @@ use plainbase_domain::service::{
     RootLossClassifier, RootStatus, RootUnavailable, RootedResource, SearchService, ServiceError,
     UrlAliasRegistry,
 };
+use plainbase_domain::theming::ThemeCatalog;
 
 use crate::tree_json_cache::TreeJsonCache;
 
@@ -64,6 +65,8 @@ pub struct GuardedReadFacadePorts {
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
     /// Public read-only mode, reported on the tree so the client can close screens it does not serve.
     pub public: bool,
+    /// The configured theme pairs, reported on the tree so the client can apply them.
+    pub themes: ThemeCatalog,
 }
 
 impl fmt::Debug for GuardedReadFacadePorts {
@@ -82,7 +85,8 @@ impl GuardedReadFacade {
             Arc::clone(&ports.registry),
             Arc::clone(&ports.availability),
             ports.public,
-        );
+        )
+        .with_themes(ports.themes.clone());
         let root_loss = RootLossClassifier::new(Arc::clone(&ports.availability));
         Self {
             ports,
@@ -1010,6 +1014,7 @@ mod tests {
                 histories: IndexMap::new(),
                 policies,
                 public: false,
+                themes: Default::default(),
             });
             let id = PageId::require("0197a3f2-8c4d-7e91-b3a2-4f8e9d1c6b5a").unwrap();
             Self {

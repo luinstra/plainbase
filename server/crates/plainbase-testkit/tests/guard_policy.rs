@@ -162,6 +162,7 @@ impl Facades {
                 .collect(),
             policies,
             public: false,
+            themes: Default::default(),
         });
         Self {
             mutate,
