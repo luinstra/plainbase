@@ -54,6 +54,8 @@ The page links these stylesheets in order:
 4. The dark definition.
 5. `custom.css`.
 
+In a root with its own theme, that root's pair takes the place of 3 and 4 once both of its sheets have loaded; see [Per-root themes](#per-root-themes).
+
 A selected definition completely replaces the bundled definition for that mode.
 
 Each definition must scope its rules with its mode's selector below. All four theme stylesheets load in both modes, so an unscoped `:root` rule in a light definition also applies in dark mode.
@@ -62,6 +64,25 @@ Each definition must scope its rules with its mode's selector below. All four th
 - Dark: `:where(:root[data-theme="dark"])`
 
 Advice: Copy a [bundled light definition](../frontend/src/styles/themes/light.css) or [dark definition](../frontend/src/styles/themes/dark.css) when you want to retain and adjust its private refinements.
+
+## Per-root themes
+
+A root can have its own pair of definitions. Declare each pair under `[theme.named.<name>]` with the same `light` and `dark` keys as `[theme]`, and assign a pair to a root under `[theme.roots]`:
+
+```toml
+[theme.named.paper]
+light = "paper-light.css"
+dark = "themes/paper-dark.yaml"
+
+[theme.roots]
+handbook = "paper"
+```
+
+A pair with one side set uses the bundled definition for the other mode, as `[theme]` does, not the `[theme]` selection. See [theme settings](configuration.md#themes) for theme names and startup warnings.
+
+Pages in an assigned root use its pair. Every other page, such as review, administration or an address outside every root, uses the `[theme]` selection. The current root is the one the `data-pb-root` attribute names (see [Partial overrides](#partial-overrides-with-customcss)).
+
+A cold load starts with the `[theme]` selection. Once the list of roots has loaded, the app fetches the root's two sheets and switches to them when both have loaded, so on a cold load a root's theme can apply after the page first appears. Moving between roots with different pairs keeps the old pair on screen until both new sheets have loaded. If either sheet fails to load, the page keeps the pair it has. On an install that requires sign-in, root themes apply only after sign-in, because the list of roots is not available before it.
 
 ## Inputs
 
@@ -171,7 +192,7 @@ Mermaid receives each color converted to sRGB; the rest of the interface uses yo
 
 If a color in the table above or `--pb-diagram-shadow` computes to another space, such as `color(xyz-d65 ...)`, `color(srgb-linear ...)` or `color(rec2020 ...)`, the diagram does not render; Plainbase shows its source and a status message instead. The shadow color is also probed and converted to sRGB.
 
-Diagrams redraw when you switch display mode. Edits to diagram colors in `custom.css` appear after reloading the page.
+Diagrams redraw when you switch display mode and when the page changes pair, such as on entering or leaving a root with its own theme. Edits to diagram colors in `custom.css` appear after reloading the page.
 
 Advice: Write diagram colors, and any mixes that feed them, in one of the supported spaces.
 
@@ -181,7 +202,7 @@ In `DATA_DIR/custom.css`, a `:root` rule overrides inputs in both modes. For one
 
 For light, `:root:not([data-theme="dark"])` also works and wins by specificity. An equal-specificity rule in `custom.css` also wins over the app's rule.
 
-To scope rules to one root, select its name on `<html>`, for example `:root[data-pb-root="handbook"]`. The attribute names the root the current address belongs to, including that root's permalinks and discussions. On the new-page screen (`/new`) it names the root `?root=` gives, or the primary root without it. A permalink that names no root (`/p/{id}`) carries its page's root once the page has loaded. Elsewhere, such as review, administration, the discussions page at `/discussions`, an address outside every root, or a root name that does not exist, it is absent. It is set once the list of roots has loaded, and for `/p/{id}` once its page has too, so on a cold load root-scoped rules apply shortly after the page first appears. Diagrams redraw when it changes.
+To scope rules to one root, select its name on `<html>`, for example `:root[data-pb-root="handbook"]`. The attribute names the root the current address belongs to, including that root's permalinks and discussions. On the new-page screen (`/new`) it names the root `?root=` gives, or the primary root without it. A permalink that names no root (`/p/{id}`) carries its page's root once the page has loaded. Elsewhere, such as review, administration, the discussions page at `/discussions`, an address outside every root, or a root name that does not exist, it is absent. It is set once the list of roots has loaded, and for `/p/{id}` once its page has too, so on a cold load root-scoped rules can apply after the page first appears. Diagrams redraw when it changes.
 
 Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes other than `.pb-editor` are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
 
@@ -232,7 +253,7 @@ Advice: Prefer the public `--pb-theme-*` inputs and set them on the root. Avoid 
 
 ## Loading, reloading and limits
 
-Plainbase reads `theme.light` and `theme.dark` once, at startup; restart after changing either. Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints, and scheme files are converted again, so edits appear when you reload the page.
+Plainbase reads `theme.light`, `theme.dark`, named pairs and root assignments once, at startup; restart after changing any of them. Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints, and scheme files are converted again, so edits appear when you reload the page.
 
 If Plainbase cannot read or convert a selected file, that mode serves the bundled definition. If it cannot read `custom.css`, there is no override: the sheet is empty.
 
@@ -250,7 +271,7 @@ A `custom.css` that is missing, empty or contains only those five whitespace cha
 
 For CSS files that pass these read limits, Plainbase serves the CSS as written, apart from removing one leading byte order mark; it does not validate CSS input values. For scheme files, the same leading byte order mark is removed before conversion; source text is never served as written.
 
-The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests.
+The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests. A root's pair is not among these links: the app adds its two links after it starts, so a slow response there delays only the switch to that pair.
 
 ## Security
 

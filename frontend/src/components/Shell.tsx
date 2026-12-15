@@ -5,7 +5,7 @@ import { sessionQuery, treeQuery } from "../api/queries";
 import type { RootTree } from "../api/types";
 import { interceptableHref } from "../lib/links";
 import { entryFor, primaryEntry, rootAcceptsWrites, rootLabel } from "../lib/tree";
-import { setThemeRoot } from "../theme";
+import { setThemePair, setThemeRoot } from "../theme";
 import { ROOT_UNAVAILABLE } from "./ErrorView";
 import { PageActionsTarget } from "./PageActions";
 import { SearchPalette } from "./SearchPalette";
@@ -85,6 +85,8 @@ function ShellContent() {
   const showNewPage = !roots || roots.some((entry) => entry.editable);
   const canCreate = target ? rootAcceptsWrites(roots, target.root) && creation.ready : false;
   useLayoutEffect(() => setThemeRoot(creation.themeRoot), [creation.themeRoot]);
+  const rootTheme = roots && creation.themeRoot ? entryFor(roots, creation.themeRoot)?.theme : undefined;
+  useLayoutEffect(() => setThemePair(tree.data?.themes, rootTheme), [tree.data?.themes, rootTheme]);
 
   const onClick = (event: MouseEvent) => {
     const href = interceptableHref(event.nativeEvent, roots);

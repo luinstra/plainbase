@@ -62,6 +62,78 @@ export function setThemeRoot(root: string | undefined): void {
   for (const subscriber of [...subscribers]) subscriber();
 }
 
+const MODES: DisplayMode[] = ["light", "dark"];
+let appliedLinks: HTMLLinkElement[] | undefined;
+let pendingLinks: HTMLLinkElement[] | undefined;
+let failedHref: string | undefined;
+
+/** A pair is keyed by its href; `undefined` is the install default the static links deliver. */
+function definitionHref(pair: string | undefined, mode: DisplayMode): string {
+  return pair === undefined ? `/_plainbase/theme-${mode}.css` : `/_plainbase/theme-${pair}-${mode}.css`;
+}
+
+function defaultLinks(): HTMLLinkElement[] | undefined {
+  const links = MODES.map((mode) =>
+    document.querySelector<HTMLLinkElement>(`link[rel="stylesheet"][href="${definitionHref(undefined, mode)}"]`));
+  return links.every((link): link is HTMLLinkElement => link !== null) ? links : undefined;
+}
+
+function dropPending(): void {
+  for (const link of pendingLinks ?? []) link.remove();
+  pendingLinks = undefined;
+}
+
+/**
+ * Points the two definition links at the root's theme when the catalog lists it, else at the install default.
+ * The applied pair stays until both new sheets have loaded, and stays if either fails.
+ */
+export function setThemePair(themes: readonly string[] | undefined, rootTheme: string | undefined): void {
+  const pair = themes?.find((name) => name === rootTheme);
+  const target = definitionHref(pair, "light");
+  if (pendingLinks?.[0].getAttribute("href") === target) return;
+  const applied = appliedLinks ??= defaultLinks();
+  if (!applied) return;
+  if (applied[0].getAttribute("href") === target) {
+    dropPending();
+    failedHref = undefined;
+    return;
+  }
+  if (failedHref === target) return;
+  dropPending();
+  failedHref = undefined;
+
+  let loaded = 0;
+  const settle = (event: Event) => {
+    if (pendingLinks !== links) return;
+    if (event.type === "error") {
+      dropPending();
+      failedHref = target;
+      return;
+    }
+    if (++loaded < links.length) return;
+    for (const link of links) {
+      link.removeAttribute("media");
+      link.removeEventListener("error", settle);
+    }
+    for (const link of applied) link.remove();
+    appliedLinks = links;
+    pendingLinks = undefined;
+    for (const subscriber of [...subscribers]) subscriber();
+  };
+  const links = MODES.map((mode, index) => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    // A non-matching media query still fetches and fires load, without applying the sheet.
+    link.media = "print";
+    link.setAttribute("href", definitionHref(pair, mode));
+    link.addEventListener("load", settle, { once: true });
+    link.addEventListener("error", settle, { once: true });
+    applied[index].after(link);
+    return link;
+  });
+  pendingLinks = links;
+}
+
 function handleSystemChange(): void {
   updateDisplayMode();
 }

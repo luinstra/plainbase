@@ -5,6 +5,10 @@
 - **Custom CSS can target one root.** The page's `<html>` element now carries `data-pb-root` with
   the current root's name, so `custom.css` can scope rules with a selector such as
   `:root[data-pb-root="handbook"]`. See the theming guide (`docs/theming.md`).
+- **A root can have its own theme.** Declare named theme pairs under `[theme.named.<name>]` in
+  `plainbase.toml` and assign one to a root under `[theme.roots]`. Pages in that root switch to the
+  pair once both of its stylesheets have loaded, so on a cold load they can first appear with the
+  `[theme]` selection. See the theming guide (`docs/theming.md`).
 
 ## Changed
 

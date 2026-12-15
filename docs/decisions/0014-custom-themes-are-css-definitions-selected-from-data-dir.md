@@ -37,7 +37,10 @@ in that order. The last three use the fixed `/_plainbase/theme-light.css`,
 `/_plainbase/theme-dark.css` and `/_plainbase/custom.css` endpoints. A pair declared under `theme.named`
 is served at `/_plainbase/theme-<name>-light.css` and `/_plainbase/theme-<name>-dark.css`. The theme
 links are injected into the page head at build time; application modules import no stylesheet.
-Architecture policy: use plain links and the browser's stylesheet handling rather than a script loader.
+Architecture policy: static links and the browser's stylesheet handling deliver the `[theme]` pair and
+first paint, rather than a script loader. When another pair is in effect, such as a root's under
+`theme.roots`, the client replaces the two definition links with that pair's once both of its sheets
+have loaded, and keeps the current pair if either fails.
 
 **Reads and failures.** Stylesheet reads are capped at 262144 bytes, require valid UTF-8 and remove
 one leading byte order mark. An unreadable selected file serves the bundled definition for that
@@ -77,6 +80,8 @@ was renamed or removed.
 - All four theme stylesheets use the same plain link form, so a slow response from any of them can
   delay the interface's first appearance. Browser tests directly verify that delay for the dark
   definition and `custom.css`; the generic layer and light definition are not held in those tests.
+- A root's pair can apply after the page first appears: a cold load can first show the `[theme]`
+  pair, and a slow or failed response for the root's pair delays or prevents only the switch.
 - Restart after changing a selection. Selected files and `custom.css` are read again for each GET
   request to their stylesheet endpoints; schemes are converted again, so reload the page after editing their contents.
 - A symbolic link or directory at a selected stylesheet path serves the bundled definition. A

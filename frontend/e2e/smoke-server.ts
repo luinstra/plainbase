@@ -34,6 +34,8 @@ export type SmokeServer = {
 export type SmokeData = {
   files?: Record<string, string | Buffer>;
   theme?: { light?: string; dark?: string };
+  namedThemes?: Record<string, { light?: string; dark?: string }>;
+  rootThemes?: Record<string, string>;
 };
 
 export type SmokeServerOptions = SmokeData & {
@@ -171,10 +173,16 @@ export async function startSmokeServer(
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, contents);
     }
-    if (options.theme) {
+    const themeTables: Array<[string, Record<string, string | undefined> | undefined]> = [
+      ["theme", options.theme],
+      ...Object.entries(options.namedThemes ?? {}).map(([name, pair]): [string, Record<string, string | undefined>] => [`theme.named.${name}`, pair]),
+      ["theme.roots", options.rootThemes],
+    ];
+    for (const [table, entries] of themeTables) {
+      if (!entries) continue;
       appendFileSync(path.join(dataDir, "plainbase.toml"), [
-        "[theme]",
-        ...Object.entries(options.theme).map(([mode, leaf]) => `${mode} = ${JSON.stringify(leaf)}`),
+        `[${table}]`,
+        ...Object.entries(entries).map(([key, value]) => `${key} = ${JSON.stringify(value)}`),
         "",
       ].join("\n"));
     }
