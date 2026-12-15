@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use crate::root::{MAX_LENGTH, MIN_LENGTH, is_slug};
+
 pub const THEMES_DIRECTORY: &str = "themes";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -70,6 +72,26 @@ impl ThemeLeaf {
 impl fmt::Display for ThemeLeaf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// The name of a light and dark pair: a root name's slug and length, without the page-id exclusion.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ThemeName(String);
+
+impl ThemeName {
+    /// Slug-shaped words that are not names: the install default, and the two modes a name would read as.
+    pub const RESERVED: [&str; 3] = ["default", "light", "dark"];
+
+    pub fn of(raw: &str) -> Option<ThemeName> {
+        ((MIN_LENGTH..=MAX_LENGTH).contains(&raw.len())
+            && is_slug(raw)
+            && !Self::RESERVED.contains(&raw))
+        .then(|| ThemeName(raw.to_owned()))
+    }
+
+    pub fn value(&self) -> &str {
+        &self.0
     }
 }
 
@@ -303,6 +325,29 @@ mod tests {
             "custom.css ",
         ] {
             assert!(!ThemeLeaf::names_override(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_theme_name_has_a_root_names_length_without_its_page_id_exclusion() {
+        let page_id = "a".repeat(32);
+        assert_eq!(crate::root::RootName::of(&page_id), None);
+        for (label, raw) in [
+            ("2 characters", "pa".to_owned()),
+            ("32 characters", "p".repeat(32)),
+            ("32 character page id", page_id),
+        ] {
+            let name = ThemeName::of(&raw).unwrap_or_else(|| panic!("accepts {label}"));
+            assert_eq!(name.value(), raw, "accepts {label}");
+        }
+        for (label, raw) in [
+            ("1 character", "p".to_owned()),
+            ("33 characters", "p".repeat(33)),
+            ("default", "default".to_owned()),
+            ("light", "light".to_owned()),
+            ("dark", "dark".to_owned()),
+        ] {
+            assert_eq!(ThemeName::of(&raw), None, "rejects {label}");
         }
     }
 

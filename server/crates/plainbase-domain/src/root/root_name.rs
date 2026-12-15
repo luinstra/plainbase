@@ -8,8 +8,8 @@ use indexmap::IndexSet;
 use crate::compat;
 use crate::page::PageId;
 
-const MIN_LENGTH: usize = 2;
-const MAX_LENGTH: usize = 32;
+pub(crate) const MIN_LENGTH: usize = 2;
+pub(crate) const MAX_LENGTH: usize = 32;
 
 /// A root's name: the stable identity of one document directory, used as its config key and, once it is in
 /// URLs, its URL segment.
@@ -106,17 +106,19 @@ pub enum RootNameError {
 /// letters and digits, and every later segment is non-empty and holds only lowercase letters and digits. The
 /// empty string fails (its head is empty), and so does a leading, trailing or doubled hyphen (an empty segment).
 // Letter-leading, no trailing hyphen, no doubled hyphen. This pattern and its 2-32 bound are spelled out again in
-// eight hand-maintained places: five operator-facing messages (`RootNameError`'s message here, private
-// `parse_root` in `plainbase-config`'s `config_decoder.rs`, the `auth.agentDirectCommit.roots` refusal, and
-// `root add`/`root remove`) and three doc copies (`docs/configuration.md`'s shape paragraph AND its
-// boot-validation bullets, plus ADR-0011's URL-grammar supersession note). Different frames with different key
-// names, so they are copies rather than one awkward shared string. Four of the five MESSAGES (all but
+// ten hand-maintained places: six operator-facing messages (`RootNameError`'s message here, private
+// `parse_root` in `plainbase-config`'s `config_decoder.rs`, the `auth.agentDirectCommit.roots` refusal,
+// `root add`/`root remove`, and the `theme.named` key warning in `config_value_policy.rs`) and four doc copies
+// (`docs/configuration.md`'s shape paragraph, its boot-validation bullets AND its Themes section, plus
+// ADR-0011's URL-grammar supersession note). Different frames with different key
+// names, so they are copies rather than one awkward shared string. Five of the six MESSAGES (all but
 // `root remove`, which shares `root add`'s `{verb}` format string) are asserted by tests (this module's,
-// `config_decoder.rs`'s and the `root_command` tests); nothing gates the three doc copies.
-// Changing the rule means editing all eight by hand, plus the `RootName` documentation and the tests' own
-// restatements of the pattern (this module's tests, and `reference_accepts` below).
+// `config_decoder.rs`'s, the `root_command` tests and `config_theme_globs`); nothing gates the four doc copies.
+// Changing the rule means editing all ten by hand, plus the `RootName` documentation and the tests' own
+// restatements of the pattern (this module's tests, and `reference_accepts` below). `ThemeName::of` reuses this
+// function and the two bounds, so a change here also changes which theme names are accepted.
 // A whole-string match, not a search.
-fn is_slug(value: &str) -> bool {
+pub(crate) fn is_slug(value: &str) -> bool {
     let mut segments = value.split('-');
     let Some(head) = segments.next() else {
         return false;

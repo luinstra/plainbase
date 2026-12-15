@@ -129,6 +129,8 @@ Plainbase checks this placement before startup.
 | `PLAINBASE_S3_POLL_SECONDS` | `storage.object.pollSeconds` | `60` |
 | file only | `theme.light` (CSS or scheme file) | bundled light definition |
 | file only | `theme.dark` (CSS or scheme file) | bundled dark definition |
+| file only | `theme.named.<name>.light` and `.dark` (a named pair) | bundled definition for that mode |
+| file only | `theme.roots.<root>` (a theme name) | no named pair |
 
 Any `storage.object.*` key set while `storage.backend=local` is ignored with a single startup warning
 that names the keys (a shared `plainbase.toml` across a local and an object deploy stays legal). In
@@ -692,6 +694,25 @@ You can set only one mode, leaving the other bundled, or select the same CSS fil
 A scheme with a declared variant works only in its matching mode; a scheme without a variant works in either.
 An absent or empty `[theme]` table uses both bundled definitions silently; unknown keys in that table are ignored.
 
+The same table can declare named pairs and give a root one of them:
+
+```toml
+[theme.named.paper]
+light = "paper-light.css"
+dark = "themes/paper-dark.yaml"
+
+[theme.roots]
+handbook = "paper"
+```
+
+Each `[theme.named.<name>]` table takes the same `light` and `dark` keys and file names as `[theme]`.
+A missing or rejected side uses the bundled definition for that mode, not the `[theme]` selection, and unknown
+keys are ignored. Pairs keep their order in the file.
+A theme name is a lowercase slug `[a-z][a-z0-9]*(-[a-z0-9]+)*` of 2 to 32 characters; `default`, `light` and
+`dark` are reserved.
+Each `[theme.roots]` key is a configured root, including one added with `plainbase root add`, and its value is the
+name of a pair declared under `theme.named`.
+
 The selections come from the operator file, not managed `roots.toml`, and have no dedicated
 environment settings. The fixed `DATA_DIR/custom.css` needs no setting and applies in both modes.
 
@@ -703,6 +724,10 @@ Converted schemes are scoped to the selected mode automatically.
 An invalid selection value logs one startup warning naming the key and uses the bundled definition
 for that mode; a valid selection for the other mode is retained. Submitted paths and URLs are not
 echoed in the warning. Malformed TOML refuses `serve` configuration loading.
+A bad pair name, a pair or `theme.roots` value of the wrong type, or a `theme.roots` entry for an unconfigured
+root or an undeclared pair also logs one warning and ignores that entry; a `theme.named` or `theme.roots` that is
+not a table is ignored whole. A key that is not shaped like a theme or root name is reported as `theme.named` or
+`theme.roots` without its text.
 
 Restart Plainbase after changing a selection.
 Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints;

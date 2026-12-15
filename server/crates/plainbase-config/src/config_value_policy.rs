@@ -20,7 +20,10 @@ impl ConfigValuePolicy {
             .map(|rejection| {
                 // A rejection without a value type renders it as "null".
                 let found = rejection.value_type.as_deref().unwrap_or("null");
+                let segments: Vec<&str> = rejection.key.split('.').collect();
+                let named_or_roots = matches!(segments.as_slice(), ["theme", "named" | "roots", ..]);
                 let reason = match rejection.reason {
+                    ThemeRejectionReason::NotABlock if named_or_roots => format!("must be a table (found {found})"),
                     ThemeRejectionReason::NotABlock => {
                         format!("must be a block such as [theme] with light = \"<name>.css\" (found {found})")
                     }
@@ -35,10 +38,21 @@ impl ConfigValuePolicy {
                     ThemeRejectionReason::OverrideName => {
                         "uses a name reserved for the fixed DATA_DIR/custom.css override and cannot be selected".to_owned()
                     }
+                    ThemeRejectionReason::NotAName => concat!(
+                        "key is not a theme name: a lowercase slug [a-z][a-z0-9]*(-[a-z0-9]+)* of 2 to 32 characters, ",
+                        "other than default, light and dark"
+                    )
+                    .to_owned(),
+                    ThemeRejectionReason::UnknownTheme => "names no theme listed under theme.named".to_owned(),
+                    ThemeRejectionReason::UnknownRoot => "key is not a configured root".to_owned(),
                 };
-                let fallback = match rejection.key.as_str() {
-                    "theme" => "light and dark themes",
-                    "theme.light" => "light theme",
+                let fallback = match segments.as_slice() {
+                    ["theme"] => "light and dark themes",
+                    ["theme", "light"] => "light theme",
+                    ["theme", "named", _, "light"] => "light theme",
+                    ["theme", "named", _, "dark"] => "dark theme",
+                    // Any other rejected entry is dropped, so no bundled theme stands in for it.
+                    _ if named_or_roots => return format!("{} {reason}; ignoring it", rejection.key),
                     _ => "dark theme",
                 };
                 format!("{} {reason}; serving the bundled {fallback}", rejection.key)
