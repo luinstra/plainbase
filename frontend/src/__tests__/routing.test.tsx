@@ -1066,4 +1066,70 @@ describe("public installs close the screens whose APIs are not served", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("renders the read view for ?mode=history on a public install, with no history request", async () => {
+    const spy = stubFetch();
+    try {
+      const { view } = renderAt("/docs/guides/deploy-guide?mode=history", (qc) => {
+        qc.setQueryData(treeQuery.queryKey, publicTree);
+        qc.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide"));
+        qc.setQueryData(pageHtmlQuery(WINNER_ID, "docs").queryKey, htmlResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide"));
+      });
+      await waitFor(() => expect(view.container.querySelector("[data-pb-history], [data-pb-page-article]")).not.toBeNull());
+      await settle();
+      expect(view.container.querySelector("[data-pb-history]")).toBeNull();
+      expect(spy.mock.calls.some(([url]) => String(url).includes("/history"))).toBe(false);
+      expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("holds ?mode=history until a cold tree read settles, then renders the read view with no history request", async () => {
+    let releaseTree!: () => void;
+    const heldTree = new Promise<void>((resolve) => { releaseTree = resolve; });
+    let treeReads = 0;
+    const spy = stubFetch(async (url) => {
+      // Fetched, not seeded: a seeded HTML read makes primePageDiscussionLists cache a non-public tree.
+      if (url === `/api/v1/pages/${WINNER_ID}/html?root=docs`) return Response.json(htmlResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide"));
+      if (url !== "/api/v1/tree") return undefined;
+      treeReads++;
+      await heldTree;
+      return Response.json(publicTree);
+    });
+    try {
+      const { view } = renderAt("/docs/guides/deploy-guide?mode=history", (qc) => {
+        qc.removeQueries({ queryKey: treeQuery.queryKey });
+        qc.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide"));
+      });
+      await waitFor(() => expect(treeReads).toBeGreaterThan(0));
+      await settle();
+      expect(view.container.querySelector("[data-pb-page-article]")).toBeNull();
+      expect(spy.mock.calls.some(([url]) => String(url).includes("/history"))).toBe(false);
+      await act(async () => releaseTree());
+      await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide"));
+      expect(spy.mock.calls.some(([url]) => String(url).includes("/history"))).toBe(false);
+    } finally {
+      releaseTree();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders the read view for ?mode=history after a failed tree read, with no history request", async () => {
+    const spy = stubFetch((url) => url === "/api/v1/tree" ? new Response("{}", { status: 503 }) :
+      url === `/api/v1/pages/${WINNER_ID}/html?root=docs` ? Response.json(htmlResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide")) : undefined);
+    try {
+      const { view } = renderAt("/docs/guides/deploy-guide?mode=history", (qc) => {
+        qc.removeQueries({ queryKey: treeQuery.queryKey });
+        qc.setQueryData(pageByPathQuery("docs/guides/deploy-guide").queryKey, pageResponse(WINNER_ID, "/docs/guides/deploy-guide", "Deploy Guide"));
+      });
+      await waitFor(() => expect(view.container.querySelector("[data-pb-history], [data-pb-page-article]")).not.toBeNull());
+      await settle();
+      expect(view.container.querySelector("[data-pb-history]")).toBeNull();
+      expect(spy.mock.calls.some(([url]) => String(url).includes("/history"))).toBe(false);
+      expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Deploy Guide");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
