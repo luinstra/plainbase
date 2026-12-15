@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, Outlet, useRouter } from "@tanstack/react-router";
-import { useState, type MouseEvent } from "react";
+import { useLayoutEffect, useState, type MouseEvent } from "react";
 import { sessionQuery, treeQuery } from "../api/queries";
 import type { RootTree } from "../api/types";
 import { interceptableHref } from "../lib/links";
 import { entryFor, primaryEntry, rootAcceptsWrites, rootLabel } from "../lib/tree";
+import { setThemeRoot } from "../theme";
 import { ROOT_UNAVAILABLE } from "./ErrorView";
 import { PageActionsTarget } from "./PageActions";
 import { SearchPalette } from "./SearchPalette";
@@ -83,6 +84,7 @@ function ShellContent() {
   const target = roots ? (creation.root ? entryFor(roots, creation.root) : primaryEntry(roots)) : null;
   const showNewPage = !roots || roots.some((entry) => entry.editable);
   const canCreate = target ? rootAcceptsWrites(roots, target.root) && creation.ready : false;
+  useLayoutEffect(() => setThemeRoot(creation.themeRoot), [creation.themeRoot]);
 
   const onClick = (event: MouseEvent) => {
     const href = interceptableHref(event.nativeEvent, roots);

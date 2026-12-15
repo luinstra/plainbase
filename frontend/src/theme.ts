@@ -53,6 +53,15 @@ function updateDisplayMode(projectUnchanged = false): void {
   for (const subscriber of [...subscribers]) subscriber();
 }
 
+/** Puts the current root on `<html>` for root-scoped custom CSS; only a change notifies subscribers. */
+export function setThemeRoot(root: string | undefined): void {
+  const html = document.documentElement;
+  if (html.getAttribute("data-pb-root") === (root ?? null)) return;
+  if (root === undefined) html.removeAttribute("data-pb-root");
+  else html.setAttribute("data-pb-root", root);
+  for (const subscriber of [...subscribers]) subscriber();
+}
+
 function handleSystemChange(): void {
   updateDisplayMode();
 }

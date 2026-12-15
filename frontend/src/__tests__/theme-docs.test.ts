@@ -16,6 +16,7 @@ const displaySpaces: Record<string, string> = {
 };
 // The public CSS hooks in guide order, each with one source file that emits it.
 const publicHooks: Array<[string, string]> = [
+  ["data-pb-root", "src/theme.ts"],
   [".pb-shell", "src/components/Shell.tsx"],
   [".pb-header", "src/components/Shell.tsx"],
   [".pb-main", "src/components/Shell.tsx"],

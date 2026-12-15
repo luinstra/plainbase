@@ -15,6 +15,8 @@ interface CreationContext {
   isOpen: boolean;
   ready: boolean;
   root: string | undefined;
+  /** The root the address names, for theming: unlike `root`, no by-path read and no primary fallback outside `/new`. */
+  themeRoot: string | undefined;
   folder: string;
   open: (root: string, folder: string, opener: HTMLElement) => void;
   registerLeaveGuard: (guard: () => boolean | Promise<boolean>) => () => void;
@@ -66,6 +68,8 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
   const marker = validEntry(location.state.pbNewPage, location.href) ? location.state.pbNewPage : null;
   const direct = location.pathname === "/new";
   const directRoot = typeof location.search.root === "string" && location.search.root ? location.search.root : primaryEntry(roots)?.root;
+  const namedRoot = addressedRoot ?? byId.data?.root ?? (direct ? directRoot : undefined);
+  const themeRoot = namedRoot && entryFor(roots, namedRoot) ? namedRoot : undefined;
   const directFolder = typeof location.search.folder === "string" ? location.search.folder : "";
   const openedRoot = marker?.root ?? directRoot;
   const sessionKey = marker?.sessionKey ?? (direct ? location.state.__TSR_key ?? "direct" : null);
@@ -106,7 +110,7 @@ export function NewPageProvider({ children }: { children: ReactNode }) {
       void router.navigate({ to: home ?? "/", replace: true });
     }
   }
-  return <Creation.Provider value={{ isOpen, ready, root, folder, open, registerLeaveGuard }}>
+  return <Creation.Provider value={{ isOpen, ready, root, themeRoot, folder, open, registerLeaveGuard }}>
     {children}
     {isOpen && <NewPageDialog key={sessionKey}
       root={openedRoot} initialFolder={marker?.folder ?? directFolder} onClose={close}

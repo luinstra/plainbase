@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, pageHtmlQuery, pageQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageHtmlResponse, PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
@@ -1131,5 +1131,85 @@ describe("public installs close the screens whose APIs are not served", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("the current root on <html>", () => {
+  const rootAttribute = () => document.documentElement.getAttribute("data-pb-root");
+  const publicExtraTree: TreeResponse = { public: true, roots: extraPageTree.roots };
+  const renderExtraNote = () => renderAt("/extra/notes/y", (qc) => {
+    qc.setQueryData(treeQuery.queryKey, extraPageTree);
+    qc.setQueryData(pageByPathQuery("extra/notes/y").queryKey, pageResponse(WINNER_ID, "/extra/notes/y", "Extra Note", "extra"));
+    qc.setQueryData(pageHtmlQuery(WINNER_ID, "extra").queryKey, htmlResponse(WINNER_ID, "/extra/notes/y", "Extra Note", "extra"));
+  });
+
+  beforeEach(() => {
+    document.documentElement.removeAttribute("data-pb-root");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 500 })));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("names the root of a page under its URL", async () => {
+    const { view } = renderExtraNote();
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Extra Note"));
+    await waitFor(() => expect(rootAttribute()).toBe("extra"));
+  });
+
+  it("names the root of a missing page under its URL", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: { code: "page_not_found", message: "Missing" } }), { status: 404 })));
+    const { view } = renderAt("/extra/notes/gone", (qc) => qc.setQueryData(treeQuery.queryKey, extraPageTree));
+    await waitFor(() => expect(view.container.querySelector("[data-pb-not-found]")).not.toBeNull());
+    await waitFor(() => expect(rootAttribute()).toBe("extra"));
+  });
+
+  it("names the root of a rooted permalink", async () => {
+    const { view } = renderAt(`/p/extra/${LOSER_ID}`, (qc) => {
+      qc.setQueryData(treeQuery.queryKey, extraPageTree);
+      qc.setQueryData(pageQuery(LOSER_ID, "extra").queryKey, pageResponse(LOSER_ID, null, "Shadowed Page", "extra"));
+      qc.setQueryData(pageHtmlQuery(LOSER_ID, "extra").queryKey, htmlResponse(LOSER_ID, null, "Shadowed Page", "extra"));
+    });
+    await waitFor(() => expect(view.container.querySelector(".pb-prose h1")?.textContent).toContain("Shadowed Page"));
+    await waitFor(() => expect(rootAttribute()).toBe("extra"));
+  });
+
+  it.each([["private", extraPageTree], ["public", publicExtraTree]])("names the root of its discussions on a %s install", async (_install, tree) => {
+    renderAt("/discussions/extra", (qc) => qc.setQueryData(treeQuery.queryKey, tree));
+    await waitFor(() => expect(rootAttribute()).toBe("extra"));
+  });
+
+  it.each([["/new?root=extra", "extra"], ["/new", "docs"]])("names the new-page root at %s", async (path, root) => {
+    renderAt(path, (qc) => qc.setQueryData(treeQuery.queryKey, extraPageTree));
+    await waitFor(() => expect(rootAttribute()).toBe(root));
+  });
+
+  it("names no root at a bare permalink until its page read answers", async () => {
+    let releasePage!: () => void;
+    const heldPage = new Promise<void>((resolve) => { releasePage = resolve; });
+    const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
+      const path = new URL(String(input), "http://x").pathname;
+      if (path === `/api/v1/pages/${LOSER_ID}/discussions`) return Response.json(emptyDiscussionList);
+      if (path === `/api/v1/pages/${LOSER_ID}`) {
+        await heldPage;
+        return Response.json(pageResponse(LOSER_ID, null, "Shadowed Page", "extra"));
+      }
+      return Response.json(htmlResponse(LOSER_ID, null, "Shadowed Page", "extra"));
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    try {
+      renderAt(`/p/${LOSER_ID}`, (qc) => qc.setQueryData(treeQuery.queryKey, extraPageTree));
+      await waitFor(() => expect(fetchSpy.mock.calls.some(([url]) => String(url) === `/api/v1/pages/${LOSER_ID}`)).toBe(true));
+      expect(rootAttribute()).toBeNull();
+      await act(async () => releasePage());
+      await waitFor(() => expect(rootAttribute()).toBe("extra"));
+    } finally {
+      releasePage();
+    }
+  });
+
+  it.each(["/review", "/discussions/nosuch", "/new?root=nosuch", "/nope/guides/x"])("names no root after moving to %s", async (path) => {
+    const { history } = renderExtraNote();
+    await waitFor(() => expect(rootAttribute()).toBe("extra"));
+    history.push(path);
+    await waitFor(() => expect(rootAttribute()).toBeNull());
   });
 });

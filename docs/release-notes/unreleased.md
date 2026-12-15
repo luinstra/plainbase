@@ -1,5 +1,11 @@
 # Unreleased
 
+## Added
+
+- **Custom CSS can target one root.** The page's `<html>` element now carries `data-pb-root` with
+  the current root's name, so `custom.css` can scope rules with a selector such as
+  `:root[data-pb-root="handbook"]`. See the theming guide (`docs/theming.md`).
+
 ## Changed
 
 - **Custom CSS has a list of public hooks.** The theming guide (`docs/theming.md`) now lists the

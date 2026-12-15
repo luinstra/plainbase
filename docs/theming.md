@@ -181,6 +181,8 @@ In `DATA_DIR/custom.css`, a `:root` rule overrides inputs in both modes. For one
 
 For light, `:root:not([data-theme="dark"])` also works and wins by specificity. An equal-specificity rule in `custom.css` also wins over the app's rule.
 
+To scope rules to one root, select its name on `<html>`, for example `:root[data-pb-root="handbook"]`. The attribute names the root the current address belongs to, including that root's permalinks and discussions. On the new-page screen (`/new`) it names the root `?root=` gives, or the primary root without it. A permalink that names no root (`/p/{id}`) carries its page's root once the page has loaded. Elsewhere, such as review, administration, the discussions page at `/discussions`, an address outside every root, or a root name that does not exist, it is absent. It is set once the list of roots has loaded, and for `/p/{id}` once its page has too, so on a cold load root-scoped rules apply shortly after the page first appears. Diagrams redraw when it changes.
+
 Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes other than `.pb-editor` are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
 
 ## Selectors and private roles
@@ -191,6 +193,7 @@ A hook is public when it marks a whole region or content object a reader can nam
 
 | Hook | Marks |
 | --- | --- |
+| `data-pb-root` | The `<html>` element while the address is in a root; the value is the root name. |
 | `.pb-shell` | The whole app frame. |
 | `.pb-header` | The header bar. |
 | `.pb-main` | The main content area beside the sidebar. |
