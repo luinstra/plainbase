@@ -30,7 +30,7 @@ pub struct OwnedBundleEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FrontendBundleOwner {
     AssetRoute,
-    /// Only the fixed public theme endpoints serve CSS from this namespace.
+    /// Only the fixed public theme endpoints and configured named pairs serve CSS from this namespace.
     ThemeRoute,
 }
 

@@ -6,14 +6,15 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::Request;
 use axum::{Router, response::Response};
 use http::{Method, StatusCode, header};
 use indexmap::IndexMap;
 use plainbase_config::AuthMode;
 use plainbase_domain::theming::{
-    BundledThemeStylesheets, ThemeLeaf, ThemeMode, ThemeSelection, ThemeStylesheets,
+    BundledThemeStylesheets, ThemeLeaf, ThemeMode, ThemeName, ThemeSelection, ThemeStylesheets,
+    TintedConversion, TintedSchemes,
 };
 use plainbase_fs::{LocalThemeStylesheets, close_file};
 use plainbase_http::routes::{
@@ -343,4 +344,231 @@ fn off_get_a_throwing_theme_port_keeps_both_response_headers_on_the_500() -> Res
     )?;
     assert_eq!(themes.light_calls.load(Ordering::Relaxed), 1);
     Ok(())
+}
+
+const NAMED_LIGHT: &[u8] =
+    b":where(:root:not([data-theme=\"dark\"])) { --pb-theme-background: #fbfaf7; }\n";
+const NAMED_DARK: &[u8] =
+    b":where(:root[data-theme=\"dark\"]) { --pb-theme-background: #15171a; }\n";
+
+fn tinted_scheme() -> String {
+    let mut scheme =
+        "system: \"base16\"\nname: \"Ink\"\nauthor: \"Plainbase\"\npalette:\n".to_owned();
+    for slot in "0123456789ABCDEF".chars() {
+        scheme.push_str(&format!("  base0{slot}: \"#1a2b3c\"\n"));
+    }
+    scheme
+}
+
+/// The fixed endpoints' fixture plus three named pairs: `ink` has both sides, `tinted` only a dark
+/// scheme, and `broken` a light file that is not UTF-8.
+fn named_theme_test(
+    mode: AuthMode,
+    block: impl AsyncFnOnce(Router, ThemeEndpointBytes) -> Result<(), BoxError>,
+) -> Result<(), BoxError> {
+    let data = tempfile::Builder::new()
+        .prefix("pb-theme-named")
+        .tempdir()?;
+    let paper = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/theme-endpoint/paper.css"
+    ));
+    let custom = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/theme-endpoint/custom.css"
+    ));
+    let scheme = tinted_scheme();
+    for (name, bytes) in [
+        ("paper.css", paper.as_bytes()),
+        ("custom.css", custom.as_bytes()),
+        ("ink-light.css", NAMED_LIGHT),
+        ("ink-dark.css", NAMED_DARK),
+        ("tinted.yaml", scheme.as_bytes()),
+        ("broken.css", &[0xff]),
+    ] {
+        let mut file = File::create(data.path().join(name))?;
+        let written = file.write_all(bytes);
+        written.and(close_file(file))?;
+    }
+    let pair = |light: Option<&str>, dark: Option<&str>| ThemeSelection {
+        light: light.and_then(ThemeLeaf::of),
+        dark: dark.and_then(ThemeLeaf::of),
+    };
+    let name = |raw| ThemeName::of(raw).ok_or("invalid theme fixture name");
+    let themes = LocalThemeStylesheets::new(
+        data.path().to_owned(),
+        pair(Some("paper.css"), None),
+        embedded_theme_builtins(&EmbeddedFrontend::embedded())?,
+    )
+    .with_named(
+        vec![
+            (
+                name("ink")?,
+                pair(Some("ink-light.css"), Some("ink-dark.css")),
+            ),
+            (name("tinted")?, pair(None, Some("tinted.yaml"))),
+            (name("broken")?, pair(Some("broken.css"), None)),
+        ],
+        Vec::new(),
+    );
+    let outcome = theme_endpoint_test(mode, false, Some(Arc::new(themes)), block);
+    data.close()?;
+    outcome
+}
+
+async fn send(client: &Router, method: Method, path: &str) -> Result<(Response, Bytes), BoxError> {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .body(Body::empty())?;
+    let mut response = client.clone().oneshot(request).await?;
+    let bytes = to_bytes(std::mem::take(response.body_mut()), usize::MAX).await?;
+    Ok((response, bytes))
+}
+
+#[test]
+fn mode_get_named_path_serves_its_exact_css() -> Result<(), BoxError> {
+    for mode in AUTH_MODES {
+        named_theme_test(mode, async |client, _| {
+            for (path, expected) in [
+                ("/_plainbase/theme-ink-light.css", NAMED_LIGHT),
+                ("/_plainbase/theme-ink-dark.css", NAMED_DARK),
+            ] {
+                let (response, bytes) = send(&client, Method::GET, path).await?;
+                assert_theme_css(&response, &bytes, expected);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn off_get_named_path_in_a_served_encoding_serves_its_exact_css() -> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, _| {
+        for path in [
+            "/%5Fplainbase/theme-ink-light.css",
+            "/_plainbase/theme-ink-light%2Ecss",
+        ] {
+            let (response, bytes) = send(&client, Method::GET, path).await?;
+            assert_theme_css(&response, &bytes, NAMED_LIGHT);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn mode_method_named_path_allows_only_get_with_an_empty_405() -> Result<(), BoxError> {
+    for mode in AUTH_MODES {
+        named_theme_test(mode, async |client, fixture| {
+            let needles: Vec<&[u8]> = fixture
+                .needles
+                .into_iter()
+                .chain([NAMED_LIGHT, NAMED_DARK])
+                .collect();
+            for method in OTHER_METHODS.into_iter().chain([Method::HEAD]) {
+                for path in [
+                    "/_plainbase/theme-ink-light.css",
+                    "/_plainbase/theme-ink-dark.css",
+                ] {
+                    let (response, bytes) = send(&client, method.clone(), path).await?;
+                    assert_theme_method_not_allowed(&response, &bytes, &needles);
+                }
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn off_get_named_scheme_path_serves_its_converted_css() -> Result<(), BoxError> {
+    let TintedConversion::Definition { css } =
+        TintedSchemes::convert(&tinted_scheme(), ThemeMode::Dark)
+    else {
+        panic!("the inline scheme converts");
+    };
+    named_theme_test(AuthMode::Off, async |client, _| {
+        let (response, bytes) =
+            send(&client, Method::GET, "/_plainbase/theme-tinted-dark.css").await?;
+        assert_theme_css(&response, &bytes, css.as_bytes());
+        Ok(())
+    })
+}
+
+#[test]
+fn off_get_one_sided_named_path_serves_the_bundled_definition_for_its_missing_side()
+-> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, fixture| {
+        let [bundled_light, ..] = fixture.needles;
+        let (response, bytes) =
+            send(&client, Method::GET, "/_plainbase/theme-tinted-light.css").await?;
+        assert_theme_css(&response, &bytes, bundled_light);
+        Ok(())
+    })
+}
+
+#[test]
+fn off_get_unreadable_named_file_serves_the_bundled_definition() -> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, fixture| {
+        let [bundled_light, ..] = fixture.needles;
+        let (response, bytes) =
+            send(&client, Method::GET, "/_plainbase/theme-broken-light.css").await?;
+        assert_theme_css(&response, &bytes, bundled_light);
+        Ok(())
+    })
+}
+
+#[test]
+fn mode_unconfigured_named_path_answers_as_an_unknown_namespace_path() -> Result<(), BoxError> {
+    for mode in AUTH_MODES {
+        named_theme_test(mode, async |client, _| {
+            for method in [Method::GET, Method::POST] {
+                let (named, named_bytes) =
+                    send(&client, method.clone(), "/_plainbase/theme-other-light.css").await?;
+                let (unknown, unknown_bytes) =
+                    send(&client, method, "/_plainbase/nope.css").await?;
+                assert_eq!(named.status(), StatusCode::NOT_FOUND);
+                assert_eq!(named.status(), unknown.status());
+                assert_eq!(named.headers(), unknown.headers());
+                assert_eq!(named_bytes, unknown_bytes);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn off_method_named_path_with_a_trailing_slash_or_uppercase_is_an_unknown_namespace_path()
+-> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, _| {
+        let methods = [Method::GET, Method::HEAD].into_iter().chain(OTHER_METHODS);
+        for method in methods {
+            for path in [
+                "/_plainbase/theme-ink-light.css/",
+                "/_plainbase/THEME-INK-LIGHT.css",
+                "/_plainbase/theme-Ink-light.css",
+            ] {
+                let (named, named_bytes) = send(&client, method.clone(), path).await?;
+                let (unknown, unknown_bytes) =
+                    send(&client, method.clone(), "/_plainbase/nope.css").await?;
+                assert_eq!(named.status(), StatusCode::NOT_FOUND);
+                assert_eq!(named.headers(), unknown.headers());
+                assert_eq!(named_bytes, unknown_bytes);
+            }
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn off_get_fixed_path_with_named_pairs_configured_serves_unchanged_bytes() -> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, fixture| {
+        for path in theme_endpoint_paths() {
+            let (response, bytes) = send(&client, Method::GET, path).await?;
+            assert_theme_css(&response, &bytes, fixture.expected[path]);
+        }
+        Ok(())
+    })
 }

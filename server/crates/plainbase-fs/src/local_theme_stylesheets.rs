@@ -1,8 +1,9 @@
 //! Reads the selected theme stylesheets from local files, falling back to the built-in themes.
 
+use plainbase_domain::root::RootName;
 use plainbase_domain::theming::{
-    THEMES_DIRECTORY, ThemeBuiltins, ThemeFormat, ThemeLeaf, ThemeMode, ThemeSelection,
-    ThemeStylesheets, TintedConversion, TintedSchemes,
+    THEMES_DIRECTORY, ThemeBuiltins, ThemeCatalog, ThemeFormat, ThemeLeaf, ThemeMode, ThemeName,
+    ThemeSelection, ThemeStylesheets, TintedConversion, TintedSchemes,
 };
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -113,6 +114,8 @@ impl ThemeChannel for FileThemeChannel {
 pub struct LocalThemeStylesheets {
     data_dir: PathBuf,
     selection: ThemeSelection,
+    named: Vec<(ThemeName, ThemeSelection)>,
+    roots: Vec<(RootName, ThemeName)>,
     builtins: ThemeBuiltins,
     opener: Arc<dyn ThemeChannelOpener>,
     nano_time: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -150,12 +153,25 @@ impl LocalThemeStylesheets {
         Self {
             data_dir,
             selection,
+            named: Vec::new(),
+            roots: Vec::new(),
             builtins,
             opener,
             nano_time,
             next_warning_at,
             suppressed: AtomicI64::new(0),
         }
+    }
+
+    /// Adds the named pairs, in config order, and each root's assigned pair.
+    pub fn with_named(
+        mut self,
+        named: Vec<(ThemeName, ThemeSelection)>,
+        roots: Vec<(RootName, ThemeName)>,
+    ) -> Self {
+        self.named = named;
+        self.roots = roots;
+        self
     }
 
     fn scheme_definition(
@@ -295,20 +311,20 @@ impl LocalThemeStylesheets {
             bytes: bytes[bom_length..].to_vec(),
         }
     }
-}
 
-fn failure(reason: ThemeReadFailure) -> ThemeRead {
-    ThemeRead::Failure { reason }
-}
-
-impl ThemeStylesheets for LocalThemeStylesheets {
-    fn definition(&self, mode: ThemeMode) -> Vec<u8> {
-        let Some(leaf) = self.selection.leaf(mode) else {
+    /// Serves `selection`'s leaf for `mode`, warning under `{key}.{mode}` when it falls back.
+    fn selected_definition(
+        &self,
+        selection: &ThemeSelection,
+        mode: ThemeMode,
+        key: &str,
+    ) -> Vec<u8> {
+        let Some(leaf) = selection.leaf(mode) else {
             return self.builtins.definition(mode).to_vec();
         };
         // Enum names are ASCII, so ASCII lowercase spells the mode as the `theme.*` keys do.
         let subject = format!(
-            "theme.{} {}",
+            "{key}.{} {}",
             mode.name().to_ascii_lowercase(),
             leaf.value()
         );
@@ -330,6 +346,16 @@ impl ThemeStylesheets for LocalThemeStylesheets {
             }
         }
     }
+}
+
+fn failure(reason: ThemeReadFailure) -> ThemeRead {
+    ThemeRead::Failure { reason }
+}
+
+impl ThemeStylesheets for LocalThemeStylesheets {
+    fn definition(&self, mode: ThemeMode) -> Vec<u8> {
+        self.selected_definition(&self.selection, mode, "theme")
+    }
 
     fn r#override(&self) -> Vec<u8> {
         match self.read(&self.data_dir.join("custom.css")) {
@@ -341,6 +367,19 @@ impl ThemeStylesheets for LocalThemeStylesheets {
                 Vec::new()
             }
         }
+    }
+
+    fn catalog(&self) -> ThemeCatalog {
+        ThemeCatalog {
+            names: self.named.iter().map(|(name, _)| name.clone()).collect(),
+            roots: self.roots.clone(),
+        }
+    }
+
+    fn named(&self, name: &ThemeName, mode: ThemeMode) -> Option<Vec<u8>> {
+        let (_, selection) = self.named.iter().find(|(named, _)| named == name)?;
+        let key = format!("theme.named.{}", name.value());
+        Some(self.selected_definition(selection, mode, &key))
     }
 }
 
@@ -1444,6 +1483,28 @@ mod tests {
         let warnings = Warnings::default();
         warnings.capture(|| assert_eq!(adapter.definition(ThemeMode::Light), builtins().light));
         assert_eq!(warnings.messages(), [LIGHT_WARNING]);
+    }
+
+    #[test]
+    fn an_unreadable_named_file_serves_the_bundled_definition_and_warns_with_its_named_subject() {
+        let data = data_dir();
+        fs::write(data.path().join("ink.css"), [0xff]).unwrap();
+        let name = ThemeName::of("ink").unwrap();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins())
+                .with_named(
+                    vec![(name.clone(), selection(ThemeMode::Dark, "ink.css"))],
+                    Vec::new(),
+                );
+        let warnings = Warnings::default();
+        warnings
+            .capture(|| assert_eq!(adapter.named(&name, ThemeMode::Dark), Some(builtins().dark)));
+        assert_eq!(
+            warnings.messages(),
+            [
+                "Theme stylesheet theme.named.ink.dark ink.css INVALID_UTF8; serving the bundled definition"
+            ]
+        );
     }
 
     #[test]

@@ -34,9 +34,10 @@ The optional, fixed `DATA_DIR/custom.css` supplies partial overrides in both mod
 
 The page links the app stylesheet, generic layer, light definition, dark definition and `custom.css`,
 in that order. The last three use the fixed `/_plainbase/theme-light.css`,
-`/_plainbase/theme-dark.css` and `/_plainbase/custom.css` endpoints. The theme links are injected into
-the page head at build time; application modules import no stylesheet. Architecture policy: use
-plain links and the browser's stylesheet handling rather than a script loader.
+`/_plainbase/theme-dark.css` and `/_plainbase/custom.css` endpoints. A pair declared under `theme.named`
+is served at `/_plainbase/theme-<name>-light.css` and `/_plainbase/theme-<name>-dark.css`. The theme
+links are injected into the page head at build time; application modules import no stylesheet.
+Architecture policy: use plain links and the browser's stylesheet handling rather than a script loader.
 
 **Reads and failures.** Stylesheet reads are capped at 262144 bytes, require valid UTF-8 and remove
 one leading byte order mark. An unreadable selected file serves the bundled definition for that
@@ -51,7 +52,8 @@ never an empty sheet.
 **Trust.** Theme CSS is privileged, public material: writers of `DATA_DIR` control it, and its
 endpoints are readable before login. The endpoints accept only GET and use the page's existing
 Content Security Policy. Content roots and uploads cannot replace the selected or override theme
-bytes. `/_plainbase/` serves only the three fixed stylesheets; every other path inside it returns 404.
+bytes. `/_plainbase/` serves only the three fixed stylesheets and the two of each named pair; every other
+path inside it returns 404.
 
 **Derivation.** Generic faint and muted text share one color from `--pb-theme-muted-foreground`;
 bundled definitions retain private refinements. Generic card text applies in discussion cards,

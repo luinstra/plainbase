@@ -254,13 +254,13 @@ The generic layer, both definitions and `custom.css` are plain stylesheet links 
 
 ## Security
 
-Theme CSS is privileged and public. Anyone who can write `DATA_DIR` controls the interface, and anyone who can reach the server can read the theme endpoints, even before signing in.
+Theme CSS is privileged and public. Anyone who can write `DATA_DIR` controls the interface, and anyone who can reach the server can read the theme endpoints, including each named pair's, even before signing in.
 
 Advice: Never put secrets in theme files.
 
 Theme stylesheets run under the page's Content Security Policy. Fonts must come from Plainbase itself: remote and `data:` font URLs are blocked, as is `@import` of a remote stylesheet. Images referenced from CSS follow the page's image policy, which allows same-origin, `data:` and `https:` URLs.
 
-`/_plainbase/` serves only the three fixed stylesheets: `theme-light.css`, `theme-dark.css` and `custom.css`. Every other path inside that namespace returns 404.
+`/_plainbase/` serves only the three fixed stylesheets, `theme-light.css`, `theme-dark.css` and `custom.css`, plus `theme-<name>-light.css` and `theme-<name>-dark.css` for each pair declared under [`theme.named`](configuration.md#themes). Every other path inside that namespace returns 404, including one that names an undeclared pair.
 
 Converted scheme CSS contains only the selected mode's selector and 18 declarations with six-digit hex colors. Names, authors, descriptions, slugs, comments and other source text never reach the converted stylesheet.
 
@@ -268,7 +268,7 @@ When `DATA_DIR` is inside a content root, its whole subtree, including `DATA_DIR
 
 A content root or `CONTENT_DIR` at `DATA_DIR/themes`, in any letter case, refuses to start; `plainbase root add` refuses it too. Other root locations inside `DATA_DIR` remain warning-only. A theme selection reaches only files directly in `DATA_DIR` or directly in `DATA_DIR/themes`.
 
-URLs in a selected definition or `custom.css` resolve against the stylesheet's address under `/_plainbase/`. A relative `url()` that stays inside that namespace returns 404 unless it names one of the three stylesheets. A reference that leaves the namespace, with `../` or a leading `/`, is an ordinary request to the rest of the site.
+URLs in a selected definition or `custom.css` resolve against the stylesheet's address under `/_plainbase/`. A relative `url()` that stays inside that namespace returns 404 unless it names one of those stylesheets. A reference that leaves the namespace, with `../` or a leading `/`, is an ordinary request to the rest of the site.
 
 Advice: Use `https:` or `data:` URLs for CSS images.
 
