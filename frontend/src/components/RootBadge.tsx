@@ -4,7 +4,7 @@
  * otherwise identical on screen — and the reader picks one at random. Callers own the multi-root gate
  * (a single-root install must not grow a badge reading "docs"); this is presentation only.
  *
- * `data-pb-root-badge` is the stable selector, carrying the root name so a customizer can target one.
+ * `data-pb-root-badge` carries the root name.
  */
 export function RootBadge({ root, label }: { root: string; label?: string }) {
   return (

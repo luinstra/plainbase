@@ -13,7 +13,7 @@ const emptyTree: TreeResponse = { roots: [{ root: "docs", available: true, edita
 /**
  * W6 editor (D-1/D-4/D-5 acceptance #1, #1b, #5). The `?mode=edit` dispatch reaches `<EditorPage>`,
  * a debounced edit POSTs `/api/v1/preview`, a save PUTs `/api/v1/pages/{id}?root={root}` with the buffer + the
- * `If-Match` base_hash, and the editor surfaces its stable selectors. The buffer is seeded from the
+ * `If-Match` base_hash, and the editor surfaces its selectors. The buffer is seeded from the
  * primed `pageByPathQuery` cache; only the preview/PUT calls hit the (mocked) network.
  */
 

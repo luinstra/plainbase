@@ -1,5 +1,13 @@
 # Unreleased
 
+## Changed
+
+- **Custom CSS has a list of public hooks.** The theming guide (`docs/theming.md`) now lists the
+  `.pb-*` classes and `data-pb-*` attributes that custom CSS can rely on. No hook was renamed or
+  removed. Unlisted hooks are internal and may change in a later release, except `data-pb-src` and
+  `data-pb-link-*` in rendered page HTML, which belong to the HTTP API; move rules that target other
+  unlisted hooks to a listed hook.
+
 ## Fixed
 
 - On a public install, a page address with `?mode=history` now shows the page and requests no

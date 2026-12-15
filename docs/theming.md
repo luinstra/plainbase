@@ -181,11 +181,49 @@ In `DATA_DIR/custom.css`, a `:root` rule overrides inputs in both modes. For one
 
 For light, `:root:not([data-theme="dark"])` also works and wins by specificity. An equal-specificity rule in `custom.css` also wins over the app's rule.
 
-Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
+Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes other than `.pb-editor` are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
 
 ## Selectors and private roles
 
-Compatibility policy: `.pb-*` classes and `data-pb-*` attributes are stable hooks. Private `--pb-*` roles, Mermaid and CodeMirror classes, and Tailwind utilities are unversioned.
+Compatibility policy: The hooks in the table below are public. Every other `.pb-*` class and `data-pb-*` attribute is internal and may change in any release, except `data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API. Private `--pb-*` roles, Mermaid and CodeMirror classes, and Tailwind utilities are unversioned.
+
+A hook is public when it marks a whole region or content object a reader can name, is present whenever that object is on screen, and lets `custom.css` do what the inputs cannot: scope rules to a region, or vary them by a content value. Each object has one public name: its class when one class marks every variant of the object, otherwise its attribute. An attribute whose value CSS can select on is listed in addition to the class, as `data-pb-callout` is.
+
+| Hook | Marks |
+| --- | --- |
+| `.pb-shell` | The whole app frame. |
+| `.pb-header` | The header bar. |
+| `.pb-main` | The main content area beside the sidebar. |
+| `.pb-logo` | The logo image in the header, one for each display mode. |
+| `.pb-sidebar` | The sidebar. |
+| `.pb-search` | The search palette. |
+| `.pb-search-trigger` | The header search field that opens the search palette. |
+| `.pb-new-page` | The New button in the header. |
+| `data-pb-theme-toggle` | The display mode button in the header. |
+| `data-pb-root-selector` | The sidebar's root picker, shown when there are two or more roots. |
+| `.pb-edit-page` | The Edit button in the header. |
+| `data-pb-root-section` | One root's section of the sidebar tree; the value is the root name. |
+| `data-pb-nav-item` | An item in the sidebar tree; the value is `page`, `folder` or `diagram`. |
+| `data-pb-status` | A page's status on its sidebar row and in folder listings; the value is the status. |
+| `.pb-breadcrumbs` | The breadcrumb trail above a page. |
+| `.pb-prose` | Rendered page content. |
+| `.pb-toc` | The page's table of contents. |
+| `.pb-docfoot` | The footer below a page. |
+| `.pb-callout` | A Markdown alert, such as a note or a warning. |
+| `data-pb-callout` | A Markdown alert's kind: `note`, `tip`, `important`, `warning` or `caution`. |
+| `.pb-callout-title` | A Markdown alert's title. |
+| `.pb-mermaid` | A rendered Mermaid diagram. |
+| `data-pb-chip-status` | The status chip in a page's metadata; the value is the status. |
+| `.pb-folder` | A generated folder landing page. |
+| `data-pb-folder-child` | An entry on a generated folder landing page; the value is `page`, `folder` or `diagram`. |
+| `.pb-editor` | The page editor. Its internal classes are unversioned. |
+| `.pb-history` | A page's history view. |
+| `.pb-diff` | A diff, in history and in review. |
+| `.pb-review` | The review queue and a review's detail view. |
+| `.pb-discussions` | The discussions list and a discussion thread. |
+| `.pb-discussion-panel` | The discussions panel on a page. |
+| `.pb-admin` | The administration page. |
+| `.pb-new-dialog` | The new-page dialog. |
 
 Advice: Prefer the public `--pb-theme-*` inputs and set them on the root. Avoid relying on a descendant-only input change to recompute derived colors.
 
@@ -323,4 +361,6 @@ Architecture policy: The GPL Tinted builder stays in offline tooling outside the
 
 ## Compatibility
 
-Compatibility policy: The public `--pb-theme-*` inputs and stable `.pb-*` and `data-pb-*` hooks form the version 1 contract. Renaming, removing or repurposing an input or stable hook requires a documented versioned migration.
+Compatibility policy: The public `--pb-theme-*` inputs and the hooks listed in [Selectors and private roles](#selectors-and-private-roles) form the version 1 contract. Renaming, removing or repurposing an input or a listed hook requires a documented versioned migration.
+
+Amended 2026-12-14: version 1 first covered every `.pb-*` class and `data-pb-*` attribute. It now covers only the listed hooks. No hook was renamed or removed. Unlisted hooks are internal and may change in any release, except `data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API; move rules that target other unlisted hooks to a listed hook.

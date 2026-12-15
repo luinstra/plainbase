@@ -459,8 +459,8 @@ function DiscardDialog({ question }: { question: DiscardQuestion }) {
 /**
  * The header path as a breadcrumb: dimmed parent folder segments + ` / ` separators + the bright filename
  * (the last segment). Derived from the live content-relative `docPath` (e.g. `infra/kubernetes.md` →
- * `infra / kubernetes.md`). Monospace, matching the C2 bare-path look; `data-pb-editor-path` is preserved
- * as the stable hook (now wrapping the breadcrumb rather than the bare string).
+ * `infra / kubernetes.md`). Monospace, matching the C2 bare-path look; `data-pb-editor-path` now wraps
+ * the breadcrumb rather than the bare string.
  */
 function Breadcrumb({ root, path, title }: { root: string; path: string; title: string }) {
   const tree = useQuery(treeQuery);

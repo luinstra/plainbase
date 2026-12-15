@@ -5,7 +5,7 @@ import { renderMermaidBlocks } from "../lib/mermaid";
 import { ReadingTools, type ReadingContext } from "./ReadingTools";
 
 /**
- * Server-rendered page HTML inside the stable `.pb-prose` selector. The server is the
+ * Server-rendered page HTML inside `.pb-prose`, a public hook (see docs/theming.md). The server is the
  * single renderer (§5.8); this component adds presentation only:
  *
  *  - highlight.js over `pre code[class^=language-]` (§C5 — an unregistered language

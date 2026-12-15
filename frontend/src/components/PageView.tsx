@@ -216,8 +216,8 @@ function FolderListing({ root, folder }: { root: string; folder: TreeFolder }) {
  * The generated child groups — subfolders into a card grid, pages into a compact list — each
  * group preserving the tree response's order (never re-sorted; a stable partition, not a sort).
  * Pages link via their node `url` (losers via the rooted `/p/{root}/{id}`); subfolders via their
- * folder `url` (a loser subfolder has none and stays an inert card). `data-pb-folder*` hooks are
- * stable selectors.
+ * folder `url` (a loser subfolder has none and stays an inert card). `data-pb-folder-child` is a
+ * public hook, see docs/theming.md.
  */
 function FolderListingGroups({ root, folder }: { root: string; folder: TreeFolder }) {
   const subfolders = folder.children.filter((c): c is TreeFolder => c.type === "folder");

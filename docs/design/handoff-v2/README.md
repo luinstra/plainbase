@@ -10,7 +10,8 @@ The visual reference is the design canvas "Plainbase UI Critique" (a private cla
 artifact, `https://claude.ai/artifact/Xfu6SNWJn6CduLWKqcTQqr`). It holds the ranked
 findings, a before/after board per screen (dark), and a light-mode section. **Do not
 ship the canvas markup.** Recreate the designs in the real frontend with the existing
-Tailwind v4 + `--pb-*` token system and the stable `.pb-*` selectors.
+Tailwind v4 + `--pb-*` token system and the existing `.pb-*` selectors, keeping the
+[public hooks](../../theming.md#selectors-and-private-roles) in place.
 
 Scope: **desktop** (1280 px and up). Mobile is explicitly out of scope for this pass.
 

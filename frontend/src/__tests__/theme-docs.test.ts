@@ -14,6 +14,42 @@ const modes = ["light", "dark"] as const;
 const displaySpaces: Record<string, string> = {
   srgb: "sRGB", hsl: "HSL", hwb: "HWB", lab: "Lab", lch: "LCH", oklab: "OKLab", oklch: "OKLCH", p3: "Display P3",
 };
+// The public CSS hooks in guide order, each with one source file that emits it.
+const publicHooks: Array<[string, string]> = [
+  [".pb-shell", "src/components/Shell.tsx"],
+  [".pb-header", "src/components/Shell.tsx"],
+  [".pb-main", "src/components/Shell.tsx"],
+  [".pb-logo", "src/components/Shell.tsx"],
+  [".pb-sidebar", "src/components/Sidebar.tsx"],
+  [".pb-search", "src/components/SearchPalette.tsx"],
+  [".pb-search-trigger", "src/components/Shell.tsx"],
+  [".pb-new-page", "src/components/Shell.tsx"],
+  ["data-pb-theme-toggle", "src/components/ThemeToggle.tsx"],
+  ["data-pb-root-selector", "src/components/RootSelector.tsx"],
+  [".pb-edit-page", "src/components/PageActions.tsx"],
+  ["data-pb-root-section", "src/components/Sidebar.tsx"],
+  ["data-pb-nav-item", "src/components/Sidebar.tsx"],
+  ["data-pb-status", "src/components/Sidebar.tsx"],
+  [".pb-breadcrumbs", "src/components/Breadcrumbs.tsx"],
+  [".pb-prose", "src/components/Prose.tsx"],
+  [".pb-toc", "src/components/Toc.tsx"],
+  [".pb-docfoot", "src/components/PageView.tsx"],
+  [".pb-callout", "../server/crates/plainbase-markdown/src/pulldown_renderer.rs"],
+  ["data-pb-callout", "../server/crates/plainbase-markdown/src/pulldown_renderer.rs"],
+  [".pb-callout-title", "../server/crates/plainbase-markdown/src/pulldown_renderer.rs"],
+  [".pb-mermaid", "src/lib/mermaid.ts"],
+  ["data-pb-chip-status", "src/components/PageView.tsx"],
+  [".pb-folder", "src/components/PageView.tsx"],
+  ["data-pb-folder-child", "src/components/PageView.tsx"],
+  [".pb-editor", "src/components/EditorPage.tsx"],
+  [".pb-history", "src/components/History.tsx"],
+  [".pb-diff", "src/components/DiffView.tsx"],
+  [".pb-review", "src/components/ReviewQueue.tsx"],
+  [".pb-discussions", "src/components/DiscussionRead.tsx"],
+  [".pb-discussion-panel", "src/components/DiscussionPanel.tsx"],
+  [".pb-admin", "src/components/Admin.tsx"],
+  [".pb-new-dialog", "src/components/NewPageDialog.tsx"],
+];
 
 function optionalRead(file: string): string { return existsSync(file) ? readFileSync(file, "utf8") : ""; }
 function guide(): string { return optionalRead("../docs/theming.md"); }
@@ -219,6 +255,15 @@ function documentedCorpusCommits(markdown: string): string[] {
   return [...new Set(markdown.match(/\b[a-f0-9]{40}\b/g) ?? [])].sort();
 }
 
+// A hook counts only as a whole token outside comments: `data-pb-search` and `pb-search-trigger` do not emit `.pb-search`.
+function hookDifferences(hooks: Array<[string, string]>, read: (file: string) => string): Difference[] {
+  return hooks.flatMap(([hook, file]) => {
+    const source = read(file).replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+    const token = new RegExp(`(?<![\\w-])${escapePattern(hook.replace(/^\./, ""))}(?![\\w-])`);
+    return token.test(source) ? [] : [{ name: hook, expected: file, actual: "not emitted" }];
+  });
+}
+
 describe("the theming guide matches its sources", () => {
   it("the input table matches the roster", () => {
     checkTable("Inputs", "## Inputs", inputTable(roster.inputs));
@@ -297,6 +342,14 @@ describe("the theming guide matches its sources", () => {
     for (const file of ["../docs/theming.md", "../contrib/tinted/README.md"]) {
       expect.soft(documentedCorpusCommits(readFileSync(file, "utf8")), file).toEqual([expected]);
     }
+  });
+
+  it("the hook table matches the pinned list", () => {
+    expect(readTable(guide(), "## Selectors and private roles").rows.map(([hook]) => hook)).toEqual(publicHooks.map(([hook]) => code(hook)));
+  });
+
+  it("every pinned hook appears in its source", () => {
+    expect(hookDifferences(publicHooks, (file) => readFileSync(file, "utf8"))).toEqual([]);
   });
 });
 
@@ -422,5 +475,17 @@ describe("documentation comparison controls", () => {
       markdown[index] = mention;
       expect.soft(documentedCorpusCommits(markdown.join("\n")), `mention ${index}`).toEqual([expected, changed]);
     });
+  });
+
+  it("a pinned hook its source does not emit produces one named difference", () => {
+    const source = '<div className="pb-probe-body" data-pb-probe />';
+    expect(hookDifferences([["data-pb-probe", "probe.tsx"], [".pb-probe", "probe.tsx"]], () => source)
+      .map((difference) => difference.name)).toEqual([".pb-probe"]);
+  });
+
+  it("a hook mentioned only in comments produces one named difference", () => {
+    const source = '/* <div className="pb-probe" /> */\n<div data-pb-other /> // <div className="pb-probe" />\n';
+    expect(hookDifferences([["data-pb-other", "probe.tsx"], [".pb-probe", "probe.tsx"]], () => source)
+      .map((difference) => difference.name)).toEqual([".pb-probe"]);
   });
 });

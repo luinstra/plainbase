@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-16
-- **Amended:** 2026-10-17
+- **Amended:** 2026-10-17, 2026-12-14
 - **Deciders:** luinstra (theme foundation rulings, 2026-10-11 to 2026-10-16)
 - **Context:** Give operators a theme contract that separates deployed definitions from application
   implementation details and keeps theme selection beside the rest of their configuration.
@@ -18,12 +18,12 @@ failure behavior clear. [The theming guide](../theming.md) is the operator refer
 **Format and contract.** Architecture policy: deploy semantic CSS definitions, authored as CSS or
 converted from Tinted Base16 or Base24 schemes. Plainbase converts selected `.yaml` and `.yml` schemes
 with its own code; the Tinted template remains the reference mapping and the oracle for that output.
-Operator configuration remains HOCON, as chosen in [ADR-0009](0009-hocon-config-file-not-yaml.md).
+Operator configuration is TOML, as chosen in [ADR-0017](0017-toml-config-at-cutover.md).
 The version 1 contract has 24 public `--pb-theme-*` inputs, four required. The generic layer supplies
 defaults for the other inputs and derives private roles. Architecture policy: components consume
 those private roles rather than embedding a palette.
 
-**Selection and overrides.** `theme.light` and `theme.dark` in the operator's `DATA_DIR/plainbase.conf`
+**Selection and overrides.** `theme.light` and `theme.dark` in the operator's `DATA_DIR/plainbase.toml`
 select CSS definitions or scheme sources for their respective modes. A selected CSS file, or CSS
 converted from a selected scheme, replaces the bundled definition for that mode.
 The keys have no dedicated environment settings.
@@ -62,9 +62,13 @@ the page and its tertiary background is the card. Generic selection backgrounds 
 alpha supplied by `--pb-theme-selection`. Derivation policy: use relative color syntax when deriving
 opaque primary channels.
 
-**Compatibility policy.** Renaming, removing or repurposing a public input or a stable `.pb-*` or
-`data-pb-*` hook requires a documented versioned migration. Private `--pb-*` roles and generated
-classes are unversioned.
+**Compatibility policy.** Renaming, removing or repurposing a public input or a hook listed in
+[the theming guide](../theming.md#selectors-and-private-roles) requires a documented versioned
+migration. Private `--pb-*` roles, generated classes and unlisted hooks are unversioned, except
+`data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API. The list
+replaces the earlier promise that every `.pb-*` class and `data-pb-*` attribute is stable,
+including the stable `data-pb-folder*` hooks in [ADR-0003](0003-folder-landing-pages.md). No hook
+was renamed or removed.
 
 ## Consequences
 
