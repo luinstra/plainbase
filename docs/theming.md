@@ -54,7 +54,7 @@ The page links these stylesheets in order:
 4. The dark definition.
 5. `custom.css`.
 
-In a root with its own theme, that root's pair takes the place of 3 and 4 once both of its sheets have loaded; see [Per-root themes](#per-root-themes).
+When a reader's choice or the current root's theme puts a named pair in effect, that pair takes the place of 3 and 4 once both of its sheets have loaded; see [Per-root themes](#per-root-themes).
 
 A selected definition completely replaces the bundled definition for that mode.
 
@@ -80,9 +80,11 @@ handbook = "paper"
 
 A pair with one side set uses the bundled definition for the other mode, as `[theme]` does, not the `[theme]` selection. See [theme settings](configuration.md#themes) for theme names and startup warnings.
 
-Pages in an assigned root use its pair. Every other page, such as review, administration or an address outside every root, uses the `[theme]` selection. The current root is the one the `data-pb-root` attribute names (see [Partial overrides](#partial-overrides-with-customcss)).
+When at least one pair is declared, the header shows a theme menu before the display mode button once the list of roots has loaded. It lists "Site theme" and each pair by name. The menu narrows to leave room for the search field and is hidden on screens narrower than 768px. A reader who picks a pair uses it on every page, and the browser keeps the choice in local storage, so it survives a reload. "Site theme" clears the choice. If the browser refuses to store it, the choice lasts until the page is reloaded. A stored choice that names no declared pair is forgotten once the list of roots has loaded.
 
-A cold load starts with the `[theme]` selection. Once the list of roots has loaded, the app fetches the root's two sheets and switches to them when both have loaded, so on a cold load a root's theme can apply after the page first appears. Moving between roots with different pairs keeps the old pair on screen until both new sheets have loaded. If either sheet fails to load, the page keeps the pair it has. On an install that requires sign-in, root themes apply only after sign-in, because the list of roots is not available before it.
+The pair in effect is the reader's choice, then the current root's pair, then the `[theme]` selection. Pages in an assigned root use its pair when the reader has made no choice. Every other page, such as review, administration or an address outside every root, uses the reader's choice or, without one, the `[theme]` selection. The current root is the one the `data-pb-root` attribute names (see [Partial overrides](#partial-overrides-with-customcss)).
+
+A cold load or reload starts with the `[theme]` selection. The app requests a reader's choice when it starts and a root's pair once the list of roots has loaded, and switches to a pair when both of its sheets have loaded, so on a cold load or reload the chosen or root's pair can apply after the page first appears. Changing pairs, by moving between roots with different pairs or by choosing from the menu, keeps the old pair on screen until both new sheets have loaded. If either sheet fails to load, the page keeps the pair it has. On an install that requires sign-in, root themes and the menu appear only after sign-in, because the list of roots is not available before it; a stored choice applies before sign-in too.
 
 ## Inputs
 
@@ -224,6 +226,7 @@ A hook is public when it marks a whole region or content object a reader can nam
 | `.pb-search-trigger` | The header search field that opens the search palette. |
 | `.pb-new-page` | The New button in the header. |
 | `data-pb-theme-toggle` | The display mode button in the header. |
+| `data-pb-theme-menu` | The theme menu in the header, shown when named pairs are configured. |
 | `data-pb-root-selector` | The sidebar's root picker, shown when there are two or more roots. |
 | `.pb-edit-page` | The Edit button in the header. |
 | `data-pb-root-section` | One root's section of the sidebar tree; the value is the root name. |
@@ -271,7 +274,7 @@ A `custom.css` that is missing, empty or contains only those five whitespace cha
 
 For CSS files that pass these read limits, Plainbase serves the CSS as written, apart from removing one leading byte order mark; it does not validate CSS input values. For scheme files, the same leading byte order mark is removed before conversion; source text is never served as written.
 
-The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests. A root's pair is not among these links: the app adds its two links after it starts, so a slow response there delays only the switch to that pair.
+The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests. A named pair is not among these links: the app adds its two links after it starts, so a slow response there delays only the switch to that pair.
 
 ## Security
 

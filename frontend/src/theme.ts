@@ -62,14 +62,61 @@ export function setThemeRoot(root: string | undefined): void {
   for (const subscriber of [...subscribers]) subscriber();
 }
 
+const CHOICE_KEY = "pb-theme-name";
+// `null` is no choice; `undefined` means storage has not been read yet.
+let sessionChoice: string | null | undefined;
+
+/** The reader's chosen pair name; a value the URL cannot carry is no choice. */
+export function getThemeChoice(): string | undefined {
+  let choice = sessionChoice;
+  if (choice === undefined) {
+    try {
+      choice = sessionChoice = localStorage.getItem(CHOICE_KEY);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!choice) return undefined;
+  try {
+    encodeURIComponent(choice);
+  } catch {
+    return undefined;
+  }
+  return choice;
+}
+
+function storeChoice(name: string | undefined): void {
+  sessionChoice = name ?? null;
+  try {
+    if (name === undefined) localStorage.removeItem(CHOICE_KEY);
+    else localStorage.setItem(CHOICE_KEY, name);
+  } catch {
+    // The session choice survives until reload when storage is unavailable.
+  }
+}
+
+/** Stores the reader's choice, `undefined` for the site's theme, and applies the pair it puts in effect. */
+export function setThemeChoice(name: string | undefined): void {
+  storeChoice(name);
+  setThemePair(lastThemes, lastRootTheme);
+}
+
+/** The reader's choice when the catalog is unknown or lists it, else the root's theme when listed, else the install default. */
+function effectivePair(themes: readonly string[] | undefined, rootTheme: string | undefined, choice: string | undefined): string | undefined {
+  if (choice !== undefined && (themes === undefined || themes.includes(choice))) return choice;
+  return themes?.find((name) => name === rootTheme);
+}
+
 const MODES: DisplayMode[] = ["light", "dark"];
+let lastThemes: readonly string[] | undefined;
+let lastRootTheme: string | undefined;
 let appliedLinks: HTMLLinkElement[] | undefined;
 let pendingLinks: HTMLLinkElement[] | undefined;
 let failedHref: string | undefined;
 
 /** A pair is keyed by its href; `undefined` is the install default the static links deliver. */
 function definitionHref(pair: string | undefined, mode: DisplayMode): string {
-  return pair === undefined ? `/_plainbase/theme-${mode}.css` : `/_plainbase/theme-${pair}-${mode}.css`;
+  return pair === undefined ? `/_plainbase/theme-${mode}.css` : `/_plainbase/theme-${encodeURIComponent(pair)}-${mode}.css`;
 }
 
 function defaultLinks(): HTMLLinkElement[] | undefined {
@@ -84,11 +131,16 @@ function dropPending(): void {
 }
 
 /**
- * Points the two definition links at the root's theme when the catalog lists it, else at the install default.
+ * Points the two definition links at the effective pair; `themes` is `undefined` while the catalog is unknown.
  * The applied pair stays until both new sheets have loaded, and stays if either fails.
  */
 export function setThemePair(themes: readonly string[] | undefined, rootTheme: string | undefined): void {
-  const pair = themes?.find((name) => name === rootTheme);
+  lastThemes = themes;
+  lastRootTheme = rootTheme;
+  const choice = getThemeChoice();
+  const pair = effectivePair(themes, rootTheme, choice);
+  // A known catalog lacks the choice: forget it, so cold loads stop requesting two missing sheets.
+  if (choice !== undefined && pair !== choice) storeChoice(undefined);
   const target = definitionHref(pair, "light");
   if (pendingLinks?.[0].getAttribute("href") === target) return;
   const applied = appliedLinks ??= defaultLinks();

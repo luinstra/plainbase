@@ -33,6 +33,9 @@ function SearchTrigger() {
   );
 }
 
+/** A loaded tree without `themes` is a known, empty catalog; only a tree with no data leaves it unknown. */
+const NO_THEMES: string[] = [];
+
 /** The "New" affordance's chrome, shared by the live link and its disabled twin (see [Shell]). */
 const NEW_PAGE_CLASS = "pb-new-page flex shrink-0 items-center gap-2 rounded-md border border-primary-edge bg-primary px-3 py-1.5 text-sm font-medium text-primary-ink";
 
@@ -86,7 +89,8 @@ function ShellContent() {
   const canCreate = target ? rootAcceptsWrites(roots, target.root) && creation.ready : false;
   useLayoutEffect(() => setThemeRoot(creation.themeRoot), [creation.themeRoot]);
   const rootTheme = roots && creation.themeRoot ? entryFor(roots, creation.themeRoot)?.theme : undefined;
-  useLayoutEffect(() => setThemePair(tree.data?.themes, rootTheme), [tree.data?.themes, rootTheme]);
+  const themes = tree.data && (tree.data.themes ?? NO_THEMES);
+  useLayoutEffect(() => setThemePair(themes, rootTheme), [themes, rootTheme]);
 
   const onClick = (event: MouseEvent) => {
     const href = interceptableHref(event.nativeEvent, roots);
@@ -142,7 +146,7 @@ function ShellContent() {
             </button>
           ))}
           <span className="h-5 border-l border-edge" aria-hidden="true" />
-          <ThemeToggle />
+          <ThemeToggle themes={themes} />
         </div>
       </header>
       <AuthControls />

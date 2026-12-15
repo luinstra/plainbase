@@ -26,6 +26,7 @@ const publicHooks: Array<[string, string]> = [
   [".pb-search-trigger", "src/components/Shell.tsx"],
   [".pb-new-page", "src/components/Shell.tsx"],
   ["data-pb-theme-toggle", "src/components/ThemeToggle.tsx"],
+  ["data-pb-theme-menu", "src/components/ThemeToggle.tsx"],
   ["data-pb-root-selector", "src/components/RootSelector.tsx"],
   [".pb-edit-page", "src/components/PageActions.tsx"],
   ["data-pb-root-section", "src/components/Sidebar.tsx"],

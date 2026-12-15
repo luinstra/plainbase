@@ -102,8 +102,9 @@ warming the gray ramp, and dark keeps today's tones.
 ### 1. Shell and header (`Shell.tsx`)
 - Header (h 56): wordmark left; a **wide search field** (about 480 px, centered) that
   opens the palette, with the `⌘K` hint inside it; right side: Edit (outlined, on pages),
-  **New page** (the single primary button), divider, theme toggle.
-- In the editor the header keeps only New page and the theme toggle; editing actions live
+  **New page** (the single primary button), divider, theme menu (only when named theme pairs
+  are configured), theme toggle.
+- In the editor the header keeps only New page and the theme menu and toggle; editing actions live
   in the editor bar.
 
 ### 2. Sidebar (`Sidebar.tsx`, `RootSelector.tsx`)

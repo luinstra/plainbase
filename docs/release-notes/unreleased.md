@@ -9,6 +9,11 @@
   `plainbase.toml` and assign one to a root under `[theme.roots]`. Pages in that root switch to the
   pair once both of its stylesheets have loaded, so on a cold load they can first appear with the
   `[theme]` selection. See the theming guide (`docs/theming.md`).
+- **Readers can choose a theme.** When named theme pairs are configured, a theme menu in the
+  header lets a reader pick one. The choice applies on every page, ahead of a root's theme and the
+  `[theme]` selection, and the browser keeps it across reloads; "Site theme" clears it. On a cold
+  load or reload the page can first appear with the `[theme]` selection. See the theming guide
+  (`docs/theming.md`).
 
 ## Changed
 

@@ -712,6 +712,8 @@ A theme name is a lowercase slug `[a-z][a-z0-9]*(-[a-z0-9]+)*` of 2 to 32 charac
 `dark` are reserved.
 Each `[theme.roots]` key is a configured root, including one added with `plainbase root add`, and its value is the
 name of a pair declared under `theme.named`.
+Every declared pair is also offered to every reader, on every root, in the header's theme menu (see
+[per-root themes](theming.md#per-root-themes)).
 
 The selections come from the operator file, not managed `roots.toml`, and have no dedicated
 environment settings. The fixed `DATA_DIR/custom.css` needs no setting and applies in both modes.

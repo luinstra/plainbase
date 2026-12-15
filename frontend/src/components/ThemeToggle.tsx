@@ -1,23 +1,43 @@
-import { useSyncExternalStore } from "react";
-import { getDisplayMode, subscribeDisplayMode, toggleDisplayMode } from "../theme";
+import { useReducer, useSyncExternalStore } from "react";
+import { getDisplayMode, getThemeChoice, setThemeChoice, subscribeDisplayMode, toggleDisplayMode } from "../theme";
 
 /**
  * Display-mode controls share the owner's snapshot and system subscription.
+ * With a theme catalog, a native select before the button holds the reader's theme choice; the store owns that value.
  */
-export function ThemeToggle() {
+export function ThemeToggle({ themes }: { themes?: readonly string[] }) {
   const mode = useSyncExternalStore(subscribeDisplayMode, getDisplayMode);
+  const [, rerender] = useReducer((tick: number) => tick + 1, 0);
   const dark = mode === "dark";
+  const choice = getThemeChoice();
   return (
-    <button
-      type="button"
-      data-pb-theme-toggle
-      onClick={() => toggleDisplayMode()}
-      aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
-      title={dark ? "Switch to light mode" : "Switch to dark mode"}
-      className="rounded border border-edge p-1.5 text-muted hover:bg-hovered hover:text-ink"
-    >
-      {dark ? <MoonIcon /> : <SunIcon />}
-    </button>
+    <>
+      {themes?.length ? (
+        <select
+          data-pb-theme-menu
+          aria-label="Theme"
+          value={choice !== undefined && themes.includes(choice) ? choice : ""}
+          onChange={(event) => {
+            setThemeChoice(event.target.value || undefined);
+            rerender();
+          }}
+          className="w-0 min-w-16 max-w-40 flex-1 max-md:hidden rounded border border-edge bg-surface px-2 py-1.5 text-sm text-muted hover:text-ink"
+        >
+          <option value="">Site theme</option>
+          {themes.map((name) => <option key={name} value={name}>{name}</option>)}
+        </select>
+      ) : null}
+      <button
+        type="button"
+        data-pb-theme-toggle
+        onClick={() => toggleDisplayMode()}
+        aria-label={dark ? "Switch to light mode" : "Switch to dark mode"}
+        title={dark ? "Switch to light mode" : "Switch to dark mode"}
+        className="rounded border border-edge p-1.5 text-muted hover:bg-hovered hover:text-ink"
+      >
+        {dark ? <MoonIcon /> : <SunIcon />}
+      </button>
+    </>
   );
 }
 
