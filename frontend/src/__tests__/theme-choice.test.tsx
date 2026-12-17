@@ -98,7 +98,15 @@ describe("the reader's theme choice", () => {
     await waitFor(() => expect(menu()).not.toBeNull());
     expect(menu()!.getAttribute("aria-label")).toBe("Theme");
     expect([...menu()!.options].map((option) => [option.value, option.textContent]))
-      .toEqual([["", "Site theme"], ["paper", "paper"], ["ink", "ink"]]);
+      .toEqual([["", "Site theme"], ["paper", "Paper"], ["ink", "Ink"]]);
+  });
+
+  it("labels each name by its hyphen-separated words, capitalised, and spells GitHub its own way", async () => {
+    const { menu } = renderShell({ roots: [docsRoot()], themes: ["plainbase", "da-one", "github", "x2-ink-dark"] });
+    await waitFor(() => expect(menu()).not.toBeNull());
+    expect([...menu()!.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["", "Site theme"], ["plainbase", "Plainbase"], ["da-one", "Da One"], ["github", "GitHub"], ["x2-ink-dark", "X2 Ink Dark"],
+    ]);
   });
 
   it("stores a chosen name, targets its pair and shows it", async () => {

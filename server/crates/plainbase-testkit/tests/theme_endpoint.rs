@@ -13,8 +13,8 @@ use http::{Method, StatusCode, header};
 use indexmap::IndexMap;
 use plainbase_config::AuthMode;
 use plainbase_domain::theming::{
-    BundledThemeStylesheets, ThemeLeaf, ThemeMode, ThemeName, ThemeSelection, ThemeStylesheets,
-    TintedConversion, TintedSchemes,
+    BundledThemeStylesheets, SHIPPED_PAIRS, ThemeLeaf, ThemeMode, ThemeName, ThemeSelection,
+    ThemeStylesheets, TintedConversion, TintedSchemes,
 };
 use plainbase_fs::{LocalThemeStylesheets, close_file};
 use plainbase_http::routes::{
@@ -515,6 +515,33 @@ fn off_get_unreadable_named_file_serves_the_bundled_definition() -> Result<(), B
         let (response, bytes) =
             send(&client, Method::GET, "/_plainbase/theme-broken-light.css").await?;
         assert_theme_css(&response, &bytes, bundled_light);
+        Ok(())
+    })
+}
+
+#[test]
+fn off_shipped_path_serves_its_exact_css_and_allows_only_get() -> Result<(), BoxError> {
+    named_theme_test(AuthMode::Off, async |client, fixture| {
+        // The fixture's `[theme]` selects paper.css for light, which `plainbase` must not follow.
+        let [bundled_light, bundled_dark, ..] = fixture.needles;
+        let shipped = SHIPPED_PAIRS
+            .iter()
+            .map(|pair| (pair.name, pair.light.as_bytes(), pair.dark.as_bytes()));
+        for (name, light, dark) in [("plainbase", bundled_light, bundled_dark)]
+            .into_iter()
+            .chain(shipped)
+        {
+            let needles: Vec<&[u8]> = fixture.needles.into_iter().chain([light, dark]).collect();
+            for (side, css) in [("light", light), ("dark", dark)] {
+                let path = format!("/_plainbase/theme-{name}-{side}.css");
+                let (response, bytes) = send(&client, Method::GET, &path).await?;
+                assert_theme_css(&response, &bytes, css);
+                for method in OTHER_METHODS.into_iter().chain([Method::HEAD]) {
+                    let (response, bytes) = send(&client, method, &path).await?;
+                    assert_theme_method_not_allowed(&response, &bytes, &needles);
+                }
+            }
+        }
         Ok(())
     })
 }

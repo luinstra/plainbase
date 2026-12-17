@@ -91,7 +91,7 @@ export interface TreeResponse {
   roots: RootTree[];
   /** True on a public read-only install; the server omits it otherwise. */
   public?: boolean;
-  /** The configured theme pair names in config order; omitted when none is configured. */
+  /** The theme pair names a reader may choose: declared pairs in config order, then the shipped ones; omitted when empty. */
   themes?: string[];
 }
 

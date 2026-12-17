@@ -332,7 +332,20 @@ fn the_tree_carries_the_configured_theme_pairs_and_the_root_assignment() -> Resu
         },
     )?;
     content.close()?;
-    assert_eq!(tree["themes"], json!(["ink"]), "{tree}");
+    // Spelled out so removing a shipped pair fails here: readers' stored choices name them.
+    assert_eq!(
+        tree["themes"],
+        json!([
+            "ink",
+            "plainbase",
+            "catppuccin",
+            "da-one",
+            "github",
+            "sepia",
+            "slate"
+        ]),
+        "{tree}"
+    );
     assert_eq!(tree["roots"][0]["theme"], "ink", "{tree}");
     Ok(())
 }

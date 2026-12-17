@@ -35,7 +35,7 @@ pub async fn theme_routes(state: RouteState, request: Request) -> Response {
     let uri = &request.uri;
     let mut response = match theme_endpoint(uri.path()) {
         None => not_found(method),
-        // Only the port knows which names are configured, so a named path enters the hop for every method.
+        // Only the port knows the declared and shipped names, so a named path enters the hop for every method.
         Some(ThemeEndpoint::Definition(_) | ThemeEndpoint::Override) if method != Method::GET => {
             method_not_allowed()
         }
