@@ -1,0 +1,16 @@
+/* Shipped slate pair, dark definition. */
+:where(:root[data-theme="dark"]) {
+  --pb-theme-background: #171c24;
+  --pb-theme-foreground: #dfe5ee;
+  --pb-theme-primary: #8fb4ff;
+  --pb-theme-primary-foreground: #0f1f3d;
+  --pb-theme-destructive: #ff8f8f;
+  --pb-theme-warning: #f0c060;
+  --pb-theme-success: #7fd49a;
+  --pb-theme-syntax-keyword: #c8a2ff;
+  --pb-theme-syntax-string: #9bd49a;
+  --pb-theme-syntax-comment: #8f9bb0;
+  --pb-theme-syntax-literal: #f4a36b;
+  --pb-theme-syntax-title: #8fc4ff;
+  --pb-theme-syntax-attribute: #f0b48a;
+}

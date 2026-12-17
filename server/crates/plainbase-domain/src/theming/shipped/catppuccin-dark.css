@@ -1,0 +1,21 @@
+/* Shipped catppuccin pair, dark definition, adapted from Tinted Theming's base16/catppuccin-frappe.yaml. */
+:where(:root[data-theme="dark"]) {
+  --pb-theme-background: #303446;
+  --pb-theme-foreground: #c6d0f5;
+  --pb-theme-primary: #8facee;
+  --pb-theme-primary-foreground: #303446;
+  --pb-theme-muted: #292c3c;
+  --pb-theme-muted-foreground: #afb3c2;
+  --pb-theme-ring: #8caaee;
+  --pb-theme-selection: #414559;
+  --pb-theme-selection-foreground: #c6d0f5;
+  --pb-theme-destructive: #ea9495;
+  --pb-theme-warning: #e5c890;
+  --pb-theme-success: #a6d189;
+  --pb-theme-syntax-keyword: #cda3e7;
+  --pb-theme-syntax-string: #a6d189;
+  --pb-theme-syntax-comment: #afb3c2;
+  --pb-theme-syntax-literal: #efa077;
+  --pb-theme-syntax-title: #98b3f0;
+  --pb-theme-syntax-attribute: #eebebe;
+}

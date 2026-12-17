@@ -1,0 +1,21 @@
+/* Shipped da-one pair, light definition, adapted from Tinted Theming's base16/da-one-paper.yaml. */
+:where(:root:not([data-theme="dark"])) {
+  --pb-theme-background: #faf0dc;
+  --pb-theme-foreground: #181818;
+  --pb-theme-primary: #0a57e5;
+  --pb-theme-primary-foreground: #faf0dc;
+  --pb-theme-muted: #c8c8c8;
+  --pb-theme-muted-foreground: #282828;
+  --pb-theme-ring: #063792;
+  --pb-theme-selection: #888888;
+  --pb-theme-selection-foreground: #181818;
+  --pb-theme-destructive: #be273b;
+  --pb-theme-warning: #90533f;
+  --pb-theme-success: #50733e;
+  --pb-theme-syntax-keyword: #9538a9;
+  --pb-theme-syntax-string: #496a39;
+  --pb-theme-syntax-comment: #282828;
+  --pb-theme-syntax-literal: #b82e00;
+  --pb-theme-syntax-title: #0a55e3;
+  --pb-theme-syntax-attribute: #ba263a;
+}

@@ -1,0 +1,21 @@
+/* Shipped catppuccin pair, light definition, adapted from Tinted Theming's base16/catppuccin-latte.yaml. */
+:where(:root:not([data-theme="dark"])) {
+  --pb-theme-background: #eff1f5;
+  --pb-theme-foreground: #4c4f69;
+  --pb-theme-primary: #0b56ed;
+  --pb-theme-primary-foreground: #eff1f5;
+  --pb-theme-muted: #e6e9ef;
+  --pb-theme-muted-foreground: #5a5f73;
+  --pb-theme-ring: #1e66f5;
+  --pb-theme-selection: #ccd0da;
+  --pb-theme-selection-foreground: #4c4f69;
+  --pb-theme-destructive: #c40e35;
+  --pb-theme-warning: #895712;
+  --pb-theme-success: #317a21;
+  --pb-theme-syntax-keyword: #7c25ed;
+  --pb-theme-syntax-string: #2c6e1e;
+  --pb-theme-syntax-comment: #5a5f73;
+  --pb-theme-syntax-literal: #a83e01;
+  --pb-theme-syntax-title: #0a53e3;
+  --pb-theme-syntax-attribute: #c00e34;
+}

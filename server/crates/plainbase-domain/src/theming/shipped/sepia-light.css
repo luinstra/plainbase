@@ -1,0 +1,16 @@
+/* Shipped sepia pair, light definition. */
+:where(:root:not([data-theme="dark"])) {
+  --pb-theme-background: #f5eddc;
+  --pb-theme-foreground: #2e2418;
+  --pb-theme-primary: #8a4a17;
+  --pb-theme-primary-foreground: #fff8ea;
+  --pb-theme-destructive: #a3271b;
+  --pb-theme-warning: #7a5200;
+  --pb-theme-success: #4a6a1c;
+  --pb-theme-syntax-keyword: #8a2c5a;
+  --pb-theme-syntax-string: #426018;
+  --pb-theme-syntax-comment: #655744;
+  --pb-theme-syntax-literal: #96460a;
+  --pb-theme-syntax-title: #2f5c7a;
+  --pb-theme-syntax-attribute: #7a4a12;
+}

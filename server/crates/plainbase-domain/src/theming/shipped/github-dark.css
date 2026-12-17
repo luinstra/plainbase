@@ -1,0 +1,21 @@
+/* Shipped github pair, dark definition, adapted from Tinted Theming's base16/github-dark.yaml. */
+:where(:root[data-theme="dark"]) {
+  --pb-theme-background: #0d1117;
+  --pb-theme-foreground: #d1d7e0;
+  --pb-theme-primary: #58a6ff;
+  --pb-theme-primary-foreground: #0d1117;
+  --pb-theme-muted: #151b23;
+  --pb-theme-muted-foreground: #9198a1;
+  --pb-theme-ring: #58a6ff;
+  --pb-theme-selection: #2f3742;
+  --pb-theme-selection-foreground: #d1d7e0;
+  --pb-theme-destructive: #ff7b72;
+  --pb-theme-warning: #d29922;
+  --pb-theme-success: #3fb950;
+  --pb-theme-syntax-keyword: #be8fff;
+  --pb-theme-syntax-string: #3fb950;
+  --pb-theme-syntax-comment: #9198a1;
+  --pb-theme-syntax-literal: #ffa657;
+  --pb-theme-syntax-title: #58a6ff;
+  --pb-theme-syntax-attribute: #ff7b72;
+}

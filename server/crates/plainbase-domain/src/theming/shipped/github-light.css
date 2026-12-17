@@ -1,0 +1,21 @@
+/* Shipped github pair, light definition, adapted from Tinted Theming's base16/github.yaml. */
+:where(:root:not([data-theme="dark"])) {
+  --pb-theme-background: #ffffff;
+  --pb-theme-foreground: #454c54;
+  --pb-theme-primary: #0969da;
+  --pb-theme-primary-foreground: #ffffff;
+  --pb-theme-muted: #f6f8fa;
+  --pb-theme-muted-foreground: #59636e;
+  --pb-theme-ring: #0969da;
+  --pb-theme-selection: #d1d9e0;
+  --pb-theme-selection-foreground: #454c54;
+  --pb-theme-destructive: #cf222e;
+  --pb-theme-warning: #926200;
+  --pb-theme-success: #116329;
+  --pb-theme-syntax-keyword: #7c48de;
+  --pb-theme-syntax-string: #116329;
+  --pb-theme-syntax-comment: #59636e;
+  --pb-theme-syntax-literal: #953800;
+  --pb-theme-syntax-title: #0965d3;
+  --pb-theme-syntax-attribute: #cc222d;
+}
