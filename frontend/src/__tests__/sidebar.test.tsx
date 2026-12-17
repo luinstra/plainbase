@@ -16,8 +16,8 @@ afterEach(() => {
 });
 
 /**
- * Stable-selector guard (§5.9): `.pb-sidebar` + `data-pb-*` are a public customization
- * API. The snapshot pins the emitted markup so refactors can't silently break user CSS.
+ * The snapshot pins the emitted sidebar markup, including the public hooks `data-pb-nav-item` and
+ * `data-pb-status` listed in docs/theming.md, so refactors can't silently break user CSS.
  */
 
 const tree: TreeFolder = {

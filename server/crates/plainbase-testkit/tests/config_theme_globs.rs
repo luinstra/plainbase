@@ -11,7 +11,7 @@ use plainbase_config::{
 use plainbase_domain::content::TreePath;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::CommitGlob;
-use plainbase_domain::theming::{ThemeLeaf, ThemeSelection};
+use plainbase_domain::theming::{ThemeLeaf, ThemeName, ThemeSelection};
 use plainbase_fs::{FOLDER_META_NAME, Marker};
 use tempfile::TempDir;
 
@@ -493,6 +493,19 @@ fn managed_roots_cannot_select_a_definition() {
 }
 
 #[test]
+fn managed_roots_cannot_name_or_assign_a_theme() {
+    // The operator file has a [theme] table, so the decoder reaches its named and roots reads.
+    let data = DataDir::new(Some(PAPER));
+    data.write(
+        PlainbaseConfig::MANAGED_ROOTS_FILE,
+        "roots = {}\n[theme.named.ink]\nlight = \"ink.css\"\n[theme.roots]\ndocs = \"paper\"\n",
+    );
+    let config = data.load().unwrap();
+    assert_named("managed", &config, &[paper()], &[], &[]);
+    assert_theme("managed", &config, &ThemeSelection::BUNDLED, &[], &[]);
+}
+
+#[test]
 fn a_rejected_label_is_absent_from_rejection_facts_and_warnings() {
     for (label, raw) in [
         ("absolute path", "/abs/zz-sentinel-a1.css"),
@@ -530,6 +543,389 @@ fn the_command_funnel_still_refuses_whole_file_syntax_errors() {
     assert!(config.is_none());
     assert_eq!(errors.len(), 1);
     assert!(errors.iter().all(|line| line.starts_with("serve:")));
+}
+
+fn name(raw: &str) -> ThemeName {
+    ThemeName::of(raw).unwrap()
+}
+
+fn rejection(
+    key: &str,
+    reason: ThemeRejectionReason,
+    value_type: Option<&str>,
+) -> ThemeKeyRejection {
+    ThemeKeyRejection {
+        key: key.to_owned(),
+        reason,
+        value_type: value_type.map(str::to_owned),
+    }
+}
+
+/// Checks the named pairs and root assignments, which `assert_theme` does not look at, and the rejections.
+fn assert_named(
+    case: &str,
+    actual: &PlainbaseConfig,
+    named: &[(&str, ThemeSelection)],
+    roots: &[(&str, &str)],
+    rejections: &[ThemeKeyRejection],
+) {
+    let named: Vec<_> = named
+        .iter()
+        .map(|(raw, selection)| (name(raw), selection.clone()))
+        .collect();
+    let roots: Vec<_> = roots
+        .iter()
+        .map(|(root, theme)| (RootName::require(root).unwrap(), name(theme)))
+        .collect();
+    assert_eq!(actual.theme.named, named, "{case}");
+    assert_eq!(actual.theme.roots, roots, "{case}");
+    assert_eq!(actual.theme.rejections, rejections, "{case}");
+}
+
+const PAPER: &str =
+    "[theme.named.paper]\nlight = \"paper-light.css\"\ndark = \"themes/paper-dark.yaml\"\n";
+
+fn paper() -> (&'static str, ThemeSelection) {
+    (
+        "paper",
+        selection(Some("paper-light.css"), Some("themes/paper-dark.yaml")),
+    )
+}
+
+/// `alpha` and `zeta` pairs declared around `entry`.
+fn between_neighbours(entry: &str) -> String {
+    format!(
+        "[theme.named.alpha]\nlight = \"alpha.css\"\n{entry}\n[theme.named.zeta]\nlight = \"zeta.css\"\n"
+    )
+}
+
+fn neighbours() -> [(&'static str, ThemeSelection); 2] {
+    [
+        ("alpha", selection(Some("alpha.css"), None)),
+        ("zeta", selection(Some("zeta.css"), None)),
+    ]
+}
+
+#[test]
+fn a_named_pair_selects_both_definitions() {
+    assert_named("pair", &load_theme(Some(PAPER)), &[paper()], &[], &[]);
+}
+
+#[test]
+fn named_pairs_keep_their_config_order() {
+    assert_named(
+        "order",
+        &load_theme(Some(
+            "[theme.named.zeta]\nlight = \"zeta.css\"\n[theme.named.alpha]\nlight = \"alpha.css\"\n",
+        )),
+        &[
+            ("zeta", selection(Some("zeta.css"), None)),
+            ("alpha", selection(Some("alpha.css"), None)),
+        ],
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn a_one_sided_pair_leaves_the_other_side_bundled() {
+    // The missing side is bundled, not taken from the install default.
+    let config = load_theme(Some(
+        "[theme]\nlight = \"house.css\"\n[theme.named.paper]\ndark = \"night.css\"\n",
+    ));
+    assert_eq!(config.theme.selection, selection(Some("house.css"), None));
+    assert_named(
+        "dark only",
+        &config,
+        &[("paper", selection(None, Some("night.css")))],
+        &[],
+        &[],
+    );
+}
+
+#[test]
+fn a_pair_with_no_valid_side_is_listed_and_assignable() {
+    assert_named(
+        "empty pair",
+        &load_theme(Some(
+            "[theme.named.paper]\n[theme.roots]\ndocs = \"paper\"\n",
+        )),
+        &[("paper", ThemeSelection::BUNDLED)],
+        &[("docs", "paper")],
+        &[],
+    );
+}
+
+#[test]
+fn a_named_key_that_is_not_a_theme_name_is_rejected_and_its_neighbours_survive() {
+    assert_named(
+        "uppercase",
+        &load_theme(Some(&between_neighbours(
+            "[theme.named.Paper]\nlight = \"paper.css\"",
+        ))),
+        &neighbours(),
+        &[],
+        &[rejection(
+            "theme.named",
+            ThemeRejectionReason::NotAName,
+            None,
+        )],
+    );
+}
+
+#[test]
+fn each_reserved_name_is_rejected_and_its_neighbours_survive() {
+    for reserved in ["default", "light", "dark"] {
+        assert_named(
+            reserved,
+            &load_theme(Some(&between_neighbours(&format!(
+                "[theme.named.{reserved}]\nlight = \"paper.css\""
+            )))),
+            &neighbours(),
+            &[],
+            &[rejection(
+                &format!("theme.named.{reserved}"),
+                ThemeRejectionReason::NotAName,
+                None,
+            )],
+        );
+    }
+}
+
+#[test]
+fn a_non_table_theme_named_is_not_a_block() {
+    assert_named(
+        "string",
+        &load_theme(Some("theme.named = \"paper\"")),
+        &[],
+        &[],
+        &[rejection(
+            "theme.named",
+            ThemeRejectionReason::NotABlock,
+            Some("STRING"),
+        )],
+    );
+}
+
+#[test]
+fn a_pair_given_as_a_plain_value_is_not_a_block_and_not_listed() {
+    assert_named(
+        "plain value",
+        &load_theme(Some("theme.named.paper = \"paper.css\"")),
+        &[],
+        &[],
+        &[rejection(
+            "theme.named.paper",
+            ThemeRejectionReason::NotABlock,
+            Some("STRING"),
+        )],
+    );
+}
+
+#[test]
+fn a_bad_leaf_in_a_pair_is_rejected_and_keeps_the_other_side() {
+    assert_named(
+        "light",
+        &load_theme(Some(
+            "[theme.named.paper]\nlight = \"../paper.css\"\ndark = \"night.css\"\n",
+        )),
+        &[("paper", selection(None, Some("night.css")))],
+        &[],
+        &[rejection(
+            "theme.named.paper.light",
+            ThemeRejectionReason::NotALeaf,
+            None,
+        )],
+    );
+}
+
+#[test]
+fn theme_roots_assigns_a_pair_to_a_root_from_the_managed_roots_file() {
+    let data = DataDir::new(Some(&format!(
+        "{PAPER}[theme.roots]\nhandbook = \"paper\"\n"
+    )));
+    data.write(
+        PlainbaseConfig::MANAGED_ROOTS_FILE,
+        "[roots.handbook]\npath = \"/roots/handbook\"\n",
+    );
+    assert_named(
+        "managed root",
+        &data.load().unwrap(),
+        &[paper()],
+        &[("handbook", "paper")],
+        &[],
+    );
+}
+
+#[test]
+fn a_root_theme_naming_no_listed_pair_is_rejected() {
+    assert_named(
+        "unknown theme",
+        &load_theme(Some(&format!("{PAPER}[theme.roots]\ndocs = \"nosuch\"\n"))),
+        &[paper()],
+        &[],
+        &[rejection(
+            "theme.roots.docs",
+            ThemeRejectionReason::UnknownTheme,
+            None,
+        )],
+    );
+}
+
+#[test]
+fn a_root_theme_for_an_unconfigured_root_is_rejected() {
+    assert_named(
+        "unknown root",
+        &load_theme(Some(&format!("{PAPER}[theme.roots]\nnosuch = \"paper\"\n"))),
+        &[paper()],
+        &[],
+        &[rejection(
+            "theme.roots.nosuch",
+            ThemeRejectionReason::UnknownRoot,
+            None,
+        )],
+    );
+}
+
+#[test]
+fn a_non_string_root_theme_is_rejected() {
+    assert_named(
+        "integer",
+        &load_theme(Some(&format!("{PAPER}[theme.roots]\ndocs = 5\n"))),
+        &[paper()],
+        &[],
+        &[rejection(
+            "theme.roots.docs",
+            ThemeRejectionReason::NotAString,
+            Some("INTEGER"),
+        )],
+    );
+}
+
+#[test]
+fn a_non_table_theme_roots_is_not_a_block_and_keeps_the_pairs() {
+    assert_named(
+        "string",
+        &load_theme(Some(&format!("[theme]\nroots = \"paper\"\n{PAPER}"))),
+        &[paper()],
+        &[],
+        &[rejection(
+            "theme.roots",
+            ThemeRejectionReason::NotABlock,
+            Some("STRING"),
+        )],
+    );
+}
+
+/// The one rejection and one warning for `operator`, neither of which may contain `zz-sentinel`.
+fn assert_unechoed(operator: &str, expected: ThemeKeyRejection) {
+    let config = load_theme(Some(operator));
+    let warnings = ConfigValuePolicy::theme_warnings(&config);
+    assert_eq!(config.theme.rejections, [expected]);
+    assert!(!format!("{:?}", config.theme.rejections).contains("zz-sentinel"));
+    assert_eq!(warnings.len(), 1);
+    assert!(!warnings[0].contains("zz-sentinel"), "{}", warnings[0]);
+}
+
+#[test]
+fn a_quoted_theme_named_key_holding_a_path_is_not_echoed() {
+    assert_unechoed(
+        "[theme.named.\"../zz-sentinel/a.css\"]\nlight = \"a.css\"\n",
+        rejection("theme.named", ThemeRejectionReason::NotAName, None),
+    );
+}
+
+#[test]
+fn a_quoted_theme_roots_key_holding_a_path_is_not_echoed() {
+    assert_unechoed(
+        &format!("{PAPER}[theme.roots]\n\"/zz-sentinel/root\" = \"paper\"\n"),
+        rejection("theme.roots", ThemeRejectionReason::UnknownRoot, None),
+    );
+}
+
+fn assert_warnings(operator: &str, expected: &[String]) {
+    assert_eq!(
+        ConfigValuePolicy::theme_warnings(&load_theme(Some(operator))),
+        expected,
+        "{operator}"
+    );
+}
+
+const NOT_A_NAME: &str = concat!(
+    "key is not a theme name: a lowercase slug [a-z][a-z0-9]*(-[a-z0-9]+)* of 2 to 32 characters, ",
+    "other than default, light and dark; ignoring it"
+);
+
+#[test]
+fn theme_named_warnings_name_the_table_alone() {
+    assert_warnings(
+        "theme.named = 5",
+        &["theme.named must be a table (found INTEGER); ignoring it".to_owned()],
+    );
+    assert_warnings(
+        "[theme.named.Paper]\nlight = \"paper.css\"\n",
+        &[format!("theme.named {NOT_A_NAME}")],
+    );
+}
+
+#[test]
+fn named_pair_warnings_name_the_pair() {
+    assert_warnings(
+        "theme.named.paper = \"paper.css\"",
+        &["theme.named.paper must be a table (found STRING); ignoring it".to_owned()],
+    );
+    assert_warnings(
+        "[theme.named.default]\n",
+        &[format!("theme.named.default {NOT_A_NAME}")],
+    );
+}
+
+#[test]
+fn a_named_light_side_warning_serves_the_bundled_light_theme() {
+    assert_warnings(
+        "[theme.named.paper]\nlight = \"../paper.css\"\n",
+        &[format!(
+            "theme.named.paper.light {INVALID_LEAF}; serving the bundled light theme"
+        )],
+    );
+}
+
+#[test]
+fn a_named_dark_side_warning_serves_the_bundled_dark_theme() {
+    assert_warnings(
+        "[theme.named.paper]\ndark = \"../paper.css\"\n",
+        &[format!(
+            "theme.named.paper.dark {INVALID_LEAF}; serving the bundled dark theme"
+        )],
+    );
+}
+
+#[test]
+fn theme_roots_warnings_name_the_table_alone() {
+    assert_warnings(
+        "theme.roots = 5",
+        &["theme.roots must be a table (found INTEGER); ignoring it".to_owned()],
+    );
+    assert_warnings(
+        "[theme.roots]\nBad = \"paper\"\n",
+        &["theme.roots key is not a configured root; ignoring it".to_owned()],
+    );
+}
+
+#[test]
+fn root_assignment_warnings_name_the_root() {
+    assert_warnings(
+        "[theme.roots]\nnosuch = \"paper\"\n",
+        &["theme.roots.nosuch key is not a configured root; ignoring it".to_owned()],
+    );
+    assert_warnings(
+        "[theme.roots]\ndocs = \"nosuch\"\n",
+        &["theme.roots.docs names no theme listed under theme.named; ignoring it".to_owned()],
+    );
+    assert_warnings(
+        "[theme.roots]\ndocs = 5\n",
+        &["theme.roots.docs is not a string (found INTEGER); ignoring it".to_owned()],
+    );
 }
 
 // A glob inside the direct-commit policy lets an agent's write land unreviewed, so no configuration that authorizes

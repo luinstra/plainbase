@@ -54,6 +54,8 @@ The page links these stylesheets in order:
 4. The dark definition.
 5. `custom.css`.
 
+When a reader's choice or the current root's theme puts a named pair in effect, that pair takes the place of 3 and 4 once both of its sheets have loaded; see [Per-root themes](#per-root-themes).
+
 A selected definition completely replaces the bundled definition for that mode.
 
 Each definition must scope its rules with its mode's selector below. All four theme stylesheets load in both modes, so an unscoped `:root` rule in a light definition also applies in dark mode.
@@ -62,6 +64,27 @@ Each definition must scope its rules with its mode's selector below. All four th
 - Dark: `:where(:root[data-theme="dark"])`
 
 Advice: Copy a [bundled light definition](../frontend/src/styles/themes/light.css) or [dark definition](../frontend/src/styles/themes/dark.css) when you want to retain and adjust its private refinements.
+
+## Per-root themes
+
+A root can have its own pair of definitions. Declare each pair under `[theme.named.<name>]` with the same `light` and `dark` keys as `[theme]`, and assign a pair to a root under `[theme.roots]`:
+
+```toml
+[theme.named.paper]
+light = "paper-light.css"
+dark = "themes/paper-dark.yaml"
+
+[theme.roots]
+handbook = "paper"
+```
+
+A pair with one side set uses the bundled definition for the other mode, as `[theme]` does, not the `[theme]` selection. See [theme settings](configuration.md#themes) for theme names and startup warnings.
+
+When at least one pair is declared, the header shows a theme menu before the display mode button once the list of roots has loaded. It lists "Site theme" and each pair by name. The menu narrows to leave room for the search field and is hidden on screens narrower than 768px. A reader who picks a pair uses it on every page, and the browser keeps the choice in local storage, so it survives a reload. "Site theme" clears the choice. If the browser refuses to store it, the choice lasts until the page is reloaded. A stored choice that names no declared pair is forgotten once the list of roots has loaded.
+
+The pair in effect is the reader's choice, then the current root's pair, then the `[theme]` selection. Pages in an assigned root use its pair when the reader has made no choice. Every other page, such as review, administration or an address outside every root, uses the reader's choice or, without one, the `[theme]` selection. The current root is the one the `data-pb-root` attribute names (see [Partial overrides](#partial-overrides-with-customcss)).
+
+A cold load or reload starts with the `[theme]` selection. The app requests a reader's choice when it starts and a root's pair once the list of roots has loaded, and switches to a pair when both of its sheets have loaded, so on a cold load or reload the chosen or root's pair can apply after the page first appears. Changing pairs, by moving between roots with different pairs or by choosing from the menu, keeps the old pair on screen until both new sheets have loaded. If either sheet fails to load, the page keeps the pair it has. On an install that requires sign-in, root themes and the menu appear only after sign-in, because the list of roots is not available before it; a stored choice applies before sign-in too.
 
 ## Inputs
 
@@ -171,7 +194,7 @@ Mermaid receives each color converted to sRGB; the rest of the interface uses yo
 
 If a color in the table above or `--pb-diagram-shadow` computes to another space, such as `color(xyz-d65 ...)`, `color(srgb-linear ...)` or `color(rec2020 ...)`, the diagram does not render; Plainbase shows its source and a status message instead. The shadow color is also probed and converted to sRGB.
 
-Diagrams redraw when you switch display mode. Edits to diagram colors in `custom.css` appear after reloading the page.
+Diagrams redraw when you switch display mode and when the page changes pair, such as on entering or leaving a root with its own theme. Edits to diagram colors in `custom.css` appear after reloading the page.
 
 Advice: Write diagram colors, and any mixes that feed them, in one of the supported spaces.
 
@@ -181,17 +204,59 @@ In `DATA_DIR/custom.css`, a `:root` rule overrides inputs in both modes. For one
 
 For light, `:root:not([data-theme="dark"])` also works and wins by specificity. An equal-specificity rule in `custom.css` also wins over the app's rule.
 
-Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
+To scope rules to one root, select its name on `<html>`, for example `:root[data-pb-root="handbook"]`. The attribute names the root the current address belongs to, including that root's permalinks and discussions. On the new-page screen (`/new`) it names the root `?root=` gives, or the primary root without it. A permalink that names no root (`/p/{id}`) carries its page's root once the page has loaded. Elsewhere, such as review, administration, the discussions page at `/discussions`, an address outside every root, or a root name that does not exist, it is absent. It is set once the list of roots has loaded, and for `/p/{id}` once its page has too, so on a cold load root-scoped rules can apply after the page first appears. Diagrams redraw when it changes.
+
+Advice: If a rule against an editor class does not apply, raise its specificity. Editor classes other than `.pb-editor` are unversioned. Avoid named layers for overrides that need to beat unlayered app CSS.
 
 ## Selectors and private roles
 
-Compatibility policy: `.pb-*` classes and `data-pb-*` attributes are stable hooks. Private `--pb-*` roles, Mermaid and CodeMirror classes, and Tailwind utilities are unversioned.
+Compatibility policy: The hooks in the table below are public. Every other `.pb-*` class and `data-pb-*` attribute is internal and may change in any release, except `data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API. Private `--pb-*` roles, Mermaid and CodeMirror classes, and Tailwind utilities are unversioned.
+
+A hook is public when it marks a whole region or content object a reader can name, is present whenever that object is on screen, and lets `custom.css` do what the inputs cannot: scope rules to a region, or vary them by a content value. Each object has one public name: its class when one class marks every variant of the object, otherwise its attribute. An attribute whose value CSS can select on is listed in addition to the class, as `data-pb-callout` is.
+
+| Hook | Marks |
+| --- | --- |
+| `data-pb-root` | The `<html>` element while the address is in a root; the value is the root name. |
+| `.pb-shell` | The whole app frame. |
+| `.pb-header` | The header bar. |
+| `.pb-main` | The main content area beside the sidebar. |
+| `.pb-logo` | The logo image in the header, one for each display mode. |
+| `.pb-sidebar` | The sidebar. |
+| `.pb-search` | The search palette. |
+| `.pb-search-trigger` | The header search field that opens the search palette. |
+| `.pb-new-page` | The New button in the header. |
+| `data-pb-theme-toggle` | The display mode button in the header. |
+| `data-pb-theme-menu` | The theme menu in the header, shown when named pairs are configured. |
+| `data-pb-root-selector` | The sidebar's root picker, shown when there are two or more roots. |
+| `.pb-edit-page` | The Edit button in the header. |
+| `data-pb-root-section` | One root's section of the sidebar tree; the value is the root name. |
+| `data-pb-nav-item` | An item in the sidebar tree; the value is `page`, `folder` or `diagram`. |
+| `data-pb-status` | A page's status on its sidebar row and in folder listings; the value is the status. |
+| `.pb-breadcrumbs` | The breadcrumb trail above a page. |
+| `.pb-prose` | Rendered page content. |
+| `.pb-toc` | The page's table of contents. |
+| `.pb-docfoot` | The footer below a page. |
+| `.pb-callout` | A Markdown alert, such as a note or a warning. |
+| `data-pb-callout` | A Markdown alert's kind: `note`, `tip`, `important`, `warning` or `caution`. |
+| `.pb-callout-title` | A Markdown alert's title. |
+| `.pb-mermaid` | A rendered Mermaid diagram. |
+| `data-pb-chip-status` | The status chip in a page's metadata; the value is the status. |
+| `.pb-folder` | A generated folder landing page. |
+| `data-pb-folder-child` | An entry on a generated folder landing page; the value is `page`, `folder` or `diagram`. |
+| `.pb-editor` | The page editor. Its internal classes are unversioned. |
+| `.pb-history` | A page's history view. |
+| `.pb-diff` | A diff, in history and in review. |
+| `.pb-review` | The review queue and a review's detail view. |
+| `.pb-discussions` | The discussions list and a discussion thread. |
+| `.pb-discussion-panel` | The discussions panel on a page. |
+| `.pb-admin` | The administration page. |
+| `.pb-new-dialog` | The new-page dialog. |
 
 Advice: Prefer the public `--pb-theme-*` inputs and set them on the root. Avoid relying on a descendant-only input change to recompute derived colors.
 
 ## Loading, reloading and limits
 
-Plainbase reads `theme.light` and `theme.dark` once, at startup; restart after changing either. Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints, and scheme files are converted again, so edits appear when you reload the page.
+Plainbase reads `theme.light`, `theme.dark`, named pairs and root assignments once, at startup; restart after changing any of them. Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints, and scheme files are converted again, so edits appear when you reload the page.
 
 If Plainbase cannot read or convert a selected file, that mode serves the bundled definition. If it cannot read `custom.css`, there is no override: the sheet is empty.
 
@@ -209,17 +274,17 @@ A `custom.css` that is missing, empty or contains only those five whitespace cha
 
 For CSS files that pass these read limits, Plainbase serves the CSS as written, apart from removing one leading byte order mark; it does not validate CSS input values. For scheme files, the same leading byte order mark is removed before conversion; source text is never served as written.
 
-The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests.
+The generic layer, both definitions and `custom.css` are plain stylesheet links in the page head, after the app's own stylesheet. All four use the same link form, so a slow response from any of them can delay the interface's first appearance. Browser tests directly verify that delay for the dark definition and `custom.css`; the generic layer and light definition are not held in those tests. A named pair is not among these links: the app adds its two links after it starts, so a slow response there delays only the switch to that pair.
 
 ## Security
 
-Theme CSS is privileged and public. Anyone who can write `DATA_DIR` controls the interface, and anyone who can reach the server can read the theme endpoints, even before signing in.
+Theme CSS is privileged and public. Anyone who can write `DATA_DIR` controls the interface, and anyone who can reach the server can read the theme endpoints, including each named pair's, even before signing in.
 
 Advice: Never put secrets in theme files.
 
 Theme stylesheets run under the page's Content Security Policy. Fonts must come from Plainbase itself: remote and `data:` font URLs are blocked, as is `@import` of a remote stylesheet. Images referenced from CSS follow the page's image policy, which allows same-origin, `data:` and `https:` URLs.
 
-`/_plainbase/` serves only the three fixed stylesheets: `theme-light.css`, `theme-dark.css` and `custom.css`. Every other path inside that namespace returns 404.
+`/_plainbase/` serves only the three fixed stylesheets, `theme-light.css`, `theme-dark.css` and `custom.css`, plus `theme-<name>-light.css` and `theme-<name>-dark.css` for each pair declared under [`theme.named`](configuration.md#themes). Every other path inside that namespace returns 404, including one that names an undeclared pair.
 
 Converted scheme CSS contains only the selected mode's selector and 18 declarations with six-digit hex colors. Names, authors, descriptions, slugs, comments and other source text never reach the converted stylesheet.
 
@@ -227,7 +292,7 @@ When `DATA_DIR` is inside a content root, its whole subtree, including `DATA_DIR
 
 A content root or `CONTENT_DIR` at `DATA_DIR/themes`, in any letter case, refuses to start; `plainbase root add` refuses it too. Other root locations inside `DATA_DIR` remain warning-only. A theme selection reaches only files directly in `DATA_DIR` or directly in `DATA_DIR/themes`.
 
-URLs in a selected definition or `custom.css` resolve against the stylesheet's address under `/_plainbase/`. A relative `url()` that stays inside that namespace returns 404 unless it names one of the three stylesheets. A reference that leaves the namespace, with `../` or a leading `/`, is an ordinary request to the rest of the site.
+URLs in a selected definition or `custom.css` resolve against the stylesheet's address under `/_plainbase/`. A relative `url()` that stays inside that namespace returns 404 unless it names one of those stylesheets. A reference that leaves the namespace, with `../` or a leading `/`, is an ordinary request to the rest of the site.
 
 Advice: Use `https:` or `data:` URLs for CSS images.
 
@@ -323,4 +388,6 @@ Architecture policy: The GPL Tinted builder stays in offline tooling outside the
 
 ## Compatibility
 
-Compatibility policy: The public `--pb-theme-*` inputs and stable `.pb-*` and `data-pb-*` hooks form the version 1 contract. Renaming, removing or repurposing an input or stable hook requires a documented versioned migration.
+Compatibility policy: The public `--pb-theme-*` inputs and the hooks listed in [Selectors and private roles](#selectors-and-private-roles) form the version 1 contract. Renaming, removing or repurposing an input or a listed hook requires a documented versioned migration.
+
+Amended 2026-12-14: version 1 first covered every `.pb-*` class and `data-pb-*` attribute. It now covers only the listed hooks. No hook was renamed or removed. Unlisted hooks are internal and may change in any release, except `data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API; move rules that target other unlisted hooks to a listed hook.

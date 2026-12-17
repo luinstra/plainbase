@@ -7,6 +7,7 @@ use arc_swap::ArcSwapOption;
 use plainbase_domain::page::PageIndex;
 use plainbase_domain::root::{RootAvailability, RootRegistry, Snapshot};
 use plainbase_domain::service::{CurrentIndex, IndexBuilder, TreeBuilder};
+use plainbase_domain::theming::ThemeCatalog;
 use plainbase_protocol::rest::{RootTreeDto, TreeNodeDto, TreeResponse};
 
 /// Memoizes the encoded navigation tree for a pair of published snapshots.
@@ -15,6 +16,7 @@ pub struct TreeJsonCache {
     registry: Arc<RootRegistry>,
     availability: Arc<RootAvailability>,
     public: bool,
+    themes: ThemeCatalog,
     memo: ArcSwapOption<Entry>,
 }
 
@@ -43,8 +45,14 @@ impl TreeJsonCache {
             registry,
             availability,
             public,
+            themes: ThemeCatalog::default(),
             memo: ArcSwapOption::empty(),
         }
+    }
+
+    /// The catalog is fixed at boot, so the memo needs no key for it.
+    pub fn with_themes(self, themes: ThemeCatalog) -> Self {
+        Self { themes, ..self }
     }
 
     /// Returns the tree JSON for the current snapshots. The initial index gives each configured root
@@ -89,6 +97,12 @@ impl TreeJsonCache {
                     primary: self.registry.is_primary(root),
                     tree: TreeNodeDto::Folder((&tree).into()),
                     discussions_enabled: root.discussions_enabled,
+                    theme: self
+                        .themes
+                        .roots
+                        .iter()
+                        .find(|(name, _)| *name == root.name)
+                        .map(|(_, theme)| theme.value().to_owned()),
                 }
             })
             .collect();
@@ -96,6 +110,12 @@ impl TreeJsonCache {
         let json: Arc<str> = serde_json::to_string(&TreeResponse {
             roots,
             public: self.public,
+            themes: self
+                .themes
+                .names
+                .iter()
+                .map(|name| name.value().to_owned())
+                .collect(),
         })?
         .into();
         self.memo.store(Some(Arc::new(Entry {
@@ -114,6 +134,7 @@ mod tests {
     use plainbase_domain::content::{ContentFolder, TreePath};
     use plainbase_domain::page::RootSection;
     use plainbase_domain::root::{HistoryMode, Root, RootBackend, RootName, UnavailableCause};
+    use plainbase_domain::theming::ThemeName;
     use serde_json::Value;
 
     use super::*;
@@ -135,6 +156,7 @@ mod tests {
             registry: Arc::new(registry),
             availability: Arc::new(RootAvailability::new(Arc::new(SystemClock))),
             public: false,
+            themes: ThemeCatalog::default(),
             memo: ArcSwapOption::empty(),
         }
     }
@@ -222,6 +244,7 @@ mod tests {
             registry: Arc::new(registry),
             availability,
             public: false,
+            themes: ThemeCatalog::default(),
             memo: ArcSwapOption::empty(),
         };
 
@@ -282,5 +305,37 @@ mod tests {
                 r#"{"type":"folder","name":"","title":null,"description":null,"path":"","url":"/docs","page_count":0,"children":[]}}]}"#,
             )
         );
+    }
+
+    #[test]
+    fn the_catalog_lists_pairs_in_config_order_and_the_assigned_root_theme() {
+        let name = |raw| ThemeName::of(raw).unwrap();
+        let extra = root(RootName::require("zeta").unwrap(), false);
+        let mut docs = root(RootName::PRIMARY, true);
+        docs.discussions_enabled = false;
+        let registry = RootRegistry::of(vec![extra, docs]).unwrap();
+        let cache = cache(Arc::new(ArcSwap::from(PageIndex::empty())), registry).with_themes(
+            ThemeCatalog {
+                names: vec![name("sepia"), name("ink")],
+                roots: vec![(RootName::PRIMARY, name("ink"))],
+            },
+        );
+
+        let tree: Value = serde_json::from_str(&cache.current().unwrap()).unwrap();
+        let keys = |value: &Value| {
+            let keys = value.as_object().unwrap().keys().map(String::as_str);
+            keys.collect::<Vec<_>>().join(" ")
+        };
+        assert_eq!(keys(&tree), "roots themes");
+        assert_eq!(tree["themes"], Value::from(vec!["sepia", "ink"]));
+        assert_eq!(
+            keys(&tree["roots"][0]),
+            "root available editable primary tree"
+        );
+        assert_eq!(
+            keys(&tree["roots"][1]),
+            "root available editable primary tree discussionsEnabled theme"
+        );
+        assert_eq!(tree["roots"][1]["theme"], "ink");
     }
 }

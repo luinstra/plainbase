@@ -98,8 +98,7 @@ export function QueryErrorView({ error, children }: { error: unknown; children?:
  *
  * It must not read as "empty" and it must not read as "broken". The content still exists, it is
  * coming back, and nothing the reader can do here fixes it: the remedy is an operator's (restore
- * the path, restart), so the copy names the condition and stops. `data-pb-root-unavailable` is the
- * stable selector.
+ * the path, restart), so the copy names the condition and stops.
  */
 export function RootUnavailableView({ root, label, detail }: { root?: string; label?: string; detail?: string }) {
   return (

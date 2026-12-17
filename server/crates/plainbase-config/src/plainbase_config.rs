@@ -211,6 +211,8 @@ mod tests {
             config.theme,
             ThemeConfig {
                 selection: plainbase_domain::theming::ThemeSelection::BUNDLED,
+                named: vec![],
+                roots: vec![],
                 rejections: vec![]
             }
         );

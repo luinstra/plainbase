@@ -658,6 +658,40 @@ describe("renderMermaidBlocks", () => {
     }
   });
 
+  it("redraws diagrams when the current root changes", async () => {
+    const fake = fakeMermaid();
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const { setThemeRoot } = await import("../theme");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      await waitForDiagrams(container, 1);
+      setThemeRoot("extra");
+      await waitFor(() => expect(fake.render).toHaveBeenCalledTimes(2));
+    } finally {
+      cleanup();
+      document.documentElement.removeAttribute("data-pb-root");
+    }
+  });
+
+  it("does not redraw diagrams when the same root is set again", async () => {
+    const fake = fakeMermaid();
+    const { renderMermaidBlocks } = await loadHelper(fake);
+    const { setThemeRoot } = await import("../theme");
+    setThemeRoot("extra");
+    const container = diagramContainer(["flowchart LR\nA --> B"]);
+    const cleanup = renderMermaidBlocks(container);
+    try {
+      await waitForDiagrams(container, 1);
+      setThemeRoot("extra");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(fake.render).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      document.documentElement.removeAttribute("data-pb-root");
+    }
+  });
+
   it("removes the sampling probe and scratch when conversion fails and keeps the source readable", async () => {
     const fake = fakeMermaid();
     const convert = vi.fn((color: string) => {

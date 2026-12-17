@@ -12,20 +12,24 @@ use plainbase_config::{AuthMode, PlainbaseConfig};
 use plainbase_domain::{
     compat::SystemClock,
     root::{RootName, ServerTopLevel},
+    theming::{ThemeName, ThemeSelection},
 };
+use plainbase_fs::LocalThemeStylesheets;
 use plainbase_http::mcp::MCP_PATH;
-use plainbase_http::routes::{EmbeddedFrontend, FrontendBundle, SpaTopLevel};
+use plainbase_http::routes::{
+    EmbeddedFrontend, FrontendBundle, SpaTopLevel, embedded_theme_builtins,
+};
 use plainbase_http::{
     HttpAdmission, HttpModule, READ_TIMEOUT, mounted_top_level_segments, plainbase_module,
 };
 use regex::Regex;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use support::mcp::McpDiscussionFixture;
 use support::rest::{
-    BoxError, NativeRestOptions, RestHarness, TestRouteOptions, with_rest_services,
+    BoxError, NativeRestOptions, RestHarness, TestRouteOptions, rest_test, with_rest_services,
 };
 use support::rest_module::{assert_shell_cache_policy, bundle_top_level, rest_module_client};
 use support::rest_multiroot::finish_rest_fixture;
@@ -294,6 +298,42 @@ fn the_tree_carries_public_true_only_in_public_mode() -> Result<(), BoxError> {
             assert!(!tree.contains_key("public"), "{tree:?}");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn the_tree_carries_the_configured_theme_pairs_and_the_root_assignment() -> Result<(), BoxError> {
+    let ink = ThemeName::of("ink").ok_or("invalid theme fixture name")?;
+    let themes = LocalThemeStylesheets::new(
+        "/unused".into(),
+        ThemeSelection::BUNDLED,
+        embedded_theme_builtins(&EmbeddedFrontend::embedded())?,
+    )
+    .with_named(
+        vec![(ink.clone(), ThemeSelection::BUNDLED)],
+        vec![(RootName::PRIMARY, ink)],
+    );
+    let content = tempfile::tempdir()?;
+    let tree = rest_test(
+        content.path(),
+        |_| Ok(()),
+        TestRouteOptions {
+            themes: Some(Arc::new(themes)),
+            ..TestRouteOptions::default()
+        },
+        rest_module_client,
+        async |router, _| {
+            let response = router
+                .oneshot(Request::get("/api/v1/tree").body(Body::empty())?)
+                .await?;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await?;
+            Ok(serde_json::from_slice::<Value>(&bytes)?)
+        },
+    )?;
+    content.close()?;
+    assert_eq!(tree["themes"], json!(["ink"]), "{tree}");
+    assert_eq!(tree["roots"][0]["theme"], "ink", "{tree}");
     Ok(())
 }
 

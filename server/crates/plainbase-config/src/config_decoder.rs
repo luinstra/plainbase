@@ -12,7 +12,7 @@ use plainbase_domain::{
     page::PageId,
     root::{HistoryMode, ReservedSegments, Root, RootBackend, RootName},
     service::{CommitGlob, CommitGlobError},
-    theming::{ThemeLeaf, ThemeSelection},
+    theming::{ThemeLeaf, ThemeName, ThemeSelection},
 };
 use plainbase_fs::{GlobError, IgnoreGlob, literal_prefix};
 
@@ -114,15 +114,18 @@ impl ConfigDecoder {
             git: build_git(&mut inputs, git_enabled)?,
             auth: build_auth(&mut inputs, insecure_http, &roots, public)?,
             public,
+            theme: parse_theme(&mut inputs, roots.list())?,
             roots: Arc::new(roots),
-            theme: parse_theme(&mut inputs)?,
         };
         let provenance = inputs.provenance(&config, sources)?;
         Ok(DecodedConfiguration { config, provenance })
     }
 }
 
-fn parse_theme(inputs: &mut DecoderInputs<'_>) -> Result<ThemeConfig, DecoderInputError> {
+fn parse_theme(
+    inputs: &mut DecoderInputs<'_>,
+    roots: &[Root],
+) -> Result<ThemeConfig, DecoderInputError> {
     let mut config = ThemeConfig::default();
     if !inputs.theme_present(Setting::Theme)? {
         return Ok(config);
@@ -133,21 +136,39 @@ fn parse_theme(inputs: &mut DecoderInputs<'_>) -> Result<ThemeConfig, DecoderInp
         .file()
         .node(key)
         .ok_or(DecoderInputError::RequiredValue)?;
-    if !matches!(parent.value(), TomlValue::Table(_)) {
-        config.rejections.push(ThemeKeyRejection {
-            key: key.to_owned(),
-            reason: ThemeRejectionReason::NotABlock,
-            value_type: Some(file_type(parent.value()).to_owned()),
-        });
+    let Some(table) = theme_block(key, parent, &mut config.rejections) else {
         return Ok(config);
-    }
+    };
 
     // Diagnostics follow light then dark even when the file declares dark first.
     config.selection = ThemeSelection {
         light: theme_leaf(inputs, Setting::ThemeLight, &mut config.rejections)?,
         dark: theme_leaf(inputs, Setting::ThemeDark, &mut config.rejections)?,
     };
+    if let Some(named) = table.get("named") {
+        config.named = named_themes(named, &mut config.rejections);
+    }
+    if let Some(assigned) = table.get("roots") {
+        config.roots = root_themes(assigned, &config.named, roots, &mut config.rejections);
+    }
     Ok(config)
+}
+
+/// The table `node` holds, or `None` after recording that it holds another type.
+fn theme_block<'t>(
+    key: &str,
+    node: &'t TomlNode,
+    rejections: &mut Vec<ThemeKeyRejection>,
+) -> Option<&'t TomlTable> {
+    if let TomlValue::Table(table) = node.value() {
+        return Some(table);
+    }
+    rejections.push(ThemeKeyRejection {
+        key: key.to_owned(),
+        reason: ThemeRejectionReason::NotABlock,
+        value_type: Some(file_type(node.value()).to_owned()),
+    });
+    None
 }
 
 fn theme_leaf(
@@ -164,6 +185,15 @@ fn theme_leaf(
         .node(key)
         .ok_or(DecoderInputError::RequiredValue)?
         .value();
+    Ok(checked_leaf(key, value, rejections))
+}
+
+/// The leaf `value` selects, or `None` after recording why it selects none.
+fn checked_leaf(
+    key: &str,
+    value: &TomlValue,
+    rejections: &mut Vec<ThemeKeyRejection>,
+) -> Option<ThemeLeaf> {
     let (reason, value_type) = match value {
         // Blank counts U+001C to U+001F as whitespace and U+0085 not, unlike `str::trim`.
         TomlValue::String(raw) if compat::is_blank(raw) => (ThemeRejectionReason::Blank, None),
@@ -173,7 +203,7 @@ fn theme_leaf(
         }
         TomlValue::String(raw) => {
             if let Some(leaf) = ThemeLeaf::of(raw) {
-                return Ok(Some(leaf));
+                return Some(leaf);
             }
             (ThemeRejectionReason::NotALeaf, None)
         }
@@ -187,7 +217,92 @@ fn theme_leaf(
         reason,
         value_type,
     });
-    Ok(None)
+    None
+}
+
+/// The pairs under `theme.named` in config order. Unknown keys in a pair are ignored, as in `[theme]`.
+fn named_themes(
+    node: &TomlNode,
+    rejections: &mut Vec<ThemeKeyRejection>,
+) -> Vec<(ThemeName, ThemeSelection)> {
+    let Some(table) = theme_block("theme.named", node, rejections) else {
+        return Vec::new();
+    };
+    let mut named = Vec::new();
+    for (raw, node) in table.iter() {
+        let Some(name) = ThemeName::of(raw) else {
+            // A quoted key can hold any text, so only a reserved word is named in the warning.
+            let key = if ThemeName::RESERVED.contains(&raw) {
+                format!("theme.named.{raw}")
+            } else {
+                "theme.named".to_owned()
+            };
+            rejections.push(ThemeKeyRejection {
+                key,
+                reason: ThemeRejectionReason::NotAName,
+                value_type: None,
+            });
+            continue;
+        };
+        let key = format!("theme.named.{raw}");
+        let Some(pair) = theme_block(&key, node, rejections) else {
+            continue;
+        };
+        let mut side = |mode: &str| {
+            pair.get(mode)
+                .and_then(|node| checked_leaf(&format!("{key}.{mode}"), node.value(), rejections))
+        };
+        let selection = ThemeSelection {
+            light: side("light"),
+            dark: side("dark"),
+        };
+        named.push((name, selection));
+    }
+    named
+}
+
+/// The `theme.roots` assignments in config order that name a configured root and a listed pair.
+fn root_themes(
+    node: &TomlNode,
+    named: &[(ThemeName, ThemeSelection)],
+    roots: &[Root],
+    rejections: &mut Vec<ThemeKeyRejection>,
+) -> Vec<(RootName, ThemeName)> {
+    let Some(table) = theme_block("theme.roots", node, rejections) else {
+        return Vec::new();
+    };
+    let mut assigned = Vec::new();
+    for (raw, node) in table.iter() {
+        let root = RootName::of(raw);
+        // A quoted key can hold any text, so only a root-name-shaped key is named in the warning.
+        let key = root.as_ref().map_or_else(
+            || "theme.roots".to_owned(),
+            |root| format!("theme.roots.{root}"),
+        );
+        let configured = root.filter(|root| roots.iter().any(|known| &known.name == root));
+        let (reason, value_type) = match (configured, node.value()) {
+            (None, _) => (ThemeRejectionReason::UnknownRoot, None),
+            (Some(root), TomlValue::String(theme)) => {
+                match named.iter().find(|(name, _)| name.value() == theme) {
+                    Some((name, _)) => {
+                        assigned.push((root, name.clone()));
+                        continue;
+                    }
+                    None => (ThemeRejectionReason::UnknownTheme, None),
+                }
+            }
+            (Some(_), value) => (
+                ThemeRejectionReason::NotAString,
+                Some(file_type(value).to_owned()),
+            ),
+        };
+        rejections.push(ThemeKeyRejection {
+            key,
+            reason,
+            value_type,
+        });
+    }
+    assigned
 }
 
 fn content_dir_source(env_value: Option<&str>, file_value: Option<&str>) -> ConfigSource {
@@ -2851,7 +2966,7 @@ auth.mcpAllowedOrigins = []";
         let tree = parse(toml).unwrap();
         let env = IndexMap::new();
         let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
-        parse_theme(&mut inputs).unwrap()
+        parse_theme(&mut inputs, &[]).unwrap()
     }
 
     #[test]
@@ -2992,7 +3107,8 @@ theme.dark = "themes/night.yml""#,
             let tree = parse(&toml).unwrap_or_else(|error| panic!("{id}: {error}"));
             let env = IndexMap::new();
             let mut inputs = DecoderInputs::new(&env, &tree, Path::new("/invocation"));
-            let config = parse_theme(&mut inputs).unwrap_or_else(|error| panic!("{id}: {error}"));
+            let config =
+                parse_theme(&mut inputs, &[]).unwrap_or_else(|error| panic!("{id}: {error}"));
             assert_eq!(
                 (
                     config.selection.light.as_ref().map(ThemeLeaf::value),

@@ -33,10 +33,10 @@ import { RootSelector } from "./RootSelector";
  *
  * ONE `<aside>` and one visible root section however many roots are configured: a themed selector
  * switches the section when multiple roots exist. The aside remains one resizable slice of the Shell's
- * flex row, so additional roots never squeeze `<main>` off the screen. `.pb-sidebar`,
- * `data-pb-sidebar` and `data-pb-root-section` are stable selectors (public customization API).
+ * flex row, so additional roots never squeeze `<main>` off the screen. `.pb-sidebar` and
+ * `data-pb-root-section` are public hooks, see docs/theming.md.
  * `data-pb-root-label` moved to `RootSelector.tsx`; it marks listbox options only while the menu is
- * open, so customization CSS must not expect a persistent sidebar label node.
+ * open, so custom CSS must not expect a persistent sidebar label node.
  *
  * The selector appears only with 2+ roots: with the single root every legacy install has, a control
  * containing an internal root name is noise. A root that is not SERVING gets the outage notice
@@ -250,8 +250,8 @@ function RootUnavailableNotice({ entry }: { entry: RootTree }) {
 }
 
 /**
- * Presentational tree nav — one root's rows. The `data-pb-*` attributes are stable selectors
- * (public customization API) — guarded by the snapshot test.
+ * Presentational tree nav: one root's rows. `data-pb-nav-item` and `data-pb-status` are public
+ * hooks, see docs/theming.md.
  *
  * [tree] is the root FOLDER, [root] its NAME. Two parameters, two names: a page row's permalink is
  * built from the root name (the tree node carries none of its own), and one identifier called `root`
@@ -503,8 +503,8 @@ function PageItem({ page, root, currentPathname }: { page: TreePage; root: strin
 
 /**
  * A leaf nav link. `href` is usually the page's own url, but the root landing passes the folder
- * url so a folder's index/README has exactly one path. `data-pb-status` stays a
- * stable selector for status-aware customization.
+ * url so a folder's index/README has exactly one path. `data-pb-status` is a public hook for
+ * status-aware custom CSS, see docs/theming.md.
  */
 function PageRow({
   href,

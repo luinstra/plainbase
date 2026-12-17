@@ -82,6 +82,8 @@ export interface RootTree {
    */
   primary: boolean;
   tree: TreeFolder;
+  /** The name of the theme pair the configuration assigns to this root; omitted when it assigns none. */
+  theme?: string;
 }
 
 /** One entry per CONFIGURED root, in the server's registry (D7) order. */
@@ -89,6 +91,8 @@ export interface TreeResponse {
   roots: RootTree[];
   /** True on a public read-only install; the server omits it otherwise. */
   public?: boolean;
+  /** The configured theme pair names in config order; omitted when none is configured. */
+  themes?: string[];
 }
 
 // Discussion read DTOs (discussion_dtos.rs and plainbase-guard's discussion_read_projection.rs). These are

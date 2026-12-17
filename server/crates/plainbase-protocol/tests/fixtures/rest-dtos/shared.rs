@@ -19,6 +19,7 @@ fn warning() -> WriteWarning {
 pub fn tree_response() -> TreeResponse {
     TreeResponse {
         public: false,
+        themes: Vec::new(),
         roots: vec![RootTreeDto::new(
             "docs".into(),
             true,

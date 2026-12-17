@@ -2,8 +2,7 @@
  * App stylesheet. Every color below references a semantic var(--pb-*) from
  * the linked theme definitions, which may be selected from DATA_DIR.
  *
- * Stable selectors (.pb-* / data-pb-*) are a public customization API: user CSS targets
- * them, so renames are breaking changes. Guarded by the sidebar/prose snapshot tests.
+ * The public hooks user CSS may target are listed in docs/theming.md.
  */
 
 @import "tailwindcss";
@@ -108,7 +107,7 @@ body {
   .pb-header-actions { gap: 0.5rem; }
 }
 
-/* ---- sidebar tree (.pb-sidebar, .pb-folder-caret, .pb-root-selector-caret are stable selectors) --- */
+/* ---- sidebar tree (.pb-sidebar is a public hook, see docs/theming.md) --- */
 
 /* Sidebar disclosure caret. Drawn with borders on ::before; rotation is driven by the
    toggle button's aria-expanded (the React tree's single open/closed signal). */
@@ -172,7 +171,7 @@ body {
 .pb-sidebar [data-pb-nav-item="folder"] > div > a[aria-current="page"] { font-weight: 700; }
 .pb-sidebar [aria-current="page"] .pb-nav-page-icon { color: var(--pb-accent); }
 
-/* ---- prose (.pb-prose is a stable selector; markup comes from the server renderer) ---- */
+/* ---- prose (.pb-prose is a public hook, see docs/theming.md; markup comes from the server renderer) ---- */
 
 /* Discussions are separate from page prose: server comment fragments get only these
    presentation rules, never heading anchors, syntax traversal, or page TOC behavior. */
@@ -404,7 +403,7 @@ body {
   color: var(--pb-text-muted);
 }
 
-/* Markdown alerts and GFM task items. The server owns the AST and emits these stable hooks; the
+/* Markdown alerts and GFM task items. The server owns the AST and emits this markup; the
  * controls remain display-only so Markdown stays the source of truth. */
 .pb-prose .pb-callout {
   min-width: 0;
@@ -674,7 +673,7 @@ body {
   }
 }
 
-/* ---- search palette (.pb-search is a stable selector; data-pb-search-* are public hooks) ---- */
+/* ---- search palette (.pb-search is a public hook, see docs/theming.md) ---- */
 .pb-search mark {
   background: transparent;
   color: var(--pb-accent);
@@ -725,8 +724,7 @@ body {
 
 /* ---- generated folder listing (folders → cards, pages → list) ----------------------------------
  * Ported from the design reference (reference/plainbase.css:261-290) onto the live semantic tier.
- * `.pb-folder`, `.pb-folder-children`, `.pb-folder-card`, `.pb-page-row`, `.pb-listing-label` and
- * the `data-pb-folder*` / `data-pb-status` hooks are a public customization API — never rename. */
+ * `.pb-folder`, `data-pb-folder-child` and `data-pb-status` are public hooks, see docs/theming.md. */
 .pb-folder-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .pb-folder-header h1 { overflow-wrap: anywhere; }
 .pb-folder-counts { margin-top: 0.5rem; font-size: 13px; color: var(--pb-text-faint); }
@@ -910,9 +908,8 @@ body {
 /* ---- doc reading metadata rail + footer (chunk-4) -----------------------------------------------
  * Ported from the design reference (reference/plainbase.css:206-237) onto the live semantic tier.
  * The shipped Rail is the de-chromed handoff default (reference:257-259) — no card border/background,
- * the head loses its bottom rule. `.pb-rail`, `.pb-rail-card`, `.pb-meta-*`, `.pb-chip`, `.pb-avatar`,
- * `.pb-tag`, `.pb-docfoot` and the `data-pb-rail*` / `data-pb-chip-status` hooks are a public
- * customization API — never rename. The Rail is app chrome and never lives inside `.pb-prose`. */
+ * the head loses its bottom rule. `.pb-docfoot` and `data-pb-chip-status` are public hooks, see
+ * docs/theming.md. The Rail is app chrome and never lives inside `.pb-prose`. */
 .pb-reading-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2rem; }
 .pb-reading-column { max-width: 72ch; }
 .pb-reading-rail { min-width: 0; }
@@ -1044,7 +1041,7 @@ body {
 /* ---- edit-mode metadata form (chunk C2) --------------------------------------------------------
  * The `?mode=edit` rail twin of the read-only Rail: it reuses the `.pb-rail*`/`.pb-meta*`/`.pb-chip`/
  * `.pb-tag` structure and adds ONLY the minimal edit-control rules below (tokens only). `data-pb-meta-form`
- * and the `data-pb-field-*` hooks are stable selectors for the edit surface (distinct from the read Rail's
+ * and the `data-pb-field-*` attributes mark the edit surface (distinct from the read Rail's
  * `data-pb-rail-meta`). */
 .pb-meta-input {
   font-family: var(--font-mono);
@@ -1167,7 +1164,7 @@ body {
   color: var(--pb-link-hover);
 }
 
-/* ---- editor (W6: .pb-editor / data-pb-* are stable selectors + the public customization API) -------- */
+/* ---- editor (.pb-editor is a public hook, see docs/theming.md) -------- */
 
 .pb-codemirror {
   background: var(--pb-surface);
@@ -1197,7 +1194,7 @@ body {
   color: var(--pb-warning);
 }
 
-/* ---- history (W7: .pb-history / .pb-diff / data-pb-* are stable selectors; token-only) -------------- */
+/* ---- history (.pb-history and .pb-diff are public hooks, see docs/theming.md; token-only) -------------- */
 
 .pb-history-back {
   display: inline-block;
@@ -1309,7 +1306,7 @@ body {
   overflow-wrap: anywhere;
 }
 
-/* ---- review queue + detail (P4: .pb-review* / data-pb-review-* are stable selectors; token-only) ----- */
+/* ---- review queue + detail (.pb-review is a public hook, see docs/theming.md; token-only) ----- */
 
 .pb-review-title {
   margin-bottom: 16px;

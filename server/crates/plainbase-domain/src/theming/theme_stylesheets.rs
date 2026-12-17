@@ -1,6 +1,14 @@
 //! The port that reads theme definitions and the fixed override stylesheet.
 
-use super::{ThemeBuiltins, ThemeMode};
+use super::{ThemeBuiltins, ThemeMode, ThemeName};
+use crate::root::RootName;
+
+/// The configured named pairs: their names in config order, and each root's assigned pair.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ThemeCatalog {
+    pub names: Vec<ThemeName>,
+    pub roots: Vec<(RootName, ThemeName)>,
+}
 
 /// Blocking reads of complete theme definitions and the possibly empty fixed override.
 pub trait ThemeStylesheets: Send + Sync {
@@ -8,6 +16,15 @@ pub trait ThemeStylesheets: Send + Sync {
 
     /// `override` is a reserved word in Rust, hence the raw identifier.
     fn r#override(&self) -> Vec<u8>;
+
+    fn catalog(&self) -> ThemeCatalog {
+        ThemeCatalog::default()
+    }
+
+    /// A named pair's complete definition for `mode`, or `None` when the name is not in the catalog.
+    fn named(&self, _name: &ThemeName, _mode: ThemeMode) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// Bundled-only, filesystem-free construction that never reads the process working directory.

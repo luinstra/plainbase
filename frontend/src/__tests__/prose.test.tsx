@@ -19,7 +19,7 @@ vi.mock("mermaid", () => ({ default: mermaidMock }));
 vi.mock("../lib/mermaidColor", () => ({ toMermaidColor: (color: string) => color }));
 
 /**
- * `.pb-prose` stable-selector + presentation-enhancement checks. The HTML is what the
+ * `.pb-prose` markup + presentation-enhancement checks. The HTML is what the
  * server renderer emits: heading ids, rewritten hrefs, and the `data-pb-link-error`
  * broken-link marker (pulldown_renderer.rs); the SPA only decorates. `Prose` now reads the
  * router hash (deep-link hook), so the tests mount it under a minimal memory router.

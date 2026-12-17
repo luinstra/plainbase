@@ -9,8 +9,7 @@ import { languageForPath, MAX_DIFF_RENDER_CHARS, parseUnifiedDiff, type DiffLine
  * re-render can't re-run the parse/highlight pass.
  *
  * [tooLargeLabel] customizes the cap notice: History passes the from→to shas, the review detail has none and
- * omits it (the generic message). The `data-pb-diff*` selectors are a public/stable API — guarded by
- * history.test.tsx and the review tests.
+ * omits it (the generic message). `.pb-diff` is a public hook, see docs/theming.md.
  */
 export function DiffView({ unifiedDiff, path, tooLargeLabel }: { unifiedDiff: string; path: string; tooLargeLabel?: string }) {
   // The size-cap lives INSIDE the memo so the hook is called UNCONDITIONALLY (Rules of Hooks): a `DiffView`

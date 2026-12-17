@@ -33,7 +33,7 @@ import { useFormEntry } from "./lib/useFormEntry";
  *
  *   /          → anonymous builtin and proxy stay at IndexHome; eligible loaded sessions follow the server-issued primary url
  *   /$         → canonical root-qualified page route; the splat is the by-path key. `?mode=edit` requests the
- *                editor, `?mode=history` is the W7 history seam; absent = the clean read view.
+ *                editor, `?mode=history` the page's history (except on a public install); absent = the clean read view.
  *   /new       → new-page creation (no path exists pre-create — the server mints it)
  *   /p/$       → permalink route, BOTH forms: the rooted `/p/{root}/{id}` the server emits
  *                and the bare `/p/{id}` it still serves. Winners never reach it (the server
@@ -43,7 +43,7 @@ import { useFormEntry } from "./lib/useFormEntry";
  *   anything else → 404 view (the server's static fallback returns the shell)
  *
  * /admin, /review and /discussions render the 404 view on a public install (tree `public: true`), whose server
- * does not serve their APIs.
+ * does not serve their APIs. For the same reason `?mode=history` renders the page's read view there.
  */
 export interface RouterContext {
   queryClient: QueryClient;
@@ -138,7 +138,11 @@ function DocsSplat() {
   if (editAllowed) return <EditorPage path={path} property={property} />;
   if (editPath && editAllowed === null) return <PagePending />;
   if (landing?.tree.url) return <FolderLanding url={landing.tree.url} />;
-  if (mode === "history" && path) return <History path={path} />;
+  if (mode === "history" && path) {
+    // Fails closed, unlike ClosedOnPublicInstall, because falling back to the page's read view is safe.
+    if (!tree.data && !tree.isFetched) return <PagePending />;
+    if (tree.data && !tree.data.public) return <History path={path} />;
+  }
   return <DocsPage path={path} />;
 }
 

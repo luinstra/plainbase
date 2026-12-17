@@ -32,6 +32,9 @@ pub struct TreeResponse {
     /// True on a public read-only install, so the client can close screens whose APIs are not served.
     #[serde(skip_serializing_if = "is_false")]
     pub public: bool,
+    /// The configured theme pair names, in config order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<String>,
 }
 
 /// An unavailable root remains listed with an empty subtree so clients distinguish it from an unknown root.
@@ -51,6 +54,9 @@ pub struct RootTreeDto {
     /// False hides discussion UI; true grants no permission and does not make unsupported roots eligible.
     #[serde(rename = "discussionsEnabled", skip_serializing_if = "is_true")]
     pub discussions_enabled: bool,
+    /// The name of the theme pair the configuration assigns to this root.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -77,6 +83,7 @@ impl RootTreeDto {
             primary,
             tree,
             discussions_enabled: true,
+            theme: None,
         }
     }
 }

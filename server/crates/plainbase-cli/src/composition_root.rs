@@ -1268,11 +1268,14 @@ pub fn create_rest_module<'a>(
         );
         let transport = transport_settings(config);
         let builtins = embedded_theme_builtins(&frontend)?;
-        let themes = Arc::new(LocalThemeStylesheets::new(
-            config.data_dir.clone(),
-            config.theme.selection.clone(),
-            builtins,
-        ));
+        let themes = Arc::new(
+            LocalThemeStylesheets::new(
+                config.data_dir.clone(),
+                config.theme.selection.clone(),
+                builtins,
+            )
+            .with_named(config.theme.named.clone(), config.theme.roots.clone()),
+        );
         Ok(build_guarded_application(
             &serving, security, transport, themes,
         ))

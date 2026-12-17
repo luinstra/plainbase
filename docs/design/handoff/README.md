@@ -13,7 +13,7 @@ It is **repo-aware**: it maps each decision onto the existing frontend
 The HTML files in this bundle are **design references** — hi-fidelity prototypes
 showing intended look and behavior. **Do not ship the HTML.** Recreate the designs
 in the real frontend (React + the existing Tailwind v4 + `--pb-*` token system),
-reusing the established `.pb-*` stable selectors and component structure.
+reusing the established `.pb-*` selectors and component structure.
 
 Fidelity: **hi-fi.** Colors, type, spacing, and interactions are final. Match them.
 
