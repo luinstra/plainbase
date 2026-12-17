@@ -60,8 +60,10 @@ Scope: **desktop** (1280 px and up). Mobile is explicitly out of scope for this 
 
 Color literals and primitive palette tokens belong only in the bundled definitions,
 [`light.css`](../../../frontend/src/styles/themes/light.css) and
-[`dark.css`](../../../frontend/src/styles/themes/dark.css). Components and app styles consume semantic
-tokens; the generic definition also stays free of literals and primitives. The
+[`dark.css`](../../../frontend/src/styles/themes/dark.css), except that the
+[shipped theme pairs](../../../server/crates/plainbase-domain/src/theming/shipped) set their public inputs
+as color literals. Components and app styles consume semantic tokens; the generic definition also stays
+free of literals and primitives. The
 [token-discipline tests](../../../frontend/src/__tests__/token-discipline.test.ts) enforce these boundaries
 through `mise run frontend:test`. Exact implementation (new steps vs. `color-mix`) is the chunk's
 call; the **targets** below are what must hold. See [theming](../../theming.md) for the current token contract.
@@ -102,8 +104,7 @@ warming the gray ramp, and dark keeps today's tones.
 ### 1. Shell and header (`Shell.tsx`)
 - Header (h 56): wordmark left; a **wide search field** (about 480 px, centered) that
   opens the palette, with the `⌘K` hint inside it; right side: Edit (outlined, on pages),
-  **New page** (the single primary button), divider, theme menu (only when named theme pairs
-  are configured), theme toggle.
+  **New page** (the single primary button), divider, theme menu, theme toggle.
 - In the editor the header keeps only New page and the theme menu and toggle; editing actions live
   in the editor bar.
 

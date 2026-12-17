@@ -329,7 +329,7 @@ A root entry carries `theme`, the name of the theme pair assigned to it under
 [`theme.roots`](configuration.md#themes), only when it has one.
 The tree response carries a top-level `public: true` in public read-only mode and omits it otherwise.
 It carries a top-level `themes` array with the names of the pairs declared under `theme.named`, in config order,
-and omits it when none is declared.
+then the [shipped pairs](theming.md#shipped-themes) that no declared pair replaces.
 
 Preview is `{content_hash, byte_start, byte_end, selection, quote_text}`. Mutation is always
 `{id, comment_id, commit}`: start/reply return the new comment ID; every other mutation (comment
