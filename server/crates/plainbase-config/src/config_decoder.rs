@@ -12,7 +12,7 @@ use plainbase_domain::{
     page::PageId,
     root::{HistoryMode, ReservedSegments, Root, RootBackend, RootName},
     service::{CommitGlob, CommitGlobError},
-    theming::{ThemeLeaf, ThemeName, ThemeSelection},
+    theming::{ThemeLeaf, ThemeName, ThemeSelection, shipped_names},
 };
 use plainbase_fs::{GlobError, IgnoreGlob, literal_prefix};
 
@@ -261,7 +261,7 @@ fn named_themes(
     named
 }
 
-/// The `theme.roots` assignments in config order that name a configured root and a listed pair.
+/// The `theme.roots` assignments in config order that name a configured root and a declared or shipped pair.
 fn root_themes(
     node: &TomlNode,
     named: &[(ThemeName, ThemeSelection)],
@@ -283,9 +283,16 @@ fn root_themes(
         let (reason, value_type) = match (configured, node.value()) {
             (None, _) => (ThemeRejectionReason::UnknownRoot, None),
             (Some(root), TomlValue::String(theme)) => {
-                match named.iter().find(|(name, _)| name.value() == theme) {
-                    Some((name, _)) => {
-                        assigned.push((root, name.clone()));
+                let listed = named
+                    .iter()
+                    .find(|(name, _)| name.value() == theme)
+                    .map(|(name, _)| name.clone())
+                    .or_else(|| {
+                        ThemeName::of(theme).filter(|_| shipped_names().any(|name| name == theme))
+                    });
+                match listed {
+                    Some(name) => {
+                        assigned.push((root, name));
                         continue;
                     }
                     None => (ThemeRejectionReason::UnknownTheme, None),
