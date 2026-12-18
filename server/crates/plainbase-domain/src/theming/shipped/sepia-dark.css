@@ -1,0 +1,16 @@
+/* Shipped sepia pair, dark definition. */
+:where(:root[data-theme="dark"]) {
+  --pb-theme-background: #211b15;
+  --pb-theme-foreground: #eadfcc;
+  --pb-theme-primary: #e0a458;
+  --pb-theme-primary-foreground: #2a1c08;
+  --pb-theme-destructive: #f08c7a;
+  --pb-theme-warning: #e6c06a;
+  --pb-theme-success: #a8c47a;
+  --pb-theme-syntax-keyword: #e09ab8;
+  --pb-theme-syntax-string: #b5c98a;
+  --pb-theme-syntax-comment: #a89a85;
+  --pb-theme-syntax-literal: #e8b070;
+  --pb-theme-syntax-title: #8fc0d8;
+  --pb-theme-syntax-attribute: #e0a878;
+}

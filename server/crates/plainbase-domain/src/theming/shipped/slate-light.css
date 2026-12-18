@@ -1,0 +1,16 @@
+/* Shipped slate pair, light definition. */
+:where(:root:not([data-theme="dark"])) {
+  --pb-theme-background: #f3f5f8;
+  --pb-theme-foreground: #1b2330;
+  --pb-theme-primary: #2f5bb7;
+  --pb-theme-primary-foreground: #ffffff;
+  --pb-theme-destructive: #b4232c;
+  --pb-theme-warning: #855a00;
+  --pb-theme-success: #1f7041;
+  --pb-theme-syntax-keyword: #7a3fb0;
+  --pb-theme-syntax-string: #1f6844;
+  --pb-theme-syntax-comment: #556070;
+  --pb-theme-syntax-literal: #984510;
+  --pb-theme-syntax-title: #1f5f99;
+  --pb-theme-syntax-attribute: #8a4a2f;
+}

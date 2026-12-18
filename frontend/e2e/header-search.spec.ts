@@ -35,7 +35,8 @@ async function expectSearchGeometry(page: Page, centredFrom: number, atWidth?: (
 }
 
 test("the header search stays capped and centered and never crushes the logo or actions", async ({ page }) => {
-  await expectSearchGeometry(page, 1200);
+  // Every install has the theme menu, which leaves a 1200 header almost no slack, so centring is pinned from 1280 up.
+  await expectSearchGeometry(page, 1280);
 });
 
 test.describe("with a theme menu", () => {

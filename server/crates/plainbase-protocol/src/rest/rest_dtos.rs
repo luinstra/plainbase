@@ -32,7 +32,7 @@ pub struct TreeResponse {
     /// True on a public read-only install, so the client can close screens whose APIs are not served.
     #[serde(skip_serializing_if = "is_false")]
     pub public: bool,
-    /// The configured theme pair names, in config order.
+    /// The theme pair names a reader may choose: declared pairs in config order, then the shipped ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<String>,
 }

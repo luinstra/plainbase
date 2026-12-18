@@ -3,7 +3,7 @@
 use super::{ThemeBuiltins, ThemeMode, ThemeName};
 use crate::root::RootName;
 
-/// The configured named pairs: their names in config order, and each root's assigned pair.
+/// The named pairs a reader may choose, in listing order, and each root's assigned pair.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ThemeCatalog {
     pub names: Vec<ThemeName>,

@@ -24,7 +24,7 @@ export function ThemeToggle({ themes }: { themes?: readonly string[] }) {
           className="w-0 min-w-16 max-w-40 flex-1 max-md:hidden rounded border border-edge bg-surface px-2 py-1.5 text-sm text-muted hover:text-ink"
         >
           <option value="">Site theme</option>
-          {themes.map((name) => <option key={name} value={name}>{name}</option>)}
+          {themes.map((name) => <option key={name} value={name}>{themeLabel(name)}</option>)}
         </select>
       ) : null}
       <button
@@ -39,6 +39,12 @@ export function ThemeToggle({ themes }: { themes?: readonly string[] }) {
       </button>
     </>
   );
+}
+
+/** A theme name as the menu shows it: its hyphen-separated words, each capitalised. */
+function themeLabel(name: string): string {
+  if (name === "github") return "GitHub";
+  return name.split("-").map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
 }
 
 function SunIcon() {

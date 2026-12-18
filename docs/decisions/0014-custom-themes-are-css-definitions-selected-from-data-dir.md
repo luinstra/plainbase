@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-16
-- **Amended:** 2026-10-17, 2026-12-14
+- **Amended:** 2026-10-17, 2026-12-14, 2026-12-15
 - **Deciders:** luinstra (theme foundation rulings, 2026-10-11 to 2026-10-16)
 - **Context:** Give operators a theme contract that separates deployed definitions from application
   implementation details and keeps theme selection beside the rest of their configuration.
@@ -34,8 +34,11 @@ The optional, fixed `DATA_DIR/custom.css` supplies partial overrides in both mod
 
 The page links the app stylesheet, generic layer, light definition, dark definition and `custom.css`,
 in that order. The last three use the fixed `/_plainbase/theme-light.css`,
-`/_plainbase/theme-dark.css` and `/_plainbase/custom.css` endpoints. A pair declared under `theme.named`
-is served at `/_plainbase/theme-<name>-light.css` and `/_plainbase/theme-<name>-dark.css`. The theme
+`/_plainbase/theme-dark.css` and `/_plainbase/custom.css` endpoints. A pair declared under `theme.named`,
+and each pair that ships with Plainbase, is served at `/_plainbase/theme-<name>-light.css` and
+`/_plainbase/theme-<name>-dark.css`. The shipped pair `plainbase` serves the bundled definitions; the
+others are CSS definitions on the public inputs, embedded in the server. A declared pair with a
+shipped pair's name replaces it. The theme
 links are injected into the page head at build time; application modules import no stylesheet.
 Architecture policy: static links and the browser's stylesheet handling deliver the `[theme]` pair and
 first paint, rather than a script loader. When another pair is in effect, such as a root's under
@@ -55,8 +58,8 @@ never an empty sheet.
 **Trust.** Theme CSS is privileged, public material: writers of `DATA_DIR` control it, and its
 endpoints are readable before login. The endpoints accept only GET and use the page's existing
 Content Security Policy. Content roots and uploads cannot replace the selected or override theme
-bytes. `/_plainbase/` serves only the three fixed stylesheets and the two of each named pair; every other
-path inside it returns 404.
+bytes. `/_plainbase/` serves only the three fixed stylesheets and the two of each declared or shipped
+pair; every other path inside it returns 404.
 
 **Derivation.** Generic faint and muted text share one color from `--pb-theme-muted-foreground`;
 bundled definitions retain private refinements. Generic card text applies in discussion cards,
@@ -80,8 +83,9 @@ was renamed or removed.
 - All four theme stylesheets use the same plain link form, so a slow response from any of them can
   delay the interface's first appearance. Browser tests directly verify that delay for the dark
   definition and `custom.css`; the generic layer and light definition are not held in those tests.
-- A root's pair can apply after the page first appears: a cold load can first show the `[theme]`
-  pair, and a slow or failed response for the root's pair delays or prevents only the switch.
+- A reader's chosen pair or a root's pair can apply after the page first appears: a cold load can
+  first show the `[theme]` pair, and a slow or failed response for that pair delays or prevents only
+  the switch.
 - Restart after changing a selection. Selected files and `custom.css` are read again for each GET
   request to their stylesheet endpoints; schemes are converted again, so reload the page after editing their contents.
 - A symbolic link or directory at a selected stylesheet path serves the bundled definition. A

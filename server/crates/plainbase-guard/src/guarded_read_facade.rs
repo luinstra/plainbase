@@ -65,7 +65,7 @@ pub struct GuardedReadFacadePorts {
     pub policies: IndexMap<RootName, Arc<ContentPathPolicy>>,
     /// Public read-only mode, reported on the tree so the client can close screens it does not serve.
     pub public: bool,
-    /// The configured theme pairs, reported on the tree so the client can apply them.
+    /// The listed theme pairs, reported on the tree so the client can apply them.
     pub themes: ThemeCatalog,
 }
 

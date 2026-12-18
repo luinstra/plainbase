@@ -1,9 +1,11 @@
 //! Reads the selected theme stylesheets from local files, falling back to the built-in themes.
+//! Also lists and serves the shipped named pairs after the declared ones.
 
 use plainbase_domain::root::RootName;
 use plainbase_domain::theming::{
-    THEMES_DIRECTORY, ThemeBuiltins, ThemeCatalog, ThemeFormat, ThemeLeaf, ThemeMode, ThemeName,
-    ThemeSelection, ThemeStylesheets, TintedConversion, TintedSchemes,
+    BUNDLED_PAIR, SHIPPED_PAIRS, THEMES_DIRECTORY, ThemeBuiltins, ThemeCatalog, ThemeFormat,
+    ThemeLeaf, ThemeMode, ThemeName, ThemeSelection, ThemeStylesheets, TintedConversion,
+    TintedSchemes, shipped_names,
 };
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -370,16 +372,33 @@ impl ThemeStylesheets for LocalThemeStylesheets {
     }
 
     fn catalog(&self) -> ThemeCatalog {
+        let declared = || self.named.iter().map(|(name, _)| name);
+        // A declared pair replaces a shipped pair of the same name, in its config position.
+        let shipped = shipped_names()
+            .filter(|shipped| !declared().any(|name| name.value() == *shipped))
+            .filter_map(ThemeName::of);
         ThemeCatalog {
-            names: self.named.iter().map(|(name, _)| name.clone()).collect(),
+            names: declared().cloned().chain(shipped).collect(),
             roots: self.roots.clone(),
         }
     }
 
     fn named(&self, name: &ThemeName, mode: ThemeMode) -> Option<Vec<u8>> {
-        let (_, selection) = self.named.iter().find(|(named, _)| named == name)?;
-        let key = format!("theme.named.{}", name.value());
-        Some(self.selected_definition(selection, mode, &key))
+        if let Some((_, selection)) = self.named.iter().find(|(named, _)| named == name) {
+            let key = format!("theme.named.{}", name.value());
+            return Some(self.selected_definition(selection, mode, &key));
+        }
+        if name.value() == BUNDLED_PAIR {
+            return Some(self.builtins.definition(mode).to_vec());
+        }
+        let pair = SHIPPED_PAIRS
+            .iter()
+            .find(|pair| pair.name == name.value())?;
+        let css = match mode {
+            ThemeMode::Light => pair.light,
+            ThemeMode::Dark => pair.dark,
+        };
+        Some(css.as_bytes().to_vec())
     }
 }
 
@@ -1505,6 +1524,155 @@ mod tests {
                 "Theme stylesheet theme.named.ink.dark ink.css INVALID_UTF8; serving the bundled definition"
             ]
         );
+    }
+
+    fn catalog_names(adapter: &LocalThemeStylesheets) -> Vec<String> {
+        let names = adapter.catalog().names;
+        names.iter().map(|name| name.value().to_owned()).collect()
+    }
+
+    #[test]
+    fn with_nothing_declared_the_catalog_lists_the_shipped_pairs_in_menu_order() {
+        let data = data_dir();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins());
+        assert_eq!(
+            catalog_names(&adapter),
+            [
+                "plainbase",
+                "catppuccin",
+                "da-one",
+                "github",
+                "sepia",
+                "slate"
+            ]
+        );
+    }
+
+    #[test]
+    fn declared_pairs_come_first_and_a_declared_shipped_name_is_listed_once() {
+        let data = data_dir();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins())
+                .with_named(
+                    vec![
+                        (ThemeName::of("sepia").unwrap(), ThemeSelection::BUNDLED),
+                        (ThemeName::of("ink").unwrap(), ThemeSelection::BUNDLED),
+                    ],
+                    Vec::new(),
+                );
+        assert_eq!(
+            catalog_names(&adapter),
+            [
+                "sepia",
+                "ink",
+                "plainbase",
+                "catppuccin",
+                "da-one",
+                "github",
+                "slate"
+            ]
+        );
+    }
+
+    #[test]
+    fn plainbase_serves_the_bundled_definitions_whatever_theme_selects() {
+        let data = data_dir();
+        fs::write(data.path().join("paper.css"), CSS).unwrap();
+        let leaf = ThemeLeaf::of("paper.css");
+        let adapter = LocalThemeStylesheets::new(
+            data.path().to_owned(),
+            ThemeSelection {
+                light: leaf.clone(),
+                dark: leaf,
+            },
+            builtins(),
+        );
+        let plainbase = ThemeName::of("plainbase").unwrap();
+        for mode in ThemeMode::ENTRIES {
+            assert_eq!(adapter.definition(mode), CSS);
+            assert_eq!(
+                adapter.named(&plainbase, mode),
+                Some(builtins().definition(mode).to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn a_declared_plainbase_pair_replaces_the_bundled_one_in_its_config_position() {
+        let data = data_dir();
+        fs::write(data.path().join("mine.css"), CSS).unwrap();
+        let plainbase = ThemeName::of("plainbase").unwrap();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins())
+                .with_named(
+                    vec![
+                        (plainbase.clone(), selection(ThemeMode::Light, "mine.css")),
+                        (ThemeName::of("ink").unwrap(), ThemeSelection::BUNDLED),
+                    ],
+                    Vec::new(),
+                );
+        assert_eq!(
+            catalog_names(&adapter),
+            [
+                "plainbase",
+                "ink",
+                "catppuccin",
+                "da-one",
+                "github",
+                "sepia",
+                "slate"
+            ]
+        );
+        assert_eq!(
+            adapter.named(&plainbase, ThemeMode::Light),
+            Some(CSS.to_vec())
+        );
+    }
+
+    #[test]
+    fn a_shipped_name_serves_its_pair_in_both_modes_and_logs_nothing() {
+        let data = data_dir();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins());
+        let warnings = Warnings::default();
+        warnings.capture(|| {
+            for pair in SHIPPED_PAIRS {
+                let name = ThemeName::of(pair.name).unwrap();
+                for (mode, css) in [(ThemeMode::Light, pair.light), (ThemeMode::Dark, pair.dark)] {
+                    assert_eq!(adapter.named(&name, mode), Some(css.as_bytes().to_vec()));
+                }
+            }
+        });
+        assert_eq!(warnings.messages(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_declared_one_sided_shipped_name_serves_the_bundled_definition_on_its_unset_side() {
+        let data = data_dir();
+        fs::write(data.path().join("mine.css"), CSS).unwrap();
+        let sepia = ThemeName::of("sepia").unwrap();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins())
+                .with_named(
+                    vec![(sepia.clone(), selection(ThemeMode::Light, "mine.css"))],
+                    Vec::new(),
+                );
+        assert_eq!(adapter.named(&sepia, ThemeMode::Light), Some(CSS.to_vec()));
+        assert_eq!(
+            adapter.named(&sepia, ThemeMode::Dark),
+            Some(builtins().dark)
+        );
+    }
+
+    #[test]
+    fn an_unknown_name_is_not_served_beside_the_shipped_pairs() {
+        let data = data_dir();
+        let adapter =
+            LocalThemeStylesheets::new(data.path().to_owned(), ThemeSelection::BUNDLED, builtins());
+        let nosuch = ThemeName::of("nosuch").unwrap();
+        assert_eq!(adapter.named(&nosuch, ThemeMode::Light), None);
+        assert_eq!(adapter.named(&nosuch, ThemeMode::Dark), None);
     }
 
     #[test]

@@ -711,8 +711,9 @@ keys are ignored. Pairs keep their order in the file.
 A theme name is a lowercase slug `[a-z][a-z0-9]*(-[a-z0-9]+)*` of 2 to 32 characters; `default`, `light` and
 `dark` are reserved.
 Each `[theme.roots]` key is a configured root, including one added with `plainbase root add`, and its value is the
-name of a pair declared under `theme.named`.
-Every declared pair is also offered to every reader, on every root, in the header's theme menu (see
+name of a pair declared under `theme.named` or of a [shipped pair](theming.md#shipped-themes).
+A pair declared with a shipped pair's name replaces that shipped pair.
+Every declared and shipped pair is also offered to every reader, on every root, in the header's theme menu (see
 [per-root themes](theming.md#per-root-themes)).
 
 The selections come from the operator file, not managed `roots.toml`, and have no dedicated
@@ -727,9 +728,9 @@ An invalid selection value logs one startup warning naming the key and uses the 
 for that mode; a valid selection for the other mode is retained. Submitted paths and URLs are not
 echoed in the warning. Malformed TOML refuses `serve` configuration loading.
 A bad pair name, a pair or `theme.roots` value of the wrong type, or a `theme.roots` entry for an unconfigured
-root or an undeclared pair also logs one warning and ignores that entry; a `theme.named` or `theme.roots` that is
-not a table is ignored whole. A key that is not shaped like a theme or root name is reported as `theme.named` or
-`theme.roots` without its text.
+root or for a pair that is neither declared nor shipped also logs one warning and ignores that entry; a `theme.named`
+or `theme.roots` that is not a table is ignored whole. A key that is not shaped like a theme or root name is reported
+as `theme.named` or `theme.roots` without its text.
 
 Restart Plainbase after changing a selection.
 Selected files and `custom.css` are read again for each GET request to their stylesheet endpoints;

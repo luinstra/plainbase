@@ -773,6 +773,41 @@ fn a_root_theme_naming_no_listed_pair_is_rejected() {
 }
 
 #[test]
+fn a_root_theme_may_name_a_shipped_pair() {
+    assert_named(
+        "shipped",
+        &load_theme(Some("[theme.roots]\ndocs = \"sepia\"\n")),
+        &[],
+        &[("docs", "sepia")],
+        &[],
+    );
+}
+
+#[test]
+fn a_root_theme_may_name_the_bundled_pair() {
+    assert_named(
+        "bundled",
+        &load_theme(Some("[theme.roots]\ndocs = \"plainbase\"\n")),
+        &[],
+        &[("docs", "plainbase")],
+        &[],
+    );
+}
+
+#[test]
+fn a_root_theme_naming_a_declared_pair_with_a_shipped_name_assigns_the_declared_pair() {
+    assert_named(
+        "declared",
+        &load_theme(Some(
+            "[theme.named.sepia]\nlight = \"mine.css\"\n[theme.roots]\ndocs = \"sepia\"\n",
+        )),
+        &[("sepia", selection(Some("mine.css"), None))],
+        &[("docs", "sepia")],
+        &[],
+    );
+}
+
+#[test]
 fn a_root_theme_for_an_unconfigured_root_is_rejected() {
     assert_named(
         "unknown root",

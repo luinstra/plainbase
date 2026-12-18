@@ -80,11 +80,42 @@ handbook = "paper"
 
 A pair with one side set uses the bundled definition for the other mode, as `[theme]` does, not the `[theme]` selection. See [theme settings](configuration.md#themes) for theme names and startup warnings.
 
-When at least one pair is declared, the header shows a theme menu before the display mode button once the list of roots has loaded. It lists "Site theme" and each pair by name. The menu narrows to leave room for the search field and is hidden on screens narrower than 768px. A reader who picks a pair uses it on every page, and the browser keeps the choice in local storage, so it survives a reload. "Site theme" clears the choice. If the browser refuses to store it, the choice lasts until the page is reloaded. A stored choice that names no declared pair is forgotten once the list of roots has loaded.
+The header shows a theme menu before the display mode button once the list of roots has loaded. It lists "Site theme", then each declared pair in config order, then the [shipped pairs](#shipped-themes). A pair is shown by its name with each hyphen as a space and each word capitalised, so `da-one` shows as "Da One", except that `github` shows as "GitHub". The menu narrows to leave room for the search field and is hidden on screens narrower than 768px. A reader who picks a pair uses it on every page, and the browser keeps the choice in local storage, so it survives a reload. "Site theme" clears the choice. If the browser refuses to store it, the choice lasts until the page is reloaded. A stored choice that names no listed pair is forgotten once the list of roots has loaded.
 
 The pair in effect is the reader's choice, then the current root's pair, then the `[theme]` selection. Pages in an assigned root use its pair when the reader has made no choice. Every other page, such as review, administration or an address outside every root, uses the reader's choice or, without one, the `[theme]` selection. The current root is the one the `data-pb-root` attribute names (see [Partial overrides](#partial-overrides-with-customcss)).
 
 A cold load or reload starts with the `[theme]` selection. The app requests a reader's choice when it starts and a root's pair once the list of roots has loaded, and switches to a pair when both of its sheets have loaded, so on a cold load or reload the chosen or root's pair can apply after the page first appears. Changing pairs, by moving between roots with different pairs or by choosing from the menu, keeps the old pair on screen until both new sheets have loaded. If either sheet fails to load, the page keeps the pair it has. On an install that requires sign-in, root themes and the menu appear only after sign-in, because the list of roots is not available before it; a stored choice applies before sign-in too.
+
+## Shipped themes
+
+Plainbase ships six named pairs: `plainbase`, `catppuccin`, `da-one`, `github`, `sepia` and `slate`. The theme menu lists them in that order after the declared pairs, and a root can use one under `[theme.roots]` without declaring it:
+
+```toml
+[theme.roots]
+handbook = "sepia"
+```
+
+`plainbase` serves Plainbase's own bundled light and dark definitions, the look an install has with no `[theme]` setting, so a reader can choose that look even where `[theme]` or a root's pair selects another. "Site theme" instead clears the reader's choice, so the page follows the current root's pair or the `[theme]` selection.
+
+The other five each meet every contrast row the generic layer is checked against, in both modes. `catppuccin`, `da-one` and `github` are adapted from the Tinted Theming schemes `base16/catppuccin-latte.yaml` and `base16/catppuccin-frappe.yaml`, `base16/da-one-paper.yaml` and `base16/da-one-ocean.yaml`, and `base16/github.yaml` and `base16/github-dark.yaml`, light then dark, with some values adjusted to meet those contrast rows. The schemes are MIT licensed; see [their notice](../contrib/tinted/README.md#scheme-license-notice).
+
+`[theme]` selects files, so it cannot select a shipped pair. To show every root in one, assign it to each root; pages outside every root keep the `[theme]` selection unless the reader chose a pair.
+
+A pair declared under `[theme.named.<name>]` with a shipped pair's name replaces the shipped pair whole. The menu lists it once, in its config position, and a side it leaves unset uses the bundled definition, not the shipped one.
+
+A `[theme.roots]` value that names neither a declared nor a shipped pair logs a startup warning and is ignored. If a later release ships a pair of that name, the assignment takes effect after that upgrade.
+
+Shipped pair names are stable, and their colors may change; see [Compatibility](#compatibility).
+
+`custom.css` still applies over a shipped pair, so an input it overrides, such as `--pb-theme-primary`, changes the shipped pairs too.
+
+To hide the menu, add this rule to `custom.css`:
+
+```css
+[data-pb-theme-menu] { display: none; }
+```
+
+The rule hides the control only. The shipped pairs are still served and can still be assigned to roots, and a reader who chose a pair before the rule was added keeps it, with no menu to return to "Site theme".
 
 ## Inputs
 
@@ -226,7 +257,7 @@ A hook is public when it marks a whole region or content object a reader can nam
 | `.pb-search-trigger` | The header search field that opens the search palette. |
 | `.pb-new-page` | The New button in the header. |
 | `data-pb-theme-toggle` | The display mode button in the header. |
-| `data-pb-theme-menu` | The theme menu in the header, shown when named pairs are configured. |
+| `data-pb-theme-menu` | The theme menu in the header. |
 | `data-pb-root-selector` | The sidebar's root picker, shown when there are two or more roots. |
 | `.pb-edit-page` | The Edit button in the header. |
 | `data-pb-root-section` | One root's section of the sidebar tree; the value is the root name. |
@@ -284,7 +315,7 @@ Advice: Never put secrets in theme files.
 
 Theme stylesheets run under the page's Content Security Policy. Fonts must come from Plainbase itself: remote and `data:` font URLs are blocked, as is `@import` of a remote stylesheet. Images referenced from CSS follow the page's image policy, which allows same-origin, `data:` and `https:` URLs.
 
-`/_plainbase/` serves only the three fixed stylesheets, `theme-light.css`, `theme-dark.css` and `custom.css`, plus `theme-<name>-light.css` and `theme-<name>-dark.css` for each pair declared under [`theme.named`](configuration.md#themes). Every other path inside that namespace returns 404, including one that names an undeclared pair.
+`/_plainbase/` serves only the three fixed stylesheets, `theme-light.css`, `theme-dark.css` and `custom.css`, plus `theme-<name>-light.css` and `theme-<name>-dark.css` for each pair declared under [`theme.named`](configuration.md#themes) and each [shipped pair](#shipped-themes). Every other path inside that namespace returns 404, including one that names a pair that is neither declared nor shipped.
 
 Converted scheme CSS contains only the selected mode's selector and 18 declarations with six-digit hex colors. Names, authors, descriptions, slugs, comments and other source text never reach the converted stylesheet.
 
@@ -391,3 +422,5 @@ Architecture policy: The GPL Tinted builder stays in offline tooling outside the
 Compatibility policy: The public `--pb-theme-*` inputs and the hooks listed in [Selectors and private roles](#selectors-and-private-roles) form the version 1 contract. Renaming, removing or repurposing an input or a listed hook requires a documented versioned migration.
 
 Amended 2026-12-14: version 1 first covered every `.pb-*` class and `data-pb-*` attribute. It now covers only the listed hooks. No hook was renamed or removed. Unlisted hooks are internal and may change in any release, except `data-pb-src` and `data-pb-link-*` in rendered page HTML, which belong to the HTTP API; move rules that target other unlisted hooks to a listed hook.
+
+Compatibility policy: The name of a [shipped pair](#shipped-themes) is never removed or repurposed, though its colors may be tuned in any release.

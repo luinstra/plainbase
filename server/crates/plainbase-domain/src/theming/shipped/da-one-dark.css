@@ -1,0 +1,21 @@
+/* Shipped da-one pair, dark definition, adapted from Tinted Theming's base16/da-one-ocean.yaml. */
+:where(:root[data-theme="dark"]) {
+  --pb-theme-background: #171726;
+  --pb-theme-foreground: #ffffff;
+  --pb-theme-primary: #6bb8ff;
+  --pb-theme-primary-foreground: #171726;
+  --pb-theme-muted: #22273d;
+  --pb-theme-muted-foreground: #c8c8c8;
+  --pb-theme-ring: #6bb8ff;
+  --pb-theme-selection: #525866;
+  --pb-theme-selection-foreground: #ffffff;
+  --pb-theme-destructive: #fa7883;
+  --pb-theme-warning: #ff9470;
+  --pb-theme-success: #98c379;
+  --pb-theme-syntax-keyword: #e799ff;
+  --pb-theme-syntax-string: #98c379;
+  --pb-theme-syntax-comment: #c8c8c8;
+  --pb-theme-syntax-literal: #ffc387;
+  --pb-theme-syntax-title: #6bb8ff;
+  --pb-theme-syntax-attribute: #fa7883;
+}

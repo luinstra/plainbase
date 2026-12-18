@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { TreeResponse } from "../src/api/types";
-import { parse, type Color } from "../src/__tests__/contrastResolver";
+import { declarations, parse, stripComments, type Color } from "../src/__tests__/contrastResolver";
 import { assemble, builtinSlots, fixtureDefinitions, fourInputDefinition, selectors, tokenValue } from "../src/__tests__/themeCandidates";
 import { gotoExpectStatus, selectSidebarRoot } from "./helpers";
 import { expect, test } from "./smoke-fixtures";
@@ -25,7 +26,7 @@ test.use({ smokeData: {
 
 test("a cold deep link into a themed root ends on the root's pair", async ({ page, request }, testInfo) => {
   const tree = await (await request.get("/api/v1/tree")).json() as TreeResponse;
-  expect(tree.themes, "catalog").toEqual(["paper"]);
+  expect(tree.themes, "catalog").toEqual(["paper", "plainbase", "catppuccin", "da-one", "github", "sepia", "slate"]);
   expect(tree.roots.find((entry) => entry.root === "extra")?.theme, "root assignment").toBe("paper");
 
   await page.addInitScript(() => {
@@ -50,6 +51,39 @@ test("a cold deep link into a themed root ends on the root's pair", async ({ pag
       [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].map((link) => [link.getAttribute("href"), link.media])), null, 2) });
   }
   expect(await page.evaluate(() => (window as unknown as { __cspViolations: Violation[] }).__cspViolations), "CSP violations").toEqual([]);
+});
+
+test.describe("a root assigned a shipped pair", () => {
+  test.use({ smokeData: { rootThemes: { extra: "sepia" } } });
+
+  test("a cold deep link into the root ends on the shipped pair", async ({ page, request }, testInfo) => {
+    const tree = await (await request.get("/api/v1/tree")).json() as TreeResponse;
+    expect(tree.themes, "catalog").toEqual(["plainbase", "catppuccin", "da-one", "github", "sepia", "slate"]);
+    expect(tree.roots.find((entry) => entry.root === "extra")?.theme, "root assignment").toBe("sepia");
+
+    await page.addInitScript(() => {
+      const sink: Violation[] = [];
+      (window as unknown as { __cspViolations: Violation[] }).__cspViolations = sink;
+      window.addEventListener("securitypolicyviolation", (event) => {
+        sink.push({ violatedDirective: event.violatedDirective, blockedURI: event.blockedURI });
+      });
+    });
+    await page.emulateMedia({ colorScheme: "light" });
+    await gotoExpectStatus(page, "/extra/guides/deploy-guide");
+
+    const expected = parse(declarations(stripComments(readFileSync(
+      "../server/crates/plainbase-domain/src/theming/shipped/sepia-light.css", "utf8")))["--pb-theme-background"]);
+    const builtin = tokenValue(assemble("light", builtinSlots()), "--pb-surface") as Color;
+    expect(distance(expected, builtin), "pair surface differs from the bundled one").toBeGreaterThanOrEqual(0.02);
+    try {
+      await expect.poll(() => bodyDistance(page, expected), { message: "body background reaches the pair's surface" })
+        .toBeLessThanOrEqual(0.002);
+    } finally {
+      await testInfo.attach("stylesheet-links", { contentType: "text/plain", body: JSON.stringify(await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].map((link) => [link.getAttribute("href"), link.media])), null, 2) });
+    }
+    expect(await page.evaluate(() => (window as unknown as { __cspViolations: Violation[] }).__cspViolations), "CSP violations").toEqual([]);
+  });
 });
 
 test("moving in the app from a themed root to an unthemed one returns to the bundled pair", async ({ page }) => {
