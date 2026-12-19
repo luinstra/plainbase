@@ -61,8 +61,9 @@ The [PR and main workflow](../.github/workflows/ci.yml) runs its checks as paral
 runs `mise run frontend`, `rust-lint` runs `mise run rust:lint` for formatting, Clippy, desktop lock
 resolution and pins,
 `rust-test` runs `mise run rust:test`, `rust-production-dist` runs `mise run rust:dist-check`,
-`rust-deny` runs cargo-deny on `server/` and `desktop/`, and `converter-test` runs the config
-converter tests. The enforced-auth, server-home, multi-root, startup, Playwright and Docker smokes
+`rust-deny` runs cargo-deny on `server/` and `desktop/`, `converter-test` runs the config
+converter tests, and `desktop` runs `mise run desktop:check` and `mise run desktop:build` on an Apple
+Silicon macOS runner, then uploads the bundled app as `plainbase-desktop-macos-arm64`. The enforced-auth, server-home, multi-root, startup, Playwright and Docker smokes
 run against the Rust release executable. The Dockerfile copies the Rust executable from
 `dist/docker/plainbase`. For a local image, stage it with the checkout's script.
 
@@ -78,7 +79,8 @@ packages the staged executable. For browser tests, use the mise tasks described 
 
 The [tag workflow](../.github/workflows/release.yml) builds the production frontend with mise and
 uses pinned Cargo release builds on the target platforms. It runs the release executable smoke on
-each binary and packages the same tested Linux executables into the image.
+each binary, packages the same tested Linux executables into the image, and bundles the desktop app
+around the tested macOS executable.
 
 ## Release preparation
 
@@ -106,7 +108,7 @@ leaves the GitHub release as a draft.
 
 Keep `desktop/` in step with `server/` in the same PR outside releases too. `rust:lint` catches only
 toolchain pin, version and lockfile drift; a change that breaks the desktop build or its tests shows
-only in `desktop:check`. A change to `server/rust-toolchain.toml` or the workspace `rust-version`
+only in `desktop:check`, which CI runs in its macOS `desktop` job. A change to `server/rust-toolchain.toml` or the workspace `rust-version`
 also updates `desktop/rust-toolchain.toml` and `rust-version` in `desktop/Cargo.toml`. A dependency
 change that reaches `plainbase-config` or the path crates it depends on, including a workspace
 dependency in `server/Cargo.toml`, needs `cargo update --workspace` from `desktop/` and the
@@ -115,10 +117,12 @@ signal-hook, tempfile and toml_edit pins, so bumping one of those in `server/` n
 in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`.
 
 The release attaches three executables (`plainbase-linux-x64`, `plainbase-linux-arm64` and
-`plainbase-macos-arm64`), the `plainbase-convert-config.py` converter, a `docker-compose.yml` pinned
-to the published Linux amd64/arm64 image digest, and `SHA256SUMS` covering the other five files.
+`plainbase-macos-arm64`), `plainbase-desktop-macos-arm64.zip` holding the desktop app, the
+`plainbase-convert-config.py` converter, a `docker-compose.yml` pinned to the published Linux
+amd64/arm64 image digest, and `SHA256SUMS` covering the other six files.
 Linux builds target Bookworm glibc. The Apple Silicon build targets macOS 14. The workflow checks
-the Mach-O minimum-version metadata and smokes the binary on its macOS runner. For Windows, use the
+the Mach-O minimum-version metadata and smokes the binary on its macOS runner. The desktop app
+bundles that executable. Its signature is ad hoc and it is not notarized. For Windows, use the
 Linux executable under WSL2 with content and state in the distribution's Linux filesystem.
 See the [platform guidance](operating-plainbase.md#platform-note---the-5-second-promise-binds-linux).
 

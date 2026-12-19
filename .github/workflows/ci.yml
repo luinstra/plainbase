@@ -351,6 +351,67 @@ jobs:
           uv run --no-project --with pytest==9.0.2 --with pyhocon==0.3.63 --with pyparsing==3.3.2
           --with tomli-w==1.2.0 pytest -q scripts/tests
 
+  # ---- Desktop shell: the only job that compiles desktop/, on the one platform it builds for ----
+  desktop:
+    name: Desktop app (macos-arm64)
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.3
+          install_args: --locked
+
+      - name: Install pinned Rust toolchain
+        working-directory: server
+        run: |
+          channel=$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)"[[:space:]]*(#.*)?$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup default "$channel"
+          # As on Linux, only the pinned toolchain stays, so a runner image update cannot turn the cache cold.
+          # BSD xargs runs nothing on empty input, so it needs no -r.
+          rustup toolchain list --quiet | grep -v "^$channel-" | xargs -n1 rustup toolchain uninstall
+
+      # Keyed like the Linux jobs, on the server manifest without its version line.
+      - name: Hash the workspace manifest without its version
+        id: manifest
+        shell: bash
+        working-directory: server
+        run: |
+          test "$(grep -c '^version = ' Cargo.toml)" -eq 1
+          hash=$(grep -v '^version = ' Cargo.toml | shasum -a 256 | cut -c1-16)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Cargo downloads and build output
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            server -> target
+            desktop -> target
+          key: ${{ steps.manifest.outputs.hash }}
+
+      - name: Check formatting, lints, the debug build and the tests
+        run: mise run desktop:check
+
+      - name: Bundle Plainbase.app
+        run: mise run desktop:build
+
+      # The same packaging as the release workflow, so a pull request's artifact is the release's download.
+      - name: Package the app
+        run: |
+          mkdir -p dist
+          ditto -c -k --keepParent desktop/target/release/bundle/macos/Plainbase.app dist/plainbase-desktop-macos-arm64.zip
+
+      - name: Upload the desktop app
+        uses: actions/upload-artifact@v7
+        with:
+          name: plainbase-desktop-macos-arm64
+          path: dist/plainbase-desktop-macos-arm64.zip
+          if-no-files-found: error
+
   # ---- The ONE required status check on `main`.
   #
   # A required check is matched by NAME. Pinning each job's name in the branch ruleset means a rename
@@ -377,6 +438,7 @@ jobs:
       - frontend-smoke
       - rust-deny
       - converter-test
+      - desktop
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

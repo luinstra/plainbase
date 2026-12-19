@@ -2,6 +2,12 @@
 
 ## Added
 
+- **The macOS desktop app is a release download.** Releases now attach
+  `plainbase-desktop-macos-arm64.zip`, the desktop app for Apple Silicon and macOS 14 or later,
+  bundled with that release's server. The app has an ad hoc signature and is not notarized, so macOS
+  blocks the first launch of a downloaded copy: allow it under System Settings > Privacy & Security,
+  or run `xattr -dr com.apple.quarantine /Applications/Plainbase.app`. See the getting started guide
+  (`docs/getting-started.md`).
 - **Custom CSS can target one root.** The page's `<html>` element now carries `data-pb-root` with
   the current root's name, so `custom.css` can scope rules with a selector such as
   `:root[data-pb-root="handbook"]`. See the theming guide (`docs/theming.md`).
