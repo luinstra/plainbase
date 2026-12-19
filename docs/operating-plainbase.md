@@ -12,7 +12,7 @@ reference stack under `deploy/proxy/`.
 
 The bind guard and proxy trust checks accept numeric address literals only. IPv4 must use four ASCII
 decimal octets without abbreviation or leading-zero ambiguity; IPv4 zones are rejected, while IPv6 may carry
-a zone, which is removed before classification. Host ports are validated as ASCII decimal `0`–`65535`, with bracketed IPv6
+a zone, which is removed before classification. Host ports are validated as ASCII decimal `0` to `65535`, with bracketed IPv6
 syntax for a port-bearing value. Case-insensitive, unbracketed `localhost` and `ip6-localhost` remain supported aliases for
 loopback bind/remote checks, but bracketed aliases and arbitrary hostnames are not loopback evidence.
 
@@ -376,7 +376,7 @@ filesystem.
 
 For Docker Desktop, run Compose from a checkout inside the WSL distribution and bind-mount
 content from that Linux filesystem. A Docker-managed named volume is appropriate for `DATA_DIR`.
-See the [Docker Compose quickstart](../README.md#quickstart-docker-compose) for release images and
+See [Getting started: Docker Compose](getting-started.md#docker-compose) for release images and
 local staging.
 
 - **Linux** uses inotify. The five-second target applies to small and mid-sized trees.

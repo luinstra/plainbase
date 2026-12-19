@@ -206,6 +206,47 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  desktop-macos-arm64:
+    name: Desktop app (macos-arm64)
+    runs-on: macos-26
+    needs: [meta, native-macos-arm64]
+    env:
+      ASSET: plainbase-desktop-macos-arm64.zip
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Caching off, as in the frontend job.
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.3
+          install_args: --locked
+          cache: false
+
+      # The app bundles the executable this release attaches, which its own job has already smoked.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: plainbase-macos-arm64
+          path: ${{ runner.temp }}/server
+
+      - name: Bundle Plainbase.app around the release executable
+        env:
+          RUST_VERSION: ${{ needs.meta.outputs.rust_version }}
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          mkdir -p server/target/release dist
+          install -m 755 "$RUNNER_TEMP/server/plainbase-macos-arm64" server/target/release/plainbase
+          # --skip-deps, or rust:release would rebuild the server instead of bundling the smoked one.
+          mise run --skip-deps desktop:build
+          ditto -c -k --keepParent desktop/target/release/bundle/macos/Plainbase.app "dist/$ASSET"
+          shasum -a 256 "dist/$ASSET"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plainbase-desktop-macos-arm64
+          path: dist/${{ env.ASSET }}
+          if-no-files-found: error
+          overwrite: true
+
   image-platform:
     name: GHCR image (linux/${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -360,7 +401,7 @@ jobs:
   assembly:
     name: Assemble + publish release
     runs-on: ubuntu-latest
-    needs: [meta, frontend, native-linux, native-macos-arm64, image]
+    needs: [meta, frontend, native-linux, native-macos-arm64, desktop-macos-arm64, image]
     if: ${{ always() && needs.frontend.result == 'success' }}
     permissions:
       contents: write
@@ -375,6 +416,7 @@ jobs:
         env:
           LINUX: ${{ needs.native-linux.result }}
           MACOS_ARM64: ${{ needs.native-macos-arm64.result }}
+          DESKTOP: ${{ needs.desktop-macos-arm64.result }}
           IMAGE_RESULT: ${{ needs.image.result }}
         run: |
           fail=0
@@ -389,6 +431,7 @@ jobs:
           }
           require "linux-x64 and linux-arm64" "$LINUX"
           require "macos-arm64" "$MACOS_ARM64"
+          require "desktop macos-arm64" "$DESKTOP"
           require "image" "$IMAGE_RESULT"
           if [ "$fail" = "1" ]; then
             echo "::error::One or more REQUIRED jobs failed -- refusing to assemble a release."
@@ -407,9 +450,9 @@ jobs:
 
       - name: Check staged binaries and add the configuration converter
         run: |
-          for asset in plainbase-linux-x64 plainbase-linux-arm64 plainbase-macos-arm64; do
+          for asset in plainbase-linux-x64 plainbase-linux-arm64 plainbase-macos-arm64 plainbase-desktop-macos-arm64.zip; do
             if [ ! -s "staging/$asset" ]; then
-              echo "::error::Missing or empty release binary $asset."
+              echo "::error::Missing or empty release asset $asset."
               exit 1
             fi
           done
@@ -522,6 +565,10 @@ jobs:
             echo
             echo "The macOS binary has no Developer ID signature or notarization. Gatekeeper may warn on first run:"
             echo "- macOS: \`xattr -d com.apple.quarantine ./plainbase-macos-arm64\`, or right-click -> Open."
+            echo
+            echo "\`plainbase-desktop-macos-arm64.zip\` holds \`Plainbase.app\`, the desktop app for Apple Silicon and macOS 14 or later."
+            echo "It has an ad hoc signature and is not notarized, so macOS blocks its first launch. Move it to Applications, then run"
+            echo "\`xattr -dr com.apple.quarantine /Applications/Plainbase.app\`, or allow it under System Settings -> Privacy & Security."
             echo
             echo "On Linux and macOS, set the executable bit on the downloaded binary first:"
             echo "\`chmod +x ./plainbase-linux-x64\` (or whichever file you downloaded)."

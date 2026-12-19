@@ -18,7 +18,8 @@
     "icon": ["icons/icon.png"],
     "externalBin": ["binaries/plainbase"],
     "macOS": {
-      "minimumSystemVersion": "14.0"
+      "minimumSystemVersion": "14.0",
+      "signingIdentity": "-"
     }
   }
 }
