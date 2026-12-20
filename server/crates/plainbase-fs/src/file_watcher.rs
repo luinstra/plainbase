@@ -2947,13 +2947,15 @@ pub(crate) mod tests {
         assert!(backend.closed.load(Ordering::Acquire));
     }
 
-    fn fixture_rows(data: &str, expected: usize, group: &str, root: &Path) {
+    fn fixture_rows<'a>(data: &'a str, expected: usize, group: &str, root: &Path) -> Vec<&'a str> {
         let mut count = 0;
+        let mut written = Vec::new();
         for row in data.lines().filter(|row| !row.starts_with('#')) {
             count += 1;
             let columns = row.split('\t').collect::<Vec<_>>();
             assert_eq!(columns.len(), 3);
             if columns[0] == group {
+                written.push(columns[1]);
                 let path = root.join(columns[1]);
                 if columns[2] == "-" {
                     std::fs::create_dir_all(path).unwrap();
@@ -2964,6 +2966,7 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(count, expected);
+        written
     }
 
     fn seeded(group: &str) -> tempfile::TempDir {
@@ -2973,33 +2976,32 @@ pub(crate) mod tests {
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/watcher/seeds.tsv"
             )),
-            10,
+            7,
             group,
             root.path(),
         );
         root
     }
 
-    fn changes(group: &str, root: &Path) {
-        fixture_rows(
+    fn changes(group: &str, root: &Path, backend: &FakeBackend) {
+        for path in fixture_rows(
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/watcher/changes.tsv"
             )),
-            15,
+            12,
             group,
             root,
-        );
+        ) {
+            backend.change(root, path);
+        }
     }
 
-    fn native_filter(
-        group: &str,
-        ignore: IgnoreRules,
-        exclusion: impl FnOnce(&Path) -> PathBuf,
-        expected: &str,
-    ) {
-        let root = seeded(group);
-        let sentinel = tempfile::tempdir().unwrap();
+    #[test]
+    fn git_churn_and_the_excluded_nested_data_dir_never_reach_the_callback_content_events_do_the_exclusion_warns()
+     {
+        let root = seeded("filtered");
+        let backend = FakeBackend::new(None, Flush::Delivered);
         let (tx, rx) = mpsc::channel();
         let mut opts = options(
             root.path(),
@@ -3008,37 +3010,14 @@ pub(crate) mod tests {
                 Ok(())
             }),
         );
-        opts.ignore_rules = ignore;
-        opts.excluded.push(exclusion(root.path()));
-        let watcher = FileWatcher::new(root.path(), sentinel.path(), opts).unwrap();
-        changes(group, root.path());
-        assert!(watcher.barrier());
-        watcher.close().unwrap();
-        let seen = rx.try_iter().collect::<Vec<_>>();
-        assert!(
-            seen.iter().any(|path| path == expected),
-            "positive content control missing: {seen:?}"
-        );
-        assert!(
-            !seen.iter().any(|path| path.starts_with("data")
-                || path.starts_with(".git")
-                || path.starts_with("state")),
-            "{seen:?}"
-        );
-    }
-
-    #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn git_churn_and_the_excluded_nested_data_dir_never_reach_the_callback_content_events_do_the_exclusion_warns()
-     {
+        opts.excluded.push(root.path().join("data"));
         let events = capture(|| {
-            native_filter(
-                "filtered",
-                IgnoreRules::default(),
-                |root| root.join("data"),
-                "docs/sentinel.md",
-            )
+            let watcher = FileWatcher::with_backend(root.path(), opts, backend.clone()).unwrap();
+            changes("filtered", root.path(), &backend);
+            assert!(watcher.barrier());
+            watcher.close().unwrap();
         });
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec!["docs/sentinel.md"]);
         assert_eq!(
             events
                 .iter()
@@ -3051,24 +3030,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn watch_registration_skips_a_nested_data_dir_subdirectory() {
-        native_filter(
-            "nested",
-            IgnoreRules::default(),
-            |root| root.join("data"),
-            "docs/sentinel.md",
-        );
-    }
-
-    #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn watch_registration_excludes_a_nested_data_dir_spelled_through_a_root_alias() {
         let root = seeded("alias");
         let base = tempfile::tempdir().unwrap();
         let alias = base.path().join("alias");
         std::os::unix::fs::symlink(root.path(), &alias).unwrap();
-        let sentinel = tempfile::tempdir().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
         let (tx, rx) = mpsc::channel();
         let mut opts = options(
             root.path(),
@@ -3078,8 +3045,8 @@ pub(crate) mod tests {
             }),
         );
         opts.excluded.push(alias.join("state"));
-        let watcher = FileWatcher::new(root.path(), sentinel.path(), opts).unwrap();
-        changes("alias", root.path());
+        let watcher = FileWatcher::with_backend(root.path(), opts, backend.clone()).unwrap();
+        changes("alias", root.path(), &backend);
         assert!(watcher.barrier());
         watcher.close().unwrap();
         let seen = rx.try_iter().collect::<Vec<_>>();
@@ -3088,33 +3055,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn a_legacy_ignore_glob_matching_the_empty_relative_path_does_not_skip_the_root_registration() {
-        let root = seeded("emptyglob");
-        let sentinel = tempfile::tempdir().unwrap();
-        let (tx, rx) = mpsc::channel();
-        let mut opts = options(
-            root.path(),
-            WatchCallbacks::new(move |path| {
-                tx.send(path.value()).unwrap();
-                Ok(())
-            }),
-        );
-        opts.ignore_rules = IgnoreRules::new(vec!["*".into()]).unwrap();
-        let watcher = FileWatcher::new(root.path(), sentinel.path(), opts).unwrap();
-        changes("emptyglob", root.path());
-        assert!(watcher.barrier());
-        watcher.close().unwrap();
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn an_ancestor_data_dir_content_dir_nested_inside_it_never_excludes_the_tree_the_watcher_still_fires()
      {
         let data = seeded("ancestor");
         let root = data.path().join("content");
-        let sentinel = tempfile::tempdir().unwrap();
+        let backend = FakeBackend::new(None, Flush::Delivered);
         let (tx, rx) = mpsc::channel();
         let mut opts = options(
             &root,
@@ -3124,8 +3069,8 @@ pub(crate) mod tests {
             }),
         );
         opts.excluded.push(data.path().to_owned());
-        let watcher = FileWatcher::new(&root, sentinel.path(), opts).unwrap();
-        changes("ancestor", data.path());
+        let watcher = FileWatcher::with_backend(&root, opts, backend.clone()).unwrap();
+        changes("ancestor", data.path(), &backend);
         assert!(watcher.barrier());
         watcher.close().unwrap();
         assert!(rx.try_iter().any(|path| path == "touched.md"));

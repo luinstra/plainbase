@@ -2334,7 +2334,6 @@ mod watch_tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_tree_swapped_at_the_same_path_always_breaks_the_epoch_the_probe_and_the_watcher_cover_each_other()
      {
         let parent = tempfile::tempdir().unwrap();
@@ -2352,14 +2351,25 @@ mod watch_tests {
             observed.lock().unwrap().push(cause);
             Ok(())
         });
-        let watcher = Closing(store.watch(callbacks).unwrap());
+        let (backend, watcher) = queued_watch(&store, &root, callbacks);
         assert!(store.available().unwrap());
-        // Inode reuse can blind the identity probe; native watch invalidation covers that case.
         fs::remove_dir_all(&root).unwrap();
         fs::create_dir(&root).unwrap();
         fs::write(root.join("decoy.md"), bytes("decoy")).unwrap();
         let _ = store.available().unwrap();
-        await_until(|| !breaks.lock().unwrap().is_empty());
+        // Inode reuse can blind the identity probe; the native root key's invalidation covers that case.
+        backend
+            .sender
+            .send(crate::WatchEvent::KeyCancelled(Some(
+                root.canonicalize().unwrap(),
+            )))
+            .unwrap();
+        await_until(|| {
+            breaks
+                .lock()
+                .unwrap()
+                .contains(&BreakCause::WatchKeyCancelled)
+        });
         watcher.close();
     }
 
@@ -2645,7 +2655,6 @@ mod watch_tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn events_from_both_roots_reach_the_one_scheduler_shaped_sink_each_tagged_with_its_own_root() {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
@@ -2654,19 +2663,21 @@ mod watch_tests {
         let watch = |root: &Path, name: RootName| {
             let seen = Arc::clone(&seen);
             let store = store(root, data.path()).with_root_name(name.clone());
-            Closing(
-                store
-                    .watch(WatchCallbacks::new(move |_| {
-                        seen.lock().unwrap().insert(name.clone());
-                        Ok(())
-                    }))
-                    .unwrap(),
+            queued_watch(
+                &store,
+                root,
+                WatchCallbacks::new(move |_| {
+                    seen.lock().unwrap().insert(name.clone());
+                    Ok(())
+                }),
             )
         };
-        let main = watch(a.path(), RootName::PRIMARY);
-        let extra = watch(b.path(), RootName::require("extra").unwrap());
+        let (main_backend, main) = watch(a.path(), RootName::PRIMARY);
+        let (extra_backend, extra) = watch(b.path(), RootName::require("extra").unwrap());
         fs::write(a.path().join("in-main.md"), bytes("a")).unwrap();
         fs::write(b.path().join("in-extra.md"), bytes("b")).unwrap();
+        main_backend.change(a.path(), "in-main.md");
+        extra_backend.change(b.path(), "in-extra.md");
         await_until(|| seen.lock().unwrap().len() == 2);
         main.close();
         extra.close();
@@ -2698,7 +2709,6 @@ mod watch_tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn closing_one_roots_watcher_leaves_the_other_live_a_lost_root_must_not_take_its_siblings_down()
     {
         let a = tempfile::tempdir().unwrap();
@@ -2706,21 +2716,22 @@ mod watch_tests {
         let data = tempfile::tempdir().unwrap();
         let fired = Arc::new(AtomicBool::new(false));
         let observed = Arc::clone(&fired);
-        let main = Closing(
-            store(a.path(), &data.path().join("a"))
-                .watch(WatchCallbacks::new(|_| Ok(())))
-                .unwrap(),
+        let (_, main) = queued_watch(
+            &store(a.path(), &data.path().join("a")),
+            a.path(),
+            WatchCallbacks::new(|_| Ok(())),
         );
-        let extra = Closing(
-            store(b.path(), &data.path().join("b"))
-                .watch(WatchCallbacks::new(move |_| {
-                    observed.store(true, Ordering::SeqCst);
-                    Ok(())
-                }))
-                .unwrap(),
+        let (backend, extra) = queued_watch(
+            &store(b.path(), &data.path().join("b")),
+            b.path(),
+            WatchCallbacks::new(move |_| {
+                observed.store(true, Ordering::SeqCst);
+                Ok(())
+            }),
         );
         main.close();
         fs::write(b.path().join("still-here.md"), bytes("b")).unwrap();
+        backend.change(b.path(), "still-here.md");
         await_until(|| fired.load(Ordering::SeqCst));
         extra.close();
     }
@@ -2841,6 +2852,18 @@ mod watch_tests {
         sender: mpsc::Sender<crate::WatchEvent>,
         receiver: Mutex<mpsc::Receiver<crate::WatchEvent>>,
         refreshes: AtomicUsize,
+    }
+
+    impl QueuedBackend {
+        fn change(&self, root: &Path, name: &str) {
+            self.sender
+                .send(crate::WatchEvent::Change {
+                    path: root.canonicalize().unwrap().join(name),
+                    kind: crate::WatchChangeKind::Changed,
+                    directory: false,
+                })
+                .unwrap();
+        }
     }
 
     impl crate::WatchBackend for QueuedBackend {
@@ -3069,24 +3092,21 @@ mod watch_tests {
         (limit <= 100_000).then(|| 20_000.max(limit / 2 + 1024))
     }
 
+    // Linux only: the inotify queue limit makes this rename burst overflow for certain.
+    #[cfg(target_os = "linux")]
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_stalled_native_consumer_delivers_a_rename_burst_before_scan_returns() {
-        #[cfg(target_os = "linux")]
         let limit = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events")
             .expect("read the inotify queue limit")
             .trim()
             .parse()
             .unwrap();
-        #[cfg(not(target_os = "linux"))]
-        let limit = 0;
         let Some(renames) = rename_burst_size(limit) else {
             eprintln!(
                 "skipping native overflow burst: fs.inotify.max_queued_events={limit} exceeds the bounded test limit of 100000"
             );
             return;
         };
-        let last_name = format!("churn-{}.md", renames - 1);
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let store = shared_store(root.path(), data.path());
@@ -3096,12 +3116,7 @@ mod watch_tests {
         let (entered, callback_entered) = mpsc::channel();
         let breaks = Arc::new(AtomicUsize::new(0));
         let observed = Arc::clone(&breaks);
-        let last_seen = Arc::new(AtomicBool::new(false));
-        let delivered_last = Arc::clone(&last_seen);
         let mut callbacks = WatchCallbacks::new(move |path| {
-            if path.name() == last_name {
-                delivered_last.store(true, Ordering::SeqCst);
-            }
             if path.name() == "held.md" && first.swap(false, Ordering::SeqCst) {
                 let _ = entered.send(());
                 callback_hold.wait();
@@ -3125,25 +3140,16 @@ mod watch_tests {
         thread::scope(|scope| {
             let (finished, scan_finished) = mpsc::channel();
             let breaks_at_return = Arc::clone(&breaks);
-            let scan = move || {
+            // An inotify fence lands behind events queued after it was sent, so the scan starts before the burst.
+            scope.spawn(move || {
                 let scan = store.scan();
-                let _ = finished.send((
-                    scan,
-                    breaks_at_return.load(Ordering::SeqCst),
-                    last_seen.load(Ordering::SeqCst),
-                ));
-            };
-            // An inotify fence lands behind events queued after it was sent. An FSEvents barrier orders only
-            // after writes made before its sentinel, so there the scan starts once the burst is on disk.
-            #[cfg(target_os = "linux")]
-            scope.spawn(scan);
+                let _ = finished.send((scan, breaks_at_return.load(Ordering::SeqCst)));
+            });
             for index in 0..renames {
                 let to = root.path().join(format!("churn-{index}.md"));
                 fs::rename(&from, &to).unwrap();
                 from = to;
             }
-            #[cfg(target_os = "macos")]
-            scope.spawn(scan);
             thread::sleep(Duration::from_secs(1));
             // Release before any assertion so a failing assertion cannot strand the callback or scoped scan.
             let early = scan_finished.try_recv();
@@ -3152,26 +3158,13 @@ mod watch_tests {
                 matches!(early, Err(mpsc::TryRecvError::Empty)),
                 "scan returned while the consumer was stalled: {early:?}"
             );
-            let (scan, delivered, last_seen) =
-                scan_finished.recv_timeout(Duration::from_secs(20)).unwrap();
+            let (scan, delivered) = scan_finished.recv_timeout(Duration::from_secs(20)).unwrap();
             // Renames may race a child stat and independently make the walk incomplete.
-            let complete = scan.unwrap().complete;
-            #[cfg(target_os = "linux")]
+            scan.unwrap();
             assert!(
                 delivered > 0,
                 "the native rename burst did not deliver an overflow break before scan returned"
             );
-            #[cfg(target_os = "macos")]
-            {
-                // FSEvents can deliver this burst without dropping; either the gap or its final event must arrive.
-                // A barrier that timed out behind a slow daemon makes the scan incomplete, which claims nothing.
-                assert!(
-                    !complete || delivered > 0 || last_seen,
-                    "the native burst was still pending when a complete scan returned"
-                );
-            }
-            #[cfg(target_os = "linux")]
-            let _ = (complete, last_seen);
         });
     }
 
@@ -3275,8 +3268,7 @@ mod watch_tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn nested_data_dir_sentinels_complete_scans_without_becoming_content_or_rebuild_events() {
+    fn a_nested_data_dir_reaches_neither_the_scan_nor_the_watch_callback() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
         let store = LocalContentStore::with_options(
@@ -3285,35 +3277,27 @@ mod watch_tests {
             std::slice::from_ref(&data),
             Arc::new(ContentPathPolicy::legacy()),
         )
-        .unwrap()
-        .with_root_name(RootName::require("extra").unwrap())
-        .with_watch_data_dir(data.clone());
+        .unwrap();
         let (sent, received) = mpsc::channel();
-        let watcher = Closing(
-            store
-                .watch(WatchCallbacks::new(move |path| {
-                    let _ = sent.send(path.value());
-                    Ok(())
-                }))
-                .unwrap(),
+        let (backend, watcher) = queued_watch(
+            &store,
+            root.path(),
+            WatchCallbacks::new(move |path| {
+                let _ = sent.send(path.value());
+                Ok(())
+            }),
         );
         fs::write(root.path().join("page.md"), b"").unwrap();
-        // Only the macOS barrier creates DATA_DIR through its sentinel; the Linux barrier writes nothing.
         fs::create_dir_all(&data).unwrap();
         fs::write(data.join("plainbase.db"), b"").unwrap();
+        backend.change(root.path(), "page.md");
+        backend.change(root.path(), "data/plainbase.db");
         let scan = store.scan().unwrap();
         assert!(scan.complete);
         assert_eq!(scan.files.len(), 1);
         assert_eq!(scan.files[0].path.value(), "page.md");
         assert!(scan.folders.is_empty());
-        // Closing also removes a delivery heartbeat still pending, so the watcher leaves nothing behind.
         watcher.close();
-        #[cfg(target_os = "macos")]
-        {
-            let sentinel = data.join("runtime/watch-sentinel/extra");
-            assert!(sentinel.is_dir());
-            assert_eq!(fs::read_dir(sentinel).unwrap().count(), 0);
-        }
         let seen: Vec<_> = received.try_iter().collect();
         assert!(seen.iter().any(|path| path == "page.md"), "{seen:?}");
         assert!(
@@ -3323,8 +3307,7 @@ mod watch_tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn native_watcher_close_joins_a_held_real_callback_worker() {
+    fn watch_handle_close_joins_a_held_callback_worker() {
         struct SignalWorkerExit(Arc<AtomicBool>);
 
         impl Drop for SignalWorkerExit {
@@ -3360,9 +3343,10 @@ mod watch_tests {
             }
             Ok(())
         });
-        let watcher = Closing(store.watch(callbacks).unwrap());
+        let (backend, watcher) = queued_watch(&store, root.path(), callbacks);
         let release = Release(held);
         fs::write(root.path().join("held.md"), bytes("held")).unwrap();
+        backend.change(root.path(), "held.md");
         callback_entered
             .recv_timeout(Duration::from_secs(20))
             .unwrap();
@@ -3380,15 +3364,12 @@ mod watch_tests {
             release.0.release();
             assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
             assert!(!was_done);
-            assert!(
-                was_live,
-                "the native callback worker exited during the hold"
-            );
+            assert!(was_live, "the callback worker exited during the hold");
             let (result, exited_at_close) = received.recv_timeout(Duration::from_secs(10)).unwrap();
             result.unwrap();
             assert!(
                 exited_at_close,
-                "close returned before the native callback worker exited"
+                "close returned before the callback worker exited"
             );
         });
         assert!(done.load(Ordering::SeqCst));

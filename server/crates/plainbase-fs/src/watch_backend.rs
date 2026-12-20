@@ -1741,6 +1741,30 @@ mod tests {
     }
 
     #[test]
+    fn item_flags_carry_the_change_kind_and_the_directory_bit() {
+        let root = Path::new("/content");
+        let path = root.join("docs/page.md");
+        for (flags, kind, directory) in [
+            (0x1_0100, WatchChangeKind::Created, false),
+            (0x2_0100, WatchChangeKind::Created, true),
+            (0x1_0200, WatchChangeKind::Removed, false),
+            // A rename names one end of the move, so the path may no longer exist.
+            (0x2_0800, WatchChangeKind::Removed, true),
+            (0x1_1000, WatchChangeKind::Changed, false),
+        ] {
+            let events = fsevents_events(root, path.clone(), flags);
+            assert!(
+                matches!(
+                    events.as_slice(),
+                    [WatchEvent::Change { path: changed, kind: seen, directory: is_directory }]
+                        if *changed == path && *seen == kind && *is_directory == directory
+                ),
+                "{flags:#x}: {events:?}"
+            );
+        }
+    }
+
+    #[test]
     fn missing_roots_are_never_eligible_for_observation_authority() {
         let base = tempfile::tempdir().unwrap();
         assert!(!epoch_eligible(&base.path().join("missing")));

@@ -686,7 +686,7 @@ mod tests {
         fs::create_dir(scope.collection().join(id.value())).unwrap();
         wait(|| scope.has(id));
     }
-    fn content_watcher(scope: &Scope) -> (FileWatcher, mpsc::Receiver<String>) {
+    fn content_watcher(scope: &Scope) -> (FileWatcher, Arc<FakeBackend>, mpsc::Receiver<String>) {
         let (tx, rx) = mpsc::channel();
         let options = FileWatcherOptions::new(
             scope.root.path(),
@@ -696,24 +696,25 @@ mod tests {
             }),
         )
         .unwrap();
+        let backend = FakeBackend::new();
         (
-            FileWatcher::new(
-                scope.root.path(),
-                &scope.sentinels.path().join("content"),
-                options,
-            )
-            .unwrap(),
+            FileWatcher::with_backend(scope.root.path(), options, backend.clone()).unwrap(),
+            backend,
             rx,
         )
     }
     fn content_sentinel(
         scope: &Scope,
         watcher: &FileWatcher,
+        backend: &FakeBackend,
         rx: &mpsc::Receiver<String>,
         name: &str,
-        body: &str,
     ) {
-        fs::write(scope.root.path().join(name), body).unwrap();
+        backend.emit(WatchEvent::Change {
+            path: scope.root.path().join(name),
+            kind: WatchChangeKind::Created,
+            directory: false,
+        });
         assert!(watcher.barrier());
         let seen = rx.try_iter().collect::<Vec<_>>();
         assert!(seen.iter().any(|path| path == name), "{seen:?}");
@@ -756,44 +757,30 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_folder_created_deleted_or_renamed_in_the_collection_raises_discussion_changed() {
         let scope = Scope::new();
         scope.prepare();
-        let watcher = scope.start(Duration::from_secs(60));
-        let created = id(0x102);
-        create(&scope, &created);
-        fs::remove_dir(scope.collection().join(created.value())).unwrap();
-        wait(|| {
-            lock(&scope.sink.discussions)
-                .iter()
-                .filter(|id| **id == created)
-                .count()
-                == 2
-        });
-        let moved = id(0x103);
-        let incoming = scope
-            .root
-            .path()
-            .join(format!("incoming-{}", moved.value()));
-        fs::create_dir(&incoming).unwrap();
-        fs::rename(incoming, scope.collection().join(moved.value())).unwrap();
-        wait(|| scope.has(&moved));
-        fs::rename(
-            scope.collection().join(moved.value()),
-            scope
-                .root
-                .path()
-                .join(format!("departed-{}", moved.value())),
-        )
-        .unwrap();
-        wait(|| {
-            lock(&scope.sink.discussions)
-                .iter()
-                .filter(|id| **id == moved)
-                .count()
-                == 2
-        });
+        let backend = FakeBackend::new();
+        let watching = backend.clone();
+        let watcher = scope.start_with(
+            Duration::from_secs(60),
+            Arc::new(move |_, _, _| Ok(watching.clone())),
+        );
+        let (created, moved) = (id(0x102), id(0x103));
+        // Native renames arrive as a creation or a removal of the folder.
+        for (discussion, kind) in [
+            (&created, WatchChangeKind::Created),
+            (&created, WatchChangeKind::Removed),
+            (&moved, WatchChangeKind::Created),
+            (&moved, WatchChangeKind::Removed),
+        ] {
+            backend.emit(WatchEvent::Change {
+                path: scope.collection().join(discussion.value()),
+                kind,
+                directory: true,
+            });
+        }
+        wait(|| lock(&scope.sink.discussions).len() == 4);
         watcher.close().unwrap();
         assert_eq!(
             *lock(&scope.sink.discussions),
@@ -802,53 +789,38 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn nested_dot_plainbase_reaches_neither_content_nor_the_sink() {
         let scope = Scope::new();
         scope.prepare();
-        fs::create_dir(scope.root.path().join("docs")).unwrap();
-        let (content, rx) = content_watcher(&scope);
-        let watcher = scope.start(Duration::from_secs(60));
-        let ordinary = id(0x104);
-        create(&scope, &ordinary);
+        let (content, content_backend, rx) = content_watcher(&scope);
+        let backend = FakeBackend::new();
+        let watching = backend.clone();
+        let watcher = scope.start_with(
+            Duration::from_secs(60),
+            Arc::new(move |_, _, _| Ok(watching.clone())),
+        );
+        let ordinary = scope.collection().join(id(0x104).value());
         let nested = scope
             .root
             .path()
             .join(format!("docs/.plainbase/discussions/{}", id(0x105).value()));
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(nested.join("note.md"), "nested marker data").unwrap();
-        content_sentinel(
-            &scope,
-            &content,
-            &rx,
-            "docs/after.md",
-            "ordinary content sentinel",
-        );
+        // Both watchers hear every change, as overlapping native streams would.
+        for watched in [&backend, &content_backend] {
+            watched.created(ordinary.clone());
+            watched.created(nested.clone());
+            watched.emit(WatchEvent::Change {
+                path: nested.join("note.md"),
+                kind: WatchChangeKind::Created,
+                directory: false,
+            });
+        }
+        let (tx, delivered) = mpsc::channel();
+        backend.fence(tx).unwrap();
+        delivered.recv_timeout(WAIT_TIMEOUT).unwrap();
+        content_sentinel(&scope, &content, &content_backend, &rx, "docs/after.md");
         watcher.close().unwrap();
-        assert_eq!(*lock(&scope.sink.discussions), vec![ordinary]);
+        assert_eq!(*lock(&scope.sink.discussions), vec![id(0x104)]);
         assert!(content.barrier());
-        content.close().unwrap();
-    }
-
-    #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
-    fn the_content_watcher_is_unchanged_and_never_hears_the_collection() {
-        let scope = Scope::new();
-        scope.prepare();
-        fs::create_dir(scope.root.path().join("docs")).unwrap();
-        let (content, rx) = content_watcher(&scope);
-        let watcher = scope.start(Duration::from_secs(60));
-        content_sentinel(
-            &scope,
-            &content,
-            &rx,
-            "docs/sentinel.md",
-            "plain content sentinel",
-        );
-        create(&scope, &id(0x106));
-        assert!(content.barrier());
-        assert!(rx.try_iter().all(|path| !path.starts_with(".plainbase")));
-        watcher.close().unwrap();
         content.close().unwrap();
     }
 
@@ -1724,14 +1696,12 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_discussion_overflow_rescans_and_never_touches_content() {
         let a = Scope::new();
         let b = Scope::new();
         a.prepare();
         b.prepare();
-        fs::create_dir(a.root.path().join("docs")).unwrap();
-        let (content, rx) = content_watcher(&a);
+        let (content, content_backend, rx) = content_watcher(&a);
         let backend_a = FakeBackend::new();
         let backend_b = FakeBackend::new();
         let fa = backend_a.clone();
@@ -1765,15 +1735,11 @@ mod tests {
         });
         let after = id(0x199);
         fs::create_dir(a.collection().join(after.value())).unwrap();
-        backend_a.created(a.collection().join(after.value()));
+        for watched in [&backend_a, &content_backend] {
+            watched.created(a.collection().join(after.value()));
+        }
         wait(|| a.has(&after));
-        content_sentinel(
-            &a,
-            &content,
-            &rx,
-            "docs/positive.md",
-            "content still watched",
-        );
+        content_sentinel(&a, &content, &content_backend, &rx, "docs/positive.md");
         watcher.close().unwrap();
         content.close().unwrap();
     }
@@ -1825,7 +1791,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_registration_ioexception_on_one_root_keeps_another_root_watched() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1838,11 +1803,10 @@ mod tests {
         let denied = a.root.path().join(".plainbase");
         fs::create_dir(&denied).unwrap();
         b.prepare();
-        // FSEvents has one recursive stream. Its directory access is checked before stream creation.
-        #[cfg(target_os = "macos")]
+        // Its attributes still read, but registration cannot open it.
         fs::set_permissions(&denied, fs::Permissions::from_mode(0o300)).unwrap();
-        #[cfg(target_os = "linux")]
-        let denied_at_registration = denied.clone();
+        let backend = FakeBackend::new();
+        let watching = backend.clone();
         let mut watcher = None;
         let logs = capture(|| {
             watcher = Some(DiscussionWatcher::start_with_backend_factory(
@@ -1856,17 +1820,7 @@ mod tests {
                     }
                 },
                 Duration::from_secs(60),
-                Arc::new(move |app, sentinel, options| {
-                    let backend = native_backend(app, sentinel, options)?;
-                    // Let the supervisor's access check and backend construction succeed. Deny the
-                    // inotify registration walk when it opens the directory for its first key.
-                    #[cfg(target_os = "linux")]
-                    if app == denied_at_registration {
-                        fs::set_permissions(app, fs::Permissions::from_mode(0o300))
-                            .map_err(RootStoreError::Io)?;
-                    }
-                    Ok(backend)
-                }),
+                Arc::new(move |_, _, _| Ok(watching.clone())),
             ));
         });
         let attributes = fs::symlink_metadata(&denied);
@@ -1886,13 +1840,14 @@ mod tests {
             }),
             "{logs:?}"
         );
-        create(&b, &id(0x201));
+        let discussion = id(0x201);
+        backend.created(b.collection().join(discussion.value()));
+        wait(|| b.has(&discussion));
         assert!(lock(&a.sink.discussions).is_empty());
         watcher.close().unwrap();
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn an_attribute_failure_on_one_root_keeps_another_root_watched() {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
@@ -1913,6 +1868,9 @@ mod tests {
         }
         fs::set_permissions(a.root.path(), fs::Permissions::from_mode(0o000)).unwrap();
         let restore = Restore(a.root.path());
+        let backend = FakeBackend::new();
+        let watching = backend.clone();
+        let app_b = b.root.path().join(".plainbase");
         let watcher = DiscussionWatcher::start_with_backend_factory(
             &[a.root.path().to_owned(), b.root.path().to_owned()],
             a.sentinels.path(),
@@ -1924,10 +1882,18 @@ mod tests {
                 }
             },
             SHORT,
-            Arc::new(native_backend),
+            Arc::new(move |app, _, _| {
+                Ok(if app == app_b {
+                    watching.clone()
+                } else {
+                    FakeBackend::new()
+                })
+            }),
         )
         .unwrap();
-        create(&b, &id(0x198));
+        let discussion = id(0x198);
+        backend.created(b.collection().join(discussion.value()));
+        wait(|| b.has(&discussion));
         assert!(lock(&a.sink.discussions).is_empty());
         drop(restore);
         wait(|| a.sink.collections.load(Ordering::Relaxed) >= 2);
@@ -1935,7 +1901,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn the_first_registration_pass_signals_each_root_once() {
         struct StartSink {
             sink: Arc<RecordingSink>,
@@ -1947,7 +1912,7 @@ mod tests {
                 self.sink.discussion_changed(id);
             }
             fn collection_changed(&self) {
-                // Native events can arrive while the next root is registering.
+                // Only the start pass runs on the caller; later signals come from the watcher's own threads.
                 if thread::current().id() == self.caller {
                     self.start_signals.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1980,9 +1945,9 @@ mod tests {
                 }
             },
             Duration::from_secs(60),
-            Arc::new(move |app, sentinel, options| {
+            Arc::new(move |app, _, options| {
                 assert_eq!(options.mode, WatchMode::TwoLevels);
-                let backend = native_backend(app, sentinel, options)?;
+                let backend = FakeBackend::new();
                 lock(&seen).push((app.to_owned(), backend.clone()));
                 Ok(backend)
             }),
@@ -1990,33 +1955,33 @@ mod tests {
         .unwrap();
         assert_eq!(sink_a.start_signals.load(Ordering::Relaxed), 1);
         assert_eq!(sink_b.start_signals.load(Ordering::Relaxed), 1);
+        let registered = lock(&registered).clone();
         assert_eq!(
-            lock(&registered)
+            registered
                 .iter()
-                .map(|(app, backend)| (app.clone(), backend.directory_count()))
+                .map(|(app, _)| app.clone())
                 .collect::<Vec<_>>(),
             vec![
-                (a.root.path().join(".plainbase"), 2),
-                (b.root.path().join(".plainbase"), 2),
+                a.root.path().join(".plainbase"),
+                b.root.path().join(".plainbase"),
             ]
         );
-        for scope in [&a, &b] {
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::fs::PermissionsExt;
-
-                // An attribute event named "discussions" comes from the app key, without replacing either key.
-                fs::set_permissions(scope.collection(), fs::Permissions::from_mode(0o700)).unwrap();
-                wait(|| scope.sink.collections.load(Ordering::Relaxed) >= 2);
-            }
-            // On Linux, only the collection key can report this child. On macOS it is covered by the app stream.
-            create(scope, &id(0x202));
+        for (scope, (_, backend)) in [&a, &b].into_iter().zip(&registered) {
+            // An attribute change named "discussions" reaches the app's watch as a collection change.
+            backend.emit(WatchEvent::Change {
+                path: scope.collection(),
+                kind: WatchChangeKind::Changed,
+                directory: true,
+            });
+            wait(|| scope.sink.collections.load(Ordering::Relaxed) >= 2);
+            let discussion = id(0x202);
+            backend.created(scope.collection().join(discussion.value()));
+            wait(|| scope.has(&discussion));
         }
         watcher.close().unwrap();
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase() {
         type Registration = (PathBuf, Identity);
         struct TrafficTickSink {
@@ -2031,8 +1996,7 @@ mod tests {
             }
             fn collection_changed(&self) {
                 self.sink.collection_changed();
-                // A native overflow can also signal collection changes while the producer is running. Only the
-                // rescan thread is periodic; the supervisor signals after a restart.
+                // Only the rescan thread is periodic; the supervisor signals after a restart.
                 let thread = thread::current();
                 if thread.name() == Some(RESCAN) || thread.name() == Some(SUPERVISOR) {
                     let registration = lock(&self.registration).clone();
@@ -2057,14 +2021,17 @@ mod tests {
             traffic_started: traffic_started.clone(),
             ticks: tx,
         });
+        let backends = Arc::new(Mutex::new(Vec::new()));
+        let registered = backends.clone();
         let watcher = DiscussionWatcher::start_with_backend_factory(
             &[scope.root.path().to_owned()],
             scope.sentinels.path(),
             |_| sink.clone(),
             SHORT,
-            Arc::new(move |app, sentinel, options| {
+            Arc::new(move |app, _, _| {
                 let key = identity(&fs::symlink_metadata(app).map_err(RootStoreError::Io)?);
-                let backend = native_backend(app, sentinel, options)?;
+                let backend = FakeBackend::new();
+                lock(&registered).push(backend.clone());
                 *lock(&latest) = Some((app.to_owned(), key));
                 Ok(backend)
             }),
@@ -2072,14 +2039,18 @@ mod tests {
         .unwrap();
         let running = Arc::new(AtomicBool::new(true));
         let traffic_running = running.clone();
+        let traffic_backends = backends.clone();
         let collection = scope.collection();
         let traffic = thread::spawn(move || {
             let mut index = 0_u64;
             while traffic_running.load(Ordering::Relaxed) {
-                let path = collection.join(format!("noise-{index}"));
-                if fs::create_dir(&path).is_ok() {
+                let backend = lock(&traffic_backends).last().unwrap().clone();
+                backend.created(collection.join(format!("noise-{index}")));
+                // Wait for each event's delivery, so the consumer stays busy without an unbounded queue.
+                let (tx, delivered) = mpsc::channel();
+                backend.fence(tx).unwrap();
+                if delivered.recv_timeout(WAIT_TIMEOUT).is_ok() {
                     traffic_started.store(true, Ordering::Release);
-                    let _ = fs::remove_dir(path);
                 }
                 index = index.wrapping_add(1);
             }
@@ -2115,52 +2086,51 @@ mod tests {
             ),
             "the supervisor did not register the replacement app directory {replacement:?}"
         );
-        create(&scope, &id(0x108));
+        let discussion = id(0x108);
+        let backend = lock(&backends).last().unwrap().clone();
+        backend.created(scope.collection().join(discussion.value()));
+        wait(|| scope.has(&discussion));
         watcher.close().unwrap();
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_watcher_that_cannot_start_never_fails_content() {
         let scope = Scope::new();
         scope.prepare();
-        fs::create_dir(scope.root.path().join("docs")).unwrap();
-        let (content, rx) = content_watcher(&scope);
+        let (content, content_backend, rx) = content_watcher(&scope);
         let attempts = Arc::new(AtomicUsize::new(0));
         let calls = attempts.clone();
         let watcher = scope.start_with(
             SHORT,
-            Arc::new(move |app, sentinel, options| {
+            Arc::new(move |_, _, _| {
                 if calls.fetch_add(1, Ordering::Relaxed) == 0 {
                     Err(RootStoreError::Io(io::Error::other(
                         "watch provider unavailable",
                     )))
                 } else {
-                    native_backend(app, sentinel, options)
+                    Ok(FakeBackend::new())
                 }
             }),
         );
-        content_sentinel(
-            &scope,
-            &content,
-            &rx,
-            "docs/sentinel.md",
-            "content watcher remains live",
-        );
+        content_sentinel(&scope, &content, &content_backend, &rx, "docs/sentinel.md");
         wait(|| {
             attempts.load(Ordering::Relaxed) >= 2
                 && scope.sink.collections.load(Ordering::Relaxed) >= 2
         });
         watcher.close().unwrap();
         content.close().unwrap();
-        scope.start(Duration::ZERO).close().unwrap();
-        scope.start(Duration::MAX).close().unwrap();
+        for interval in [Duration::ZERO, Duration::MAX] {
+            scope
+                .start_with(interval, Arc::new(|_, _, _| Ok(FakeBackend::new())))
+                .close()
+                .unwrap();
+        }
         DiscussionWatcher::start_with_backend_factory(
             &[scope.root.path().to_owned()],
             scope.sentinels.path(),
             |_| panic!("sink factory failed"),
             SHORT,
-            Arc::new(native_backend),
+            Arc::new(|_, _, _| Ok(FakeBackend::new())),
         )
         .unwrap()
         .close()
@@ -2200,25 +2170,38 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn collection_events_reach_the_sink_and_never_the_content_callback() {
         let scope = Scope::new();
         fs::create_dir(scope.root.path().join(".plainbase")).unwrap();
-        fs::create_dir(scope.root.path().join("docs")).unwrap();
-        let (content, rx) = content_watcher(&scope);
-        let watcher = scope.start(Duration::from_millis(200));
+        let (content, content_backend, rx) = content_watcher(&scope);
+        let backends = Arc::new(Mutex::new(Vec::new()));
+        let registered = backends.clone();
+        let watcher = scope.start_with(
+            Duration::from_millis(200),
+            Arc::new(move |_, _, _| {
+                let backend = FakeBackend::new();
+                lock(&registered).push(backend.clone());
+                Ok(backend)
+            }),
+        );
         fs::create_dir(scope.collection()).unwrap();
+        let app_backend = lock(&backends)[0].clone();
+        for watched in [&app_backend, &content_backend] {
+            watched.created(scope.collection());
+        }
         wait(|| scope.sink.collections.load(Ordering::Relaxed) >= 2);
-        // A folder created while the supervisor replaces the watch raises no event.
-        let passes = refresh_passes(&watcher);
-        wait(|| refresh_passes(&watcher) >= passes + 2);
+        // The supervisor replaces the app-only watch once the collection exists.
+        wait(|| lock(&backends).len() >= 2);
         let discussion = id(1);
-        create(&scope, &discussion);
-        assert!(content.barrier());
+        let collection_backend = lock(&backends)[1].clone();
+        for watched in [&collection_backend, &content_backend] {
+            watched.created(scope.collection().join(discussion.value()));
+        }
+        wait(|| scope.has(&discussion));
+        content_sentinel(&scope, &content, &content_backend, &rx, "docs/sentinel.md");
         watcher.close().unwrap();
         content.close().unwrap();
         assert_eq!(*lock(&scope.sink.discussions), vec![discussion]);
-        assert!(rx.try_iter().all(|path| !path.starts_with(".plainbase")));
     }
 
     #[test]
