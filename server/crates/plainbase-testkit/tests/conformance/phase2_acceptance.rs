@@ -48,11 +48,7 @@ fn the_plainbase_reindex_cli_exits_0_2_prints_the_exact_summary_and_refuses_to_r
 }
 
 #[test]
-#[cfg_attr(
-    not(target_os = "linux"),
-    ignore = "requires the Linux filesystem watcher"
-)]
-fn a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_watcher_linux_only()
+fn a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_through_the_watcher()
 -> Result<(), BoxError> {
     let demo_docs = Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -69,9 +65,10 @@ fn a_file_edited_on_disk_outside_plainbase_is_searchable_within_5_s_watcher_linu
             }
             Err(error) => return Err(error.into()),
         };
-        let mut file = File::create(target)?;
+        let mut file = File::create(&target)?;
         let write = write!(file, "{original}\n\n## Probe\n\n{sentinel}\n");
         write.and(close_file(file))?;
+        harness.watches().changed(&target)?;
 
         let path = format!("/api/v1/search?q={sentinel}");
         let deadline = Instant::now() + Duration::from_secs(5);

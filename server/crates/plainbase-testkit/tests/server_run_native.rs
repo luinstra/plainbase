@@ -25,6 +25,7 @@ use support::child::{
     run_fixture_bounded,
 };
 use support::command::{CommandFixtureError, Stage0cParentDeadline};
+use support::fake_watch::with_fake_watches;
 
 pub mod support;
 
@@ -56,7 +57,7 @@ fn a_local_run_returns_cleanly_and_releases_its_resources() -> Result<(), Comman
         let outcome = run_server(
             &config(content, data)?,
             &NativeOutput,
-            &ServerOpeners::new(),
+            &with_fake_watches(ServerOpeners::new()),
             control,
         );
 
@@ -109,7 +110,12 @@ fn a_port_zero_run_publishes_its_complete_bound_port_marker_before_returning_nat
             })),
             ..close_control(data, &closes)
         };
-        let outcome = run_server(&config, &NativeOutput, &ServerOpeners::new(), control);
+        let outcome = run_server(
+            &config,
+            &NativeOutput,
+            &with_fake_watches(ServerOpeners::new()),
+            control,
+        );
 
         assert_eq!(exit_code(&outcome), 0, "{outcome:?}");
         let port = bound_port.get().expect("bound port was observed");
@@ -144,7 +150,7 @@ fn an_object_run_defers_construction_while_the_native_data_lock_remains_held()
         let outcome = run_server(
             &config,
             &NativeOutput,
-            &openers,
+            &with_fake_watches(openers),
             close_control(&data, &closes),
         );
 
@@ -196,6 +202,7 @@ fn counting_openers(counts: &Arc<NativeResourceCounts>) -> ServerOpeners {
             }
         }),
         open_local: defaults.open_local,
+        open_discussion_backend: defaults.open_discussion_backend,
     }
 }
 

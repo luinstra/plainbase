@@ -38,7 +38,7 @@ use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_markdown::PulldownRenderer;
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use plainbase_testkit::{
-    IndexHarness, IndexHarnessOptions, allow_all_policies, local_root, page_content,
+    FakeWatches, IndexHarness, IndexHarnessOptions, allow_all_policies, local_root, page_content,
     with_temp_tree, write_page,
 };
 use rusqlite::Connection;
@@ -2086,8 +2086,7 @@ fn write_path_ceilings_create_solo_save_blocked_save_at_1000_pages_the_250_page_
 /// The serve-mode watcher echo: a pipeline create lands in the content tree and comes back through the watcher, so a
 /// create costs its own full pass plus one coalesced echo pass. Full passes are counted at the scan, the one
 /// chokepoint every full pass enters, because a counter in the scheduler would miss the create's direct rebuild. The
-/// count is printed and never asserted, and an expired wait records itself and passes: watcher timing is
-/// platform-noisy.
+/// count is printed and never asserted, and an expired wait records itself and passes.
 #[test]
 fn serve_shape_create_full_passes_at_the_scan_chokepoint_binding_local_observation_never_a_ci_gate()
 -> TestResult {
@@ -2098,10 +2097,12 @@ fn serve_shape_create_full_passes_at_the_scan_chokepoint_binding_local_observati
             let state = tempfile::Builder::new()
                 .prefix("plainbase-watch-state")
                 .tempdir()?;
+            let watches = FakeWatches::default();
             let store = Arc::new(
                 LocalContentStore::new(root.to_owned())?
                     .with_root_name(RootName::PRIMARY)
-                    .with_watch_data_dir(state.path().to_owned()),
+                    .with_watch_data_dir(state.path().to_owned())
+                    .with_watch_backend(watches.factory()),
             );
             let scans = Arc::new(AtomicUsize::new(0));
             let counting = ScanObservedStore {
@@ -2144,9 +2145,10 @@ fn serve_shape_create_full_passes_at_the_scan_chokepoint_binding_local_observati
                             matches!(outcome, WriteOutcome::Written { .. }),
                             "{outcome:?}"
                         );
+                        // Stands in for the operating system echoing the pipeline's own write to the watch.
+                        watches.changed(&root.join("section-00/created.md"))?;
 
-                        // The echo lands about three debounce windows after the create. 15 s leaves a wide margin
-                        // while keeping a missed event to a seconds-scale cost.
+                        // The echo pass lands about three debounce windows after the create.
                         let deadline = Instant::now() + Duration::from_secs(15);
                         while scans.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
                             thread::sleep(Duration::from_millis(25));

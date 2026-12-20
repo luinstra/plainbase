@@ -15,7 +15,7 @@ use plainbase_domain::service::{Alarm, AlarmAction, RebuildScheduler};
 use plainbase_fs::close_file;
 use plainbase_http::RouteParts;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_testkit::IndexHarness;
+use plainbase_testkit::{FakeWatches, IndexHarness};
 use tempfile::TempDir;
 
 use super::liveness;
@@ -27,6 +27,7 @@ use super::rest_multiroot::finish_rest_fixture;
 pub struct WatchingRestHarness {
     root: TempDir,
     id_map: Arc<dyn IdMapRepository>,
+    watches: FakeWatches,
     index: Option<IndexHarness>,
     scheduler: Option<Arc<RebuildScheduler>>,
     watch: Option<Box<dyn WatchHandle>>,
@@ -52,6 +53,7 @@ impl WatchingRestHarness {
         let mut harness = Self {
             root,
             id_map: index.id_map.clone(),
+            watches: index.watches.clone(),
             index: Some(index),
             scheduler: None,
             watch: None,
@@ -97,6 +99,11 @@ impl WatchingRestHarness {
 
     pub fn id_map(&self) -> &dyn IdMapRepository {
         self.id_map.as_ref()
+    }
+
+    /// Where a test reports the edits it makes under `root`.
+    pub fn watches(&self) -> &FakeWatches {
+        &self.watches
     }
 
     pub fn close(mut self) -> Result<(), BoxError> {

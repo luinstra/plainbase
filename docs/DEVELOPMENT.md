@@ -36,8 +36,8 @@ the production frontend and writes the host executable to `server/target/release
 Build and test tasks never skip; only the npm install is skipped while its inputs are unchanged. On
 macOS, `rust:test` leaves out the watcher tests that wait on live file events: macOS never reports a
 write made while many event streams are still starting, as they are when the whole suite starts at
-once. `mise run rust:test-native-watch` runs them one at a time, and Linux CI runs them in
-`rust:test`. Set
+once. `mise run rust:test-native-watch` runs them one at a time, and Linux CI runs the
+`plainbase-fs` ones in `rust:test`. Set
 `CARGO_NET_OFFLINE=true` to keep Cargo offline; `rust:lint`'s desktop lock check then needs the
 desktop crates already cached, for example by one `cargo fetch --locked` in `desktop/`. `mise tasks`
 lists the tasks; see [`mise.toml`](../mise.toml) and the [verification guide](agents/verification.md)

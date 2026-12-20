@@ -29,6 +29,11 @@ use rusqlite::{Connection, OpenFlags};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use tempfile::TempDir;
 
+#[path = "support/fake_watch.rs"]
+mod fake_watch;
+
+use fake_watch::with_fake_watches;
+
 type BoxError = Box<dyn Error + Send + Sync>;
 
 const PAGE: &str = include_str!(concat!(
@@ -120,7 +125,12 @@ fn run_status(
 ) -> Result<i32, BoxError> {
     let output = Arc::clone(output);
     fixture.run_bounded(move || {
-        let outcome = run_server(&config, output.as_ref(), &openers, control);
+        let outcome = run_server(
+            &config,
+            output.as_ref(),
+            &with_fake_watches(openers),
+            control,
+        );
         let status = exit_code(&outcome);
         match outcome.primary {
             Some((_, LifecycleFailure::Error(error))) => Err(Box::new(error)),
@@ -291,7 +301,7 @@ fn object_constructor_failure_occurs_only_after_lock_invokes_the_object_opener_a
             let openers = stats.openers(failing_object_opener(), Some(data.to_owned()));
             let control = stats.control(data);
             fixture.run_bounded(move || {
-            let outcome = run_server(&config, &CaptureOutput::default(), &openers, control);
+            let outcome = run_server(&config, &CaptureOutput::default(), &with_fake_watches(openers), control);
             let Some((RunFailureSource::Boot, LifecycleFailure::Error(error))) = &outcome.primary else {
                 panic!("expected the boot opener failure, got {:?}", outcome.primary);
             };
@@ -465,6 +475,7 @@ impl OpenStats {
             open_local,
             open_object,
             open_search,
+            open_discussion_backend,
         } = defaults;
         let driver = Arc::clone(self);
         let driver_lock_data = lock_data.clone();
@@ -500,6 +511,7 @@ impl OpenStats {
                 search.search_opens.fetch_add(1, Ordering::Relaxed);
                 open_search(path)
             }),
+            open_discussion_backend,
         }
     }
 

@@ -26,6 +26,7 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 
 use support::child::{FixtureWorkers, IN_PROCESS_RUN_DEADLINE, run_server_bounded};
 use support::command::{CommandFixtureError, Stage0cParentDeadline};
+use support::fake_watch::with_fake_watches;
 
 pub mod support;
 
@@ -63,7 +64,7 @@ fn object_absent_database_stays_untouched_under_a_held_lock() -> Result<(), Comm
         let outcome = run_server(
             &config,
             &NativePreLockOutput,
-            &native_openers(&stats),
+            &with_fake_watches(native_openers(&stats)),
             native_control(data, &stats),
         );
 
@@ -96,7 +97,7 @@ fn object_prior_schema_stays_untouched_under_a_held_lock() -> Result<(), Command
         let outcome = run_server(
             &config,
             &NativePreLockOutput,
-            &native_openers(&stats),
+            &with_fake_watches(native_openers(&stats)),
             native_control(data, &stats),
         );
 
@@ -122,7 +123,7 @@ fn local_retained_key_swap_refuses_without_opening_the_app() -> Result<(), Comma
         let outcome = run_server(
             &config,
             &NativePreLockOutput,
-            &swap.openers(&stats),
+            &with_fake_watches(swap.openers(&stats)),
             native_control(data, &stats),
         );
 
@@ -144,7 +145,7 @@ fn local_retained_key_swap_reaches_the_lock_owned_handoff() -> Result<(), Comman
         let outcome = run_server(
             &config,
             &NativePreLockOutput,
-            &swap.openers(&stats),
+            &with_fake_watches(swap.openers(&stats)),
             native_control(data, &stats),
         );
 

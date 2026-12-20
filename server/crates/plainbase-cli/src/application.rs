@@ -26,7 +26,10 @@ use plainbase_domain::root::{
 use plainbase_domain::service::{
     ContentWriteMonitor, DiscussionReparseExecutor, RebuildScheduler, RootStoreError,
 };
-use plainbase_fs::{DataDirLock, DiscussionWatcher, Marker, absolute_normalized, epoch_eligible};
+use plainbase_fs::{
+    DataDirLock, DiscussionWatcher, Marker, WatchBackendFactory, absolute_normalized,
+    epoch_eligible,
+};
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
     EngineFailureOwner, HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError,
@@ -286,6 +289,7 @@ pub fn run_server(
             &content.availability,
             &reparse,
             &config.data_dir,
+            Arc::clone(&openers.open_discussion_backend),
             resources,
         )?;
 
@@ -446,6 +450,7 @@ pub fn start_discussion_watcher(
     availability: &RootAvailability,
     executor: &Arc<DiscussionReparseExecutor>,
     data_dir: &Path,
+    open_backend: Arc<WatchBackendFactory>,
     resources: &mut ServerResources,
 ) -> Result<(), BoxError> {
     let mut paths = Vec::new();
@@ -461,7 +466,7 @@ pub fn start_discussion_watcher(
         roots_by_path.insert(path.clone(), &root.name);
         paths.push(path);
     }
-    let watcher = DiscussionWatcher::start(
+    let watcher = DiscussionWatcher::start_with_backend_factory(
         &paths,
         &data_dir.join("runtime/discussion-watch-sentinel"),
         |path| {
@@ -479,6 +484,8 @@ pub fn start_discussion_watcher(
                 }
             }
         },
+        DiscussionWatcher::RESCAN_INTERVAL,
+        open_backend,
     )?;
     resources.own(
         Phase::Watchers,
@@ -1146,7 +1153,10 @@ mod rust_only {
     };
     use plainbase_domain::root::RootedPath;
     use plainbase_domain::service::ContentWriteMonitor;
-    use plainbase_fs::{DataDirLock, LocalContentStore, Marker};
+    use plainbase_fs::{
+        DataDirLock, FileWatcherOptions, LocalContentStore, Marker, WatchBackend, WatchEvent,
+        WatchFlushError, WatchRegistration,
+    };
     use plainbase_git::Restored;
     use plainbase_http::{EngineFailureOwner, HttpServerControl};
     use plainbase_lifecycle::{StopCause, TerminationSignal};
@@ -1699,6 +1709,74 @@ mod rust_only {
         Ok(String::from_utf8(output)?)
     }
 
+    /// Answers fences in order and reports no changes, so a run never opens a native watch.
+    #[derive(Debug)]
+    struct SilentBackend {
+        sender: std::sync::mpsc::Sender<WatchEvent>,
+        receiver: Mutex<std::sync::mpsc::Receiver<WatchEvent>>,
+    }
+
+    impl WatchBackend for SilentBackend {
+        fn poll(&self, timeout: Duration) -> Result<Option<WatchEvent>, RootStoreError> {
+            Ok(self.receiver.lock().unwrap().recv_timeout(timeout).ok())
+        }
+        fn fence(&self, reply: std::sync::mpsc::Sender<()>) -> Result<(), RootStoreError> {
+            self.sender
+                .send(WatchEvent::Barrier(reply))
+                .map_err(|error| RootStoreError::Other(Box::new(error)))
+        }
+        fn wake(&self) {
+            let _ = self.sender.send(WatchEvent::Wake);
+        }
+        fn flush(&self, _: Instant) -> Result<(), WatchFlushError> {
+            Ok(())
+        }
+        fn sentinel_dir(&self) -> Option<&Path> {
+            None
+        }
+        fn directory_count(&self) -> usize {
+            1
+        }
+        fn refresh(&self) -> Result<WatchRegistration, RootStoreError> {
+            Ok(WatchRegistration {
+                uncovered: Vec::new(),
+                complete: true,
+            })
+        }
+        fn register_subtree(&self, _: &Path) -> Result<WatchRegistration, RootStoreError> {
+            self.refresh()
+        }
+        fn close(&self) -> Result<(), RootStoreError> {
+            self.wake();
+            Ok(())
+        }
+    }
+
+    fn silent_backend(
+        _: &Path,
+        _: &Path,
+        _: &FileWatcherOptions,
+    ) -> Result<Arc<dyn WatchBackend>, RootStoreError> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        Ok(Arc::new(SilentBackend {
+            sender,
+            receiver: Mutex::new(receiver),
+        }))
+    }
+
+    fn silent_watch_openers() -> ServerOpeners {
+        let defaults = ServerOpeners::default();
+        let open_local = defaults.open_local;
+        ServerOpeners {
+            open_local: Arc::new(move |mut inputs| {
+                inputs.watch_backend = Some(Arc::new(silent_backend));
+                open_local(inputs)
+            }),
+            open_discussion_backend: Arc::new(silent_backend),
+            ..defaults
+        }
+    }
+
     fn capture_startup(
         port: i32,
         public: bool,
@@ -1706,7 +1784,6 @@ mod rust_only {
     ) -> Result<(RunOutcome, Vec<String>), BoxError> {
         let fixture = tempfile::tempdir()?;
         let content = fixture.path().join("docs");
-        // The ordinary startup witnesses use a missing root to avoid native watchers.
         if public {
             std::fs::create_dir(&content)?;
         }
@@ -1722,7 +1799,7 @@ mod rust_only {
         let output = crate::cli::system_command_output("plain")?;
         let capture = super::log_capture::LogCapture::new(tracing::Level::INFO, None);
         let outcome = tracing::subscriber::with_default(capture.clone(), || {
-            run_server(&config, &output, &ServerOpeners::default(), control)
+            run_server(&config, &output, &silent_watch_openers(), control)
         });
         let messages = super::log_capture::captured(&capture)
             .into_iter()
@@ -1942,7 +2019,7 @@ mod rust_only {
         let outcome = run_server(
             &config,
             &crate::cli::system_command_output("plain")?,
-            &ServerOpeners::default(),
+            &silent_watch_openers(),
             ServerRunControl {
                 arm: Some(Box::new(move |stop| {
                     latch.set(stop).expect("one latch per run");

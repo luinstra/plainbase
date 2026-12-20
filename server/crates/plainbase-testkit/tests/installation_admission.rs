@@ -24,6 +24,9 @@ use plainbase_store::app_db::DatabaseFactory;
 #[path = "support/command.rs"]
 pub mod command;
 use command::{AdmissionOutput, ProvisionTestOutput, Stage0cParentDeadline, probe_data_dir_lock};
+#[path = "support/fake_watch.rs"]
+pub mod fake_watch;
+use fake_watch::with_fake_watches;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -192,7 +195,7 @@ fn recognized_legacy_config_through_an_implicit_state_directory_alias_retains_or
         fs::remove_file(legacy)?;
 
         write_fixture(&target.join("plainbase.toml"), fixture!("alias.toml"))?;
-        serve_to_start(&inputs, &ServerOpeners::default())?;
+        serve_to_start(&inputs, &with_fake_watches(ServerOpeners::default()))?;
         assert!(target.join("plainbase.db").is_file());
         Ok(())
     })
@@ -222,7 +225,7 @@ fn explicit_data_dir_at_home_physical_location_preserves_ordinary_absent_db_crea
                 _ => return Err(format!("unknown startup case: {kind}").into()),
             }
             let inputs = InvocationInputs::new(env, base.into(), base.into())?;
-            serve_to_start(&inputs, &ServerOpeners::default())?;
+            serve_to_start(&inputs, &with_fake_watches(ServerOpeners::default()))?;
             assert!(db.is_file(), "{kind}");
             Ok(())
         })?;
@@ -248,7 +251,7 @@ fn unexplained_implicit_state_refuses_and_invalid_configuration_keeps_its_earlie
         let outcome = run_server(
             &inputs.load()?,
             &output,
-            &ServerOpeners::default(),
+            &with_fake_watches(ServerOpeners::default()),
             ServerRunControl::default(),
         );
         assert_eq!(exit_code(&outcome), 1, "{outcome:?}");
@@ -396,7 +399,7 @@ fn a_real_ordinary_invocation_paused_after_builtin_load_refuses_after_anonymous_
         let mut env = home_content(home, content);
         select_state(&mut env, &state);
         let inputs = InvocationInputs::new(env, base.into(), base.into())?;
-        serve_to_start(&inputs, &ServerOpeners::default())
+        serve_to_start(&inputs, &with_fake_watches(ServerOpeners::default()))
     })
 }
 
@@ -410,7 +413,7 @@ fn an_ordinary_writer_winning_plainbase_lock_refuses_provisioning_before_intent_
         let config = InvocationInputs::new(env, base.into(), base.into())?.load()?;
         let observation = Arc::new(OnceLock::new());
         let observed = Arc::clone(&observation);
-        let openers = ServerOpeners {
+        let openers = with_fake_watches(ServerOpeners {
             open_driver: Arc::new(move |path| {
                 // Sample from a fresh process while serve is inside the opener, before SQLite can create the file.
                 observed.get_or_init(|| -> TestResult<_> {
@@ -421,7 +424,7 @@ fn an_ordinary_writer_winning_plainbase_lock_refuses_provisioning_before_intent_
                 DatabaseFactory::create_driver(path)
             }),
             ..ServerOpeners::default()
-        };
+        });
         let output = AdmissionOutput::default();
         let outcome = run_server(
             &config,
@@ -540,7 +543,7 @@ fn serve_with_unchanged_admission_tree(
     let observed = Arc::new(OnceLock::new());
     let sample = Arc::clone(&observed);
     let state = state.to_owned();
-    let mut openers = ServerOpeners::default();
+    let mut openers = with_fake_watches(ServerOpeners::default());
     let open_driver = Arc::clone(&openers.open_driver);
     // Admission has passed once the lifetime lock is held. Sample before boot can write derived data.
     openers.open_driver = Arc::new(move |path| {

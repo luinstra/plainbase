@@ -6,11 +6,13 @@ mod absence;
 mod discussion;
 mod index;
 mod object_world;
+mod watch;
 
 pub use absence::*;
 pub use discussion::*;
 pub use index::*;
 pub use object_world::*;
+pub use watch::*;
 
 #[cfg(test)]
 mod tests {

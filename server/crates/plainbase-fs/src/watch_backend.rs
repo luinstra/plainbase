@@ -1,8 +1,9 @@
 //! Filesystem watch backend.
 
+use crate::FileWatcherOptions;
 use plainbase_domain::service::RootStoreError;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,30 @@ pub trait WatchBackend: Send + Sync + std::fmt::Debug {
     /// Registers a new branch without claiming that unrelated branches recovered coverage.
     fn register_subtree(&self, path: &Path) -> Result<WatchRegistration, RootStoreError>;
     fn close(&self) -> Result<(), RootStoreError>;
+}
+
+/// Opens a backend for a watched root and its private sentinel directory.
+pub type WatchBackendFactory = dyn Fn(&Path, &Path, &FileWatcherOptions) -> Result<Arc<dyn WatchBackend>, RootStoreError>
+    + Send
+    + Sync;
+
+/// The platform's native backend.
+pub fn native_watch_backend(
+    root: &Path,
+    sentinel: &Path,
+    options: &FileWatcherOptions,
+) -> Result<Arc<dyn WatchBackend>, RootStoreError> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Arc::new(crate::MacWatchBackend::new(
+            root, sentinel, options,
+        )?))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = sentinel;
+        Ok(Arc::new(crate::LinuxWatchBackend::new(root, options)?))
+    }
 }
 
 /// FSEvents flags are retained even when the wrapper does not know their meaning.

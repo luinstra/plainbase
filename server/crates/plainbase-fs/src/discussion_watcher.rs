@@ -1,7 +1,7 @@
 //! Watches each root's `.plainbase/discussions` collection and signals discussion changes to its sink.
 
 use crate::file_watcher::{DiscussionWatchDirectoryChanged, WatchLogProfile, panic_error};
-use crate::{FileWatcher, FileWatcherOptions, WatchBackend, WatchMode, absolute_normalized};
+use crate::{FileWatcher, FileWatcherOptions, WatchBackendFactory, WatchMode, absolute_normalized};
 use plainbase_domain::compat::error_chain;
 use plainbase_domain::content::{ContentStore, WatchCallbacks, WatchHandle};
 use plainbase_domain::discussion::{DiscussionId, DiscussionWatchSink};
@@ -45,10 +45,6 @@ impl DiscussionRouting {
         }
     }
 }
-
-pub type DiscussionBackendFactory = dyn Fn(&Path, &Path, &FileWatcherOptions) -> Result<Arc<dyn WatchBackend>, RootStoreError>
-    + Send
-    + Sync;
 
 type Identity = (u64, u64);
 type Directories = (Option<Identity>, Option<Identity>);
@@ -109,7 +105,7 @@ impl RootWatch {
         &mut self,
         all_sinks: &Sinks,
         interval: Duration,
-        factory: &DiscussionBackendFactory,
+        factory: &WatchBackendFactory,
     ) -> bool {
         let app = self.path.join(".plainbase");
         let collection = app.join("discussions");
@@ -317,26 +313,12 @@ impl fmt::Debug for DiscussionWatcher {
 impl DiscussionWatcher {
     pub const RESCAN_INTERVAL: Duration = Duration::from_secs(60);
 
-    pub fn start(
-        roots: &[PathBuf],
-        sentinel_parent: &Path,
-        sink_for: impl FnMut(&Path) -> Arc<dyn DiscussionWatchSink>,
-    ) -> Result<Self, RootStoreError> {
-        Self::start_with_backend_factory(
-            roots,
-            sentinel_parent,
-            sink_for,
-            Self::RESCAN_INTERVAL,
-            Arc::new(native_backend),
-        )
-    }
-
     pub fn start_with_backend_factory(
         roots: &[PathBuf],
         sentinel_parent: &Path,
         mut sink_for: impl FnMut(&Path) -> Arc<dyn DiscussionWatchSink>,
         rescan_interval: Duration,
-        factory: Arc<DiscussionBackendFactory>,
+        factory: Arc<WatchBackendFactory>,
     ) -> Result<Self, RootStoreError> {
         // Zero and unrepresentable durations use the same safe default rather than panicking at a deadline.
         let interval = if rescan_interval.is_zero()
@@ -523,24 +505,6 @@ impl DiscussionWatchSink for NoOpSink {
     fn collection_changed(&self) {}
 }
 
-fn native_backend(
-    app: &Path,
-    sentinel: &Path,
-    options: &FileWatcherOptions,
-) -> Result<Arc<dyn WatchBackend>, RootStoreError> {
-    #[cfg(target_os = "macos")]
-    {
-        Ok(Arc::new(crate::MacWatchBackend::new(
-            app, sentinel, options,
-        )?))
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = sentinel;
-        Ok(Arc::new(crate::LinuxWatchBackend::new(app, options)?))
-    }
-}
-
 fn identity(metadata: &Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
@@ -585,7 +549,10 @@ fn warn(error: &dyn Error, message: &str) {
 mod tests {
     use super::*;
     use crate::file_watcher::tests::capture;
-    use crate::{WatchChangeKind, WatchEvent, WatchFlushError, WatchRegistration};
+    use crate::{
+        WatchBackend, WatchChangeKind, WatchEvent, WatchFlushError, WatchRegistration,
+        native_watch_backend,
+    };
     use std::io;
     use std::sync::mpsc;
     use std::time::Instant;
@@ -632,12 +599,12 @@ mod tests {
             fs::create_dir_all(self.collection()).unwrap();
         }
         fn start(&self, interval: Duration) -> DiscussionWatcher {
-            self.start_with(interval, Arc::new(native_backend))
+            self.start_with(interval, Arc::new(native_watch_backend))
         }
         fn start_with(
             &self,
             interval: Duration,
-            factory: Arc<DiscussionBackendFactory>,
+            factory: Arc<WatchBackendFactory>,
         ) -> DiscussionWatcher {
             DiscussionWatcher::start_with_backend_factory(
                 &[self.root.path().to_owned()],
@@ -840,7 +807,7 @@ mod tests {
             SHORT,
             Arc::new(move |app, sentinel, options| {
                 calls.fetch_add(1, Ordering::Relaxed);
-                native_backend(app, sentinel, options)
+                native_watch_backend(app, sentinel, options)
             }),
         );
         fs::create_dir(target.collection().join(id(0x107).value())).unwrap();
@@ -1610,7 +1577,7 @@ mod tests {
             Path::new(fields[2]),
             |_| Arc::new(NoOpSink),
             SHORT,
-            Arc::new(native_backend),
+            Arc::new(|_, _, _| Ok(FakeBackend::new())),
         )
         .unwrap();
         wait(|| marks.ticks.load(Ordering::SeqCst) >= last);
@@ -2149,7 +2116,7 @@ mod tests {
             Duration::from_secs(60),
             Arc::new(move |app, sentinel, options| {
                 assert_eq!(options.mode, WatchMode::TwoLevels);
-                let backend = native_backend(app, sentinel, options)?;
+                let backend = native_watch_backend(app, sentinel, options)?;
                 lock(&seen).push((app.to_owned(), Arc::clone(&backend)));
                 Ok(backend)
             }),
@@ -2224,9 +2191,19 @@ mod tests {
         let collection = outside.path().join("discussions");
         fs::create_dir(&collection).unwrap();
         std::os::unix::fs::symlink(&collection, scope.collection()).unwrap();
-        let watcher = scope.start(Duration::from_millis(200));
+        let backend = FakeBackend::new();
+        let watching = backend.clone();
+        let watcher = scope.start_with(
+            Duration::from_millis(200),
+            Arc::new(move |_, _, _| Ok(watching.clone())),
+        );
         fs::create_dir(collection.join(id(3).value())).unwrap();
         wait(|| refresh_passes(&watcher) >= 3);
+        // A recursive native stream can report the new folder through the link.
+        backend.created(scope.collection().join(id(3).value()));
+        let (tx, delivered) = mpsc::channel();
+        backend.fence(tx).unwrap();
+        delivered.recv_timeout(WAIT_TIMEOUT).unwrap();
         assert!(lock(&scope.sink.discussions).is_empty());
     }
 
@@ -2312,7 +2289,7 @@ mod tests {
             scope.sentinels.path(),
             |_| sink.clone(),
             SHORT,
-            Arc::new(native_backend),
+            Arc::new(|_, _, _| Ok(FakeBackend::new())),
         )
         .unwrap();
         wait(|| watcher.tick_count_for_test() >= 2);
@@ -2387,7 +2364,10 @@ mod tests {
     fn close_wakes_the_tick_joins_workers_and_is_idempotent() {
         let scope = Scope::new();
         scope.prepare();
-        let watcher = scope.start(Duration::from_secs(60));
+        let watcher = scope.start_with(
+            Duration::from_secs(60),
+            Arc::new(|_, _, _| Ok(FakeBackend::new())),
+        );
         let start = Instant::now();
         watcher.close().unwrap();
         watcher.close().unwrap();
@@ -2429,14 +2409,14 @@ mod tests {
         let constructions = AtomicUsize::new(0);
         let watcher = scope.start_with(
             SHORT,
-            Arc::new(move |app, sentinel, options| {
+            Arc::new(move |_, _, _| {
                 // Every restart blocks, as a native stream start can while fseventsd is slow to answer. The wait
                 // outlasts the test's own, and dropping `release` ends it as soon as the test has its answer.
                 if constructions.fetch_add(1, Ordering::SeqCst) > 0 {
                     let _ = stalled.send(());
                     let _ = lock(&released).recv_timeout(2 * WAIT_TIMEOUT);
                 }
-                native_backend(app, sentinel, options)
+                Ok(FakeBackend::new())
             }),
         );
         let app = scope.root.path().join(".plainbase");

@@ -328,6 +328,7 @@ impl PreparedLocalOpener<'_> {
             }),
             policy,
             data_dir: self.config.data_dir.clone(),
+            watch_backend: None,
         })
         .map_err(RootBootPreparationError::OpenLocal)
     }

@@ -409,6 +409,7 @@ impl OwnedResourceCapture {
                 );
                 Ok(opened)
             }),
+            open_discussion_backend: Arc::clone(&self.defaults.open_discussion_backend),
         }
     }
 
