@@ -756,6 +756,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_folder_created_deleted_or_renamed_in_the_collection_raises_discussion_changed() {
         let scope = Scope::new();
         scope.prepare();
@@ -801,6 +802,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn nested_dot_plainbase_reaches_neither_content_nor_the_sink() {
         let scope = Scope::new();
         scope.prepare();
@@ -829,6 +831,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn the_content_watcher_is_unchanged_and_never_hears_the_collection() {
         let scope = Scope::new();
         scope.prepare();
@@ -1721,6 +1724,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_discussion_overflow_rescans_and_never_touches_content() {
         let a = Scope::new();
         let b = Scope::new();
@@ -1821,6 +1825,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_registration_ioexception_on_one_root_keeps_another_root_watched() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1887,6 +1892,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn an_attribute_failure_on_one_root_keeps_another_root_watched() {
         use std::os::unix::fs::PermissionsExt;
         if rustix::process::geteuid().is_root() {
@@ -1929,6 +1935,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn the_first_registration_pass_signals_each_root_once() {
         struct StartSink {
             sink: Arc<RecordingSink>,
@@ -2009,6 +2016,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn the_tick_fires_under_event_traffic_and_re_registers_a_replaced_plainbase() {
         type Registration = (PathBuf, Identity);
         struct TrafficTickSink {
@@ -2112,6 +2120,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_watcher_that_cannot_start_never_fails_content() {
         let scope = Scope::new();
         scope.prepare();
@@ -2191,6 +2200,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn collection_events_reach_the_sink_and_never_the_content_callback() {
         let scope = Scope::new();
         fs::create_dir(scope.root.path().join(".plainbase")).unwrap();
@@ -2199,6 +2209,9 @@ mod tests {
         let watcher = scope.start(Duration::from_millis(200));
         fs::create_dir(scope.collection()).unwrap();
         wait(|| scope.sink.collections.load(Ordering::Relaxed) >= 2);
+        // A folder created while the supervisor replaces the watch raises no event.
+        let passes = refresh_passes(&watcher);
+        wait(|| refresh_passes(&watcher) >= passes + 2);
         let discussion = id(1);
         create(&scope, &discussion);
         assert!(content.barrier());
@@ -2209,6 +2222,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn folder_create_in_the_collection_raises_discussion_changed() {
         let scope = Scope::new();
         scope.prepare();

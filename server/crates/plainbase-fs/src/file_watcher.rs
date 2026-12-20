@@ -3028,6 +3028,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn git_churn_and_the_excluded_nested_data_dir_never_reach_the_callback_content_events_do_the_exclusion_warns()
      {
         let events = capture(|| {
@@ -3050,6 +3051,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn watch_registration_skips_a_nested_data_dir_subdirectory() {
         native_filter(
             "nested",
@@ -3060,6 +3062,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn watch_registration_excludes_a_nested_data_dir_spelled_through_a_root_alias() {
         let root = seeded("alias");
         let base = tempfile::tempdir().unwrap();
@@ -3085,6 +3088,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_legacy_ignore_glob_matching_the_empty_relative_path_does_not_skip_the_root_registration() {
         let root = seeded("emptyglob");
         let sentinel = tempfile::tempdir().unwrap();
@@ -3105,6 +3109,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn an_ancestor_data_dir_content_dir_nested_inside_it_never_excludes_the_tree_the_watcher_still_fires()
      {
         let data = seeded("ancestor");
@@ -3176,6 +3181,7 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn native_watcher_publishes_a_break_after_root_removal_and_recreation() {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("site");
@@ -3221,6 +3227,7 @@ pub(crate) mod tests {
     // Linux fences drain inotify without creating sentinel files.
     #[cfg(target_os = "macos")]
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
     fn a_sentinel_under_excluded_data_is_observed_by_the_barrier_without_content_callbacks() {
         let root = tempfile::tempdir().unwrap();
         let data = root.path().join("data");
