@@ -22,7 +22,10 @@ executable reference.
    edit in `desktop/Cargo.toml`, then `cargo update --workspace` from `desktop/`. CI catches desktop
    toolchain pin, version and lockfile drift and checks `desktop/deny.toml`, never a compile break.
    See the [desktop README](../../desktop/README.md).
-4. Run the relevant additional integration, browser or operating checks for the changed contract.
+4. Changes to the file watchers in `plainbase-fs` or to `plainbase-fsevents` also require
+   `mise run rust:test-native-watch` on macOS. `rust:test` leaves those live-event tests out there;
+   see [building](../DEVELOPMENT.md#building).
+5. Run the relevant additional integration, browser or operating checks for the changed contract.
 
 Documentation-only changes need a content, link and scope review. Changes that alter executable
 behavior need the applicable code gates.

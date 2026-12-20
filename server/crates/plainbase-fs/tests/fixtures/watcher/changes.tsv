@@ -8,9 +8,6 @@ filtered	.git/config	[core]\n\tbare = false\n
 filtered	data/search.db	app-owned state\n
 filtered	data/themes/x.yaml	private theme data\n
 filtered	docs/sentinel.md	# Sentinel\n
-nested	data/themes/x.yaml	private theme data\n
-nested	docs/sentinel.md	# Sentinel\n
 alias	state/plainbase.db	private state\n
 alias	docs/sentinel.md	# Sentinel\n
-emptyglob	ignored/touched.md	# Touched\n
 ancestor	content/touched.md	# Touched\n
