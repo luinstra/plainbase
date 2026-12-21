@@ -2387,7 +2387,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plainbase-config"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "indexmap 2.14.2",
  "ipnet",
@@ -2403,7 +2403,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-desktop"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "indexmap 2.14.2",
  "plainbase-config",
@@ -2420,7 +2420,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-domain"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -2445,7 +2445,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-fs"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "base16ct",
  "getrandom 0.4.3",
@@ -2467,7 +2467,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-fsevents"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "dispatch2",
  "objc2-core-foundation",
@@ -2476,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "plainbase-lifecycle"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "plainbase-domain",
  "signal-hook",
