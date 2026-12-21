@@ -760,11 +760,12 @@ mod tests {
         worker.join().unwrap();
         assert!(result.is_ok(), "Drop waited for the stalled flush");
         // The root directory's own creation can be reported before the drop.
-        receiver.try_iter().for_each(drop);
-        assert_eq!(
-            receiver.recv_timeout(WAIT),
-            Err(mpsc::RecvTimeoutError::Disconnected)
-        );
+        let end = loop {
+            if let Err(end) = receiver.recv_timeout(WAIT) {
+                break end;
+            }
+        };
+        assert_eq!(end, mpsc::RecvTimeoutError::Disconnected);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! REST harness with a real content watcher and observable rebuilds.
+//! REST harness with a content watcher on a fake backend and observable rebuilds.
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -23,7 +23,7 @@ use super::rest::{BoxError, TestRouteOptions, test_route_context};
 use super::rest_module::rest_module_client;
 use super::rest_multiroot::finish_rest_fixture;
 
-/// Serves a disposable fixture copy with the live store watcher, debounce and FTS publication.
+/// Serves a disposable fixture copy with the store watcher, debounce and FTS publication.
 pub struct WatchingRestHarness {
     root: TempDir,
     id_map: Arc<dyn IdMapRepository>,

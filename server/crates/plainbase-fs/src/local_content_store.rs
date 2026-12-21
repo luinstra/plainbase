@@ -2478,7 +2478,8 @@ mod watch_tests {
         // Keep the production store closures, shortening only the heartbeat for bounded observation.
         let mut options = store.watch_options(callbacks).unwrap();
         options.liveness_interval = Duration::from_millis(200);
-        let watcher = FileWatcher::with_backend(root, options, QueuedBackend::new()).unwrap();
+        let watcher =
+            FileWatcher::new(root, &data.join("runtime/watch-sentinel/extra"), options).unwrap();
         (Closing(Box::new(watcher)), store)
     }
 
@@ -2585,12 +2586,7 @@ mod watch_tests {
         let mut options = store.watch_options(callbacks).unwrap();
         // The unmount signal, rather than the periodic probe, must drive the loss.
         options.liveness_interval = Duration::from_secs(60);
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let watcher = Closing(Box::new(
             FileWatcher::with_backend(&root, options, backend.clone()).unwrap(),
         ));
@@ -2639,7 +2635,7 @@ mod watch_tests {
     }
 
     #[test]
-    fn the_watch_loop_does_not_wedge_when_its_events_stop_the_liveness_tick_is_what_wakes_it() {
+    fn the_watch_loop_does_not_wedge_when_its_last_key_dies_the_liveness_tick_is_what_wakes_it() {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().join("root");
         fs::create_dir(&root).unwrap();
@@ -2938,12 +2934,7 @@ mod watch_tests {
         root: &Path,
         callbacks: WatchCallbacks,
     ) -> (Arc<QueuedBackend>, Closing) {
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let watcher = Arc::new(
             FileWatcher::with_backend(
                 root,
@@ -2965,12 +2956,7 @@ mod watch_tests {
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let store = shared_store(root.path(), data.path());
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let held = Hold::default();
         let callback_hold = held.clone();
         let (entered, callback_entered) = mpsc::channel();

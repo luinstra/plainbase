@@ -116,7 +116,7 @@ fn a_recreated_discussions_folder_is_watched_again_before_its_scan() -> TestResu
 #[cfg(target_os = "macos")]
 #[test]
 fn a_recreated_discussions_folder_converges_on_macos() -> TestResult {
-    // The recursive stream has no per-directory registration to observe.
+    // The fake backend has no per-directory registration to observe.
     check_recreated_collection(Duration::from_millis(200))
 }
 

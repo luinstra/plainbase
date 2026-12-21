@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
@@ -11,7 +12,7 @@ use plainbase_domain::content::{TreePath, WatchCallbacks};
 use plainbase_domain::root::RootedPath;
 use plainbase_domain::service::RebuildScheduler;
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
-use plainbase_testkit::{IndexHarness, write_page};
+use plainbase_testkit::{IndexHarness, IndexHarnessOptions, write_page};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -47,9 +48,29 @@ fn a_1000_file_burst_converges_with_at_most_3_rebuilds_and_a_complete_final_snap
 #[test]
 fn an_external_edit_reaches_the_published_page_index_within_5s() -> TestResult {
     let root = tempfile::tempdir()?;
+    check_external_edit(root.path(), IndexHarnessOptions::default(), true)
+}
+
+// The edit-to-search bound is a documented promise about Linux, so one run goes through inotify itself.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_external_edit_reaches_the_published_page_index_within_5s_through_inotify() -> TestResult {
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let store = plainbase_fs::LocalContentStore::new(root.path().to_owned())?
+        .with_root_name(plainbase_domain::root::RootName::PRIMARY)
+        .with_watch_data_dir(state.path().to_owned());
+    let options = IndexHarnessOptions {
+        content_store: Some(Arc::new(store)),
+        ..IndexHarnessOptions::default()
+    };
+    check_external_edit(root.path(), options, false)
+}
+
+fn check_external_edit(root: &Path, options: IndexHarnessOptions, report: bool) -> TestResult {
     let note = "docs/note.md";
-    write_page(root.path(), note, "---\ntitle: Old Title\n---\n\nbody\n")?;
-    let harness = IndexHarness::new(root.path())?;
+    write_page(root, note, "---\ntitle: Old Title\n---\n\nbody\n")?;
+    let harness = IndexHarness::with_options(root, options)?;
     let path = RootedPath {
         root: harness.root_registry.primary().name.clone(),
         path: TreePath::require(note)?,
@@ -59,8 +80,10 @@ fn an_external_edit_reaches_the_published_page_index_within_5s() -> TestResult {
         // Start watching before the first scan so external edits cannot fall in a startup gap.
         harness.builder.rebuild()?;
         let start = Instant::now();
-        write_page(root.path(), note, "---\ntitle: New Title\n---\n\nbody\n")?;
-        harness.watches.changed(&root.path().join(note))?;
+        write_page(root, note, "---\ntitle: New Title\n---\n\nbody\n")?;
+        if report {
+            harness.watches.changed(&root.join(note))?;
+        }
         await_until(
             Duration::from_secs(90),
             "the external edit never reached the published index",

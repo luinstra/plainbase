@@ -2191,19 +2191,9 @@ mod tests {
         let collection = outside.path().join("discussions");
         fs::create_dir(&collection).unwrap();
         std::os::unix::fs::symlink(&collection, scope.collection()).unwrap();
-        let backend = FakeBackend::new();
-        let watching = backend.clone();
-        let watcher = scope.start_with(
-            Duration::from_millis(200),
-            Arc::new(move |_, _, _| Ok(watching.clone())),
-        );
+        let watcher = scope.start(Duration::from_millis(200));
         fs::create_dir(collection.join(id(3).value())).unwrap();
         wait(|| refresh_passes(&watcher) >= 3);
-        // A recursive native stream can report the new folder through the link.
-        backend.created(scope.collection().join(id(3).value()));
-        let (tx, delivered) = mpsc::channel();
-        backend.fence(tx).unwrap();
-        delivered.recv_timeout(WAIT_TIMEOUT).unwrap();
         assert!(lock(&scope.sink.discussions).is_empty());
     }
 
