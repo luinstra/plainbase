@@ -15,6 +15,7 @@ use plainbase_store::app_db::DatabaseFactory;
 
 use support::child::{run_server_bounded, with_fixture_scope};
 use support::command::{AdmissionOutput, CommandFixtureError};
+use support::fake_watch::with_fake_watches;
 
 pub mod support;
 
@@ -58,7 +59,7 @@ fn held_port_leaves_a_confirmed_pending_refused_everywhere_until_explicit_withdr
             Ok(run_server(
                 &config,
                 &AdmissionOutput::default(),
-                &ServerOpeners::default(),
+                &with_fake_watches(ServerOpeners::default()),
                 ServerRunControl {
                     arm: Some(Box::new(move |latch| stop.arm(latch))),
                     ..ServerRunControl::default()

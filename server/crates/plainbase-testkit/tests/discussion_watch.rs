@@ -24,6 +24,8 @@ use plainbase_domain::service::{
 use plainbase_fs::{DiscussionWatcher, close_file};
 use plainbase_lifecycle::scheduling::ExecutorAlarm;
 use plainbase_testkit::DiscussionWorld;
+#[cfg(target_os = "macos")]
+use plainbase_testkit::FakeWatches;
 use support::discussion_grant_for_tests;
 
 #[cfg(target_os = "linux")]
@@ -114,7 +116,7 @@ fn a_recreated_discussions_folder_is_watched_again_before_its_scan() -> TestResu
 #[cfg(target_os = "macos")]
 #[test]
 fn a_recreated_discussions_folder_converges_on_macos() -> TestResult {
-    // The recursive stream has no per-directory registration to observe.
+    // The fake backend has no per-directory registration to observe.
     check_recreated_collection(Duration::from_millis(200))
 }
 
@@ -392,6 +394,8 @@ impl FreshnessHarness {
         });
         executor.start();
 
+        #[cfg(target_os = "macos")]
+        let fake = FakeWatches::default().factory();
         let watcher = DiscussionWatcher::start_with_backend_factory(
             std::slice::from_ref(&world.root_path),
             &world.base().join("discussion-watch-sentinels"),
@@ -412,11 +416,7 @@ impl FreshnessHarness {
                 }
                 #[cfg(target_os = "macos")]
                 {
-                    Ok(Arc::new(plainbase_fs::MacWatchBackend::new(
-                        app,
-                        sentinel,
-                        backend_options,
-                    )?))
+                    fake(app, sentinel, backend_options)
                 }
             }),
         );

@@ -24,6 +24,7 @@ use plainbase_lifecycle::{LifecycleFailure, StopCause, TerminationSignal};
 pub mod support;
 
 use support::command::CommandFixtureError;
+use support::fake_watch::with_fake_watches;
 use support::{LogCapture, captured};
 
 const WAIT: Duration = Duration::from_secs(5);
@@ -200,7 +201,12 @@ fn boot_and_bind_failures_release_acquired_resources_and_do_not_reach_the_next_e
                 )),
                 ..ServerRunControl::default()
             };
-            let outcome = run_server(&config, &output, &ServerOpeners::default(), control);
+            let outcome = run_server(
+                &config,
+                &output,
+                &with_fake_watches(ServerOpeners::default()),
+                control,
+            );
             let primary = match &outcome.primary {
                 Some((RunFailureSource::Boot, LifecycleFailure::Error(error))) => error,
                 _ => panic!("missing startup owner failure: {outcome:?}"),
@@ -238,7 +244,12 @@ fn boot_and_bind_failures_release_acquired_resources_and_do_not_reach_the_next_e
             })),
             ..ServerRunControl::default()
         };
-        let outcome = run_server(&config, &output, &ServerOpeners::default(), control);
+        let outcome = run_server(
+            &config,
+            &output,
+            &with_fake_watches(ServerOpeners::default()),
+            control,
+        );
         assert_eq!(exit_code(&outcome), 0, "{outcome:?}");
         assert!(latch.get().is_some_and(|latch| latch.is_requested()));
         Ok(())
@@ -289,7 +300,12 @@ fn engine_task_panic_after_ready_closes_http_before_releasing_the_lock()
             }),
             ..ServerRunControl::default()
         };
-        let outcome = run_server(&config, &output, &ServerOpeners::default(), control);
+        let outcome = run_server(
+            &config,
+            &output,
+            &with_fake_watches(ServerOpeners::default()),
+            control,
+        );
         assert!(matches!(closed.get(), Some((0, Ok(true)))), "{closed:?}");
         let Some((RunFailureSource::Engine, LifecycleFailure::Panic(payload))) = &outcome.primary
         else {
@@ -328,5 +344,10 @@ fn run_with_observed_http(
         }),
         ..control
     };
-    run_server(config, output, &ServerOpeners::default(), control)
+    run_server(
+        config,
+        output,
+        &with_fake_watches(ServerOpeners::default()),
+        control,
+    )
 }

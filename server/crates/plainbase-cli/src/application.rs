@@ -26,7 +26,10 @@ use plainbase_domain::root::{
 use plainbase_domain::service::{
     ContentWriteMonitor, DiscussionReparseExecutor, RebuildScheduler, RootStoreError,
 };
-use plainbase_fs::{DataDirLock, DiscussionWatcher, Marker, absolute_normalized, epoch_eligible};
+use plainbase_fs::{
+    DataDirLock, DiscussionWatcher, Marker, WatchBackendFactory, absolute_normalized,
+    epoch_eligible,
+};
 use plainbase_http::routes::EmbeddedFrontend;
 use plainbase_http::{
     EngineFailureOwner, HTTP_STOP_BOUND_MILLIS, HttpFailure, HttpServer, HttpStartError,
@@ -286,6 +289,7 @@ pub fn run_server(
             &content.availability,
             &reparse,
             &config.data_dir,
+            Arc::clone(&openers.open_discussion_backend),
             resources,
         )?;
 
@@ -446,6 +450,7 @@ pub fn start_discussion_watcher(
     availability: &RootAvailability,
     executor: &Arc<DiscussionReparseExecutor>,
     data_dir: &Path,
+    open_backend: Arc<WatchBackendFactory>,
     resources: &mut ServerResources,
 ) -> Result<(), BoxError> {
     let mut paths = Vec::new();
@@ -461,7 +466,7 @@ pub fn start_discussion_watcher(
         roots_by_path.insert(path.clone(), &root.name);
         paths.push(path);
     }
-    let watcher = DiscussionWatcher::start(
+    let watcher = DiscussionWatcher::start_with_backend_factory(
         &paths,
         &data_dir.join("runtime/discussion-watch-sentinel"),
         |path| {
@@ -479,6 +484,8 @@ pub fn start_discussion_watcher(
                 }
             }
         },
+        DiscussionWatcher::RESCAN_INTERVAL,
+        open_backend,
     )?;
     resources.own(
         Phase::Watchers,
@@ -1127,6 +1134,10 @@ pub fn object_mode_git_disabled_warning(
 }
 
 #[cfg(test)]
+#[path = "../../plainbase-testkit/src/watch.rs"]
+mod fake_watch;
+
+#[cfg(test)]
 #[path = "../../plainbase-testkit/tests/support/log_capture.rs"]
 mod log_capture;
 
@@ -1699,6 +1710,22 @@ mod rust_only {
         Ok(String::from_utf8(output)?)
     }
 
+    /// Opens every watch of a run on in-process fakes, so no test here depends on operating system events.
+    fn fake_watch_openers() -> ServerOpeners {
+        let open = super::fake_watch::FakeWatches::default().factory();
+        let defaults = ServerOpeners::default();
+        let open_local = defaults.open_local;
+        let local_watches = Arc::clone(&open);
+        ServerOpeners {
+            open_local: Arc::new(move |mut inputs| {
+                inputs.watch_backend = Some(Arc::clone(&local_watches));
+                open_local(inputs)
+            }),
+            open_discussion_backend: open,
+            ..defaults
+        }
+    }
+
     fn capture_startup(
         port: i32,
         public: bool,
@@ -1706,7 +1733,7 @@ mod rust_only {
     ) -> Result<(RunOutcome, Vec<String>), BoxError> {
         let fixture = tempfile::tempdir()?;
         let content = fixture.path().join("docs");
-        // The ordinary startup witnesses use a missing root to avoid native watchers.
+        // The ordinary startup witnesses use a missing root, which starts no watcher.
         if public {
             std::fs::create_dir(&content)?;
         }
@@ -1722,7 +1749,7 @@ mod rust_only {
         let output = crate::cli::system_command_output("plain")?;
         let capture = super::log_capture::LogCapture::new(tracing::Level::INFO, None);
         let outcome = tracing::subscriber::with_default(capture.clone(), || {
-            run_server(&config, &output, &ServerOpeners::default(), control)
+            run_server(&config, &output, &fake_watch_openers(), control)
         });
         let messages = super::log_capture::captured(&capture)
             .into_iter()
@@ -1942,7 +1969,7 @@ mod rust_only {
         let outcome = run_server(
             &config,
             &crate::cli::system_command_output("plain")?,
-            &ServerOpeners::default(),
+            &fake_watch_openers(),
             ServerRunControl {
                 arm: Some(Box::new(move |stop| {
                     latch.set(stop).expect("one latch per run");

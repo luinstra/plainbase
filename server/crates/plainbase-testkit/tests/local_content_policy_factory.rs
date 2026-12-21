@@ -66,6 +66,7 @@ fn production_policy_and_store_exclude_a_physical_data_dir_through_a_symlinked_r
         on_identity_rebind: Arc::new(|| Ok(())),
         policy: Arc::clone(&policy),
         data_dir: data.clone(),
+        watch_backend: None,
     })?;
     let hidden = TreePath::require("state/plainbase.db")?;
     let allowed = TreePath::require("page.md")?;

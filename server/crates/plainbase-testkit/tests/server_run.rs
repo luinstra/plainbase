@@ -65,6 +65,7 @@ use support::child::{
     with_fixture_scope,
 };
 use support::command::{CommandFixtureError, Stage0cParentDeadline};
+use support::fake_watch::with_fake_watches;
 use support::mcp::{McpResponse, mcp_http1_request};
 use support::{LogCapture, LogEvent};
 
@@ -930,7 +931,12 @@ impl RunningFixture {
             }
         }));
         let runner = workers.start(name, move || {
-            run_server(&config, &RecordingOutput::default(), &openers, control)
+            run_server(
+                &config,
+                &RecordingOutput::default(),
+                &with_fake_watches(openers),
+                control,
+            )
         })?;
         let (address, admission, route_state) = match bound
             .recv_timeout(deadline.remaining(Duration::MAX))
@@ -1438,9 +1444,15 @@ fn config_warnings_before_bind_refusal(explicit: bool) -> FixtureResult<()> {
                             (defaults.open_search)(path)
                         }
                     }),
+                    open_discussion_backend: defaults.open_discussion_backend,
                 };
                 let output = RecordingOutput::new(timeline);
-                let outcome = run_server(&config, &output, &openers, ServerRunControl::default());
+                let outcome = run_server(
+                    &config,
+                    &output,
+                    &with_fake_watches(openers),
+                    ServerRunControl::default(),
+                );
                 Ok((
                     outcome,
                     output.errors.into_inner()?,
@@ -1513,7 +1525,7 @@ fn a_rejected_theme_warns_once_before_the_bind_refusal_without_echoing_its_value
                 Ok(run_server(
                     &config,
                     &output,
-                    &ServerOpeners::new(),
+                    &with_fake_watches(ServerOpeners::new()),
                     ServerRunControl::default(),
                 ))
             })
@@ -1611,7 +1623,7 @@ fn a_local_run_returns_naturally_observes_the_real_hook_thread_and_closes_each_r
                 Ok(run_server(
                     &config,
                     &RecordingOutput::default(),
-                    &ServerOpeners::new(),
+                    &with_fake_watches(ServerOpeners::new()),
                     control,
                 ))
             })
@@ -2631,7 +2643,7 @@ fn two_sequential_local_runs_own_distinct_contexts_stores_databases_and_search_i
                 Ok(run_server(
                     &config,
                     &RecordingOutput::default(),
-                    &openers,
+                    &with_fake_watches(openers),
                     control,
                 ))
             })?;
@@ -2719,7 +2731,7 @@ fn the_observed_cleanup_thread_converges_with_normal_return_and_removes_its_hook
                 run_server(
                     &config,
                     &RecordingOutput::default(),
-                    &ServerOpeners::new(),
+                    &with_fake_watches(ServerOpeners::new()),
                     control,
                 )
             })
@@ -2806,7 +2818,10 @@ fn a_detached_root_refusal_closes_acquired_resources_under_the_lock_and_then_rel
         let config = local_config(content, data, Some(0))?;
         let (outcome, output) = run_server_bounded(workers, IN_PROCESS_RUN_DEADLINE, move |_| {
             let output = RecordingOutput::default();
-            Ok((run_server(&config, &output, &openers, control), output))
+            Ok((
+                run_server(&config, &output, &with_fake_watches(openers), control),
+                output,
+            ))
         })?;
 
         assert_eq!(exit_code(&outcome), 1, "{outcome:?}");
@@ -2836,7 +2851,12 @@ fn object_hydrate_refusal_maps_the_closed_endpoint_to_the_stable_boot_diagnostic
         let (outcome, output) = tracing::dispatcher::with_default(&dispatch, || {
             run_server_bounded(workers, IN_PROCESS_RUN_DEADLINE, move |_| {
                 let output = RecordingOutput::default();
-                let outcome = run_server(&config, &output, &ServerOpeners::new(), control);
+                let outcome = run_server(
+                    &config,
+                    &output,
+                    &with_fake_watches(ServerOpeners::new()),
+                    control,
+                );
                 Ok((outcome, output))
             })
         })?;
@@ -2939,7 +2959,7 @@ fn prepare_refusal_preserves_its_diagnostic_and_closes_the_lock_owned_resources(
             let closed = closed.clone();
             run_server_bounded(workers, IN_PROCESS_RUN_DEADLINE, move |_| {
                 let output = RecordingOutput::default();
-                let outcome = run_server(&config, &output, &openers, control);
+                let outcome = run_server(&config, &output, &with_fake_watches(openers), control);
                 lock(&closed).push("returned");
                 Ok((outcome, output))
             })
@@ -3010,7 +3030,7 @@ fn a_migration_refusal_escapes_as_the_original_failure_and_does_not_become_an_en
             Ok(run_server(
                 &config,
                 &RecordingOutput::default(),
-                &openers,
+                &with_fake_watches(openers),
                 control,
             ))
         })?;
@@ -3131,7 +3151,7 @@ fn an_object_run_defers_resource_construction_and_refuses_a_held_data_dir_lock_w
             Ok(run_server(
                 &config,
                 &RecordingOutput::default(),
-                &openers,
+                &with_fake_watches(openers),
                 control,
             ))
         })?;
@@ -3165,7 +3185,7 @@ fn an_opener_error_reaches_the_run_owner_with_its_type_and_message() -> FixtureR
             Ok(run_server(
                 &config,
                 &RecordingOutput::default(),
-                &openers,
+                &with_fake_watches(openers),
                 ServerRunControl::default(),
             ))
         })?;
@@ -3223,7 +3243,12 @@ fn a_server_start_failure_remains_primary_while_shared_cleanup_still_runs() -> F
         let dispatch = Dispatch::new(capture.clone());
         let outcome = tracing::dispatcher::with_default(&dispatch, || {
             run_server_bounded(workers, IN_PROCESS_RUN_DEADLINE, move |_| {
-                Ok(run_server(&config, &output, &ServerOpeners::new(), control))
+                Ok(run_server(
+                    &config,
+                    &output,
+                    &with_fake_watches(ServerOpeners::new()),
+                    control,
+                ))
             })
         })?;
 
@@ -3582,7 +3607,7 @@ fn object_history_callbacks_ready_before_restore() -> FixtureResult<()> {
         let config = object_config_from_env(content, data, free_port()?, Some(0), true)?;
         let (outcome, output) = run_server_bounded(workers, IN_PROCESS_RUN_DEADLINE, move |_| {
             let output = RecordingOutput::default();
-            let outcome = run_server(&config, &output, &openers, control);
+            let outcome = run_server(&config, &output, &with_fake_watches(openers), control);
             Ok((outcome, output))
         })?;
 

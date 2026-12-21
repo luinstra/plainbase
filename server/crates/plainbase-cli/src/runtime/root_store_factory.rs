@@ -32,17 +32,20 @@ impl RootStoreFactory {
             on_identity_rebind,
             policy,
             data_dir,
+            watch_backend,
         } = inputs;
-        Ok(
-            LocalContentStore::with_options(root, ignore_rules, &exclusions, policy)?
-                .with_root_name(root_name)
-                .with_on_root_unavailable(move || {
-                    on_root_unavailable();
-                    Ok(())
-                })
-                .with_fallible_identity_rebind(move || on_identity_rebind())
-                .with_watch_data_dir(data_dir),
-        )
+        let store = LocalContentStore::with_options(root, ignore_rules, &exclusions, policy)?
+            .with_root_name(root_name)
+            .with_on_root_unavailable(move || {
+                on_root_unavailable();
+                Ok(())
+            })
+            .with_fallible_identity_rebind(move || on_identity_rebind())
+            .with_watch_data_dir(data_dir);
+        Ok(match watch_backend {
+            Some(open) => store.with_watch_backend(open),
+            None => store,
+        })
     }
 
     pub fn object_store(
@@ -128,6 +131,7 @@ mod tests {
             on_identity_rebind: Arc::new(|| Ok(())),
             policy: ContentPathPolicy::all(),
             data_dir: data_dir.to_path_buf(),
+            watch_backend: None,
         }
     }
 

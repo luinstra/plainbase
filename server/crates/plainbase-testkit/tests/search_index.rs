@@ -2089,6 +2089,7 @@ fn write_path_ceilings_create_solo_save_blocked_save_at_1000_pages_the_250_page_
 /// count is printed and never asserted, and an expired wait records itself and passes: watcher timing is
 /// platform-noisy.
 #[test]
+#[cfg_attr(target_os = "macos", ignore = "waits on live FSEvents delivery")]
 fn serve_shape_create_full_passes_at_the_scan_chokepoint_binding_local_observation_never_a_ci_gate()
 -> TestResult {
     let _measuring = measurement_lock();

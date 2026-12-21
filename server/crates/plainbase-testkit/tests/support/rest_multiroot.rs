@@ -36,7 +36,7 @@ use plainbase_store::app_db::{
     SqliteAuditRepository, SqliteDirtyPageRepository, SqliteProposalRepository,
 };
 use plainbase_store::search::Fts5SearchProvider;
-use plainbase_testkit::{IndexHarness, IndexHarnessOptions, write_page};
+use plainbase_testkit::{FakeWatches, IndexHarness, IndexHarnessOptions, write_page};
 use tempfile::TempDir;
 
 use super::rest::{
@@ -98,6 +98,7 @@ impl MultiRootRestHarness {
             .prefix("plainbase-multiroot-watch")
             .tempdir()?;
         let signals = Arc::new(BootRootSignals::new());
+        let watches = FakeWatches::default();
         let mut stores_by_root = IndexMap::new();
         let mut sources = Vec::new();
         // Construction is inert even for a missing path. Availability suppresses scans and watches.
@@ -123,6 +124,7 @@ impl MultiRootRestHarness {
                 }),
                 policy: Arc::new(ContentPathPolicy::legacy()),
                 data_dir: watch_state.path().to_owned(),
+                watch_backend: Some(watches.factory()),
             })?);
             sources.push(IndexBuilderSource::new(
                 root.clone(),

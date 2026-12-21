@@ -35,6 +35,7 @@ use support::child::{
 use support::command::{
     CommandFixtureError, FixtureFailure, IdentitySafeFailureAccumulator, Stage0cParentDeadline,
 };
+use support::fake_watch::with_fake_watches;
 
 #[path = "../../plainbase-git/tests/support/git_oracle.rs"]
 pub mod git_oracle;
@@ -720,7 +721,8 @@ fn an_acquired_dr_remains_owned_when_the_reconcile_boundary_refuses_after_typed_
                     let openers = capture.openers(fixture);
                     let (outcome, errors) = fixture.run(move || {
                         let output = OwnershipOutput::default();
-                        let outcome = run_server(&config, &output, &openers, control);
+                        let outcome =
+                            run_server(&config, &output, &with_fake_watches(openers), control);
                         Ok((outcome, output.errors.into_inner()?))
                     })?;
 
@@ -1361,7 +1363,7 @@ fn run_object_bounded(
     let openers = capture.openers(fixture);
     fixture.run(move || {
         let output = OwnershipOutput::default();
-        let outcome = run_server(&config, &output, &openers, control);
+        let outcome = run_server(&config, &output, &with_fake_watches(openers), control);
         Ok((outcome, output.errors.into_inner()?))
     })
 }
@@ -1494,7 +1496,7 @@ fn run_bounded(
         Ok(run_server(
             &config,
             &OwnershipOutput::default(),
-            &openers,
+            &with_fake_watches(openers),
             control,
         ))
     })

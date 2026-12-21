@@ -47,6 +47,7 @@ pub fn offline_local_store_inputs(
         on_identity_rebind: Arc::new(|| Ok(())),
         policy,
         data_dir: config.data_dir.clone(),
+        watch_backend: None,
     }
 }
 
@@ -83,6 +84,7 @@ impl OfflineStoreOperations {
             open_local,
             open_object,
             open_search,
+            ..
         } = ServerOpeners::new();
         Self {
             open_driver,

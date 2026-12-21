@@ -87,7 +87,10 @@ run = [
 description = "Runs the watcher tests that wait on live macOS file events, which rust:test skips on macOS"
 depends = ["tools:check"]
 # One at a time: macOS never reports a write made while a burst of new event streams is still registering.
-run = "python3 scripts/tasks/cargo.py --dist fixture test -p plainbase-fs --lib -- --ignored --test-threads=1 discussion_watcher:: file_watcher:: local_content_store::watch_tests::"
+run = [
+  "python3 scripts/tasks/cargo.py --dist fixture test -p plainbase-fs --lib -- --ignored --test-threads=1 discussion_watcher:: file_watcher:: local_content_store::watch_tests::",
+  "python3 scripts/tasks/cargo.py --dist fixture test -p plainbase-fsevents --lib -- --ignored --test-threads=1",
+]
 
 [tasks.rust]
 description = "Checks formatting, lints all targets, and tests the Rust workspace"

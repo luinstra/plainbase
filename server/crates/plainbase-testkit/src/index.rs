@@ -42,6 +42,8 @@ use plainbase_store::app_db::{
 use plainbase_store::search::{Fts5SearchProvider, SearchDb};
 use tempfile::TempDir;
 
+use crate::FakeWatches;
+
 /// Adds instrumentation to the one real identity repository shared by the harness's consumers.
 pub type IdMapDecorator = Box<dyn FnOnce(Arc<dyn IdMapRepository>) -> Arc<dyn IdMapRepository>>;
 
@@ -155,6 +157,8 @@ pub struct IndexHarness {
     pub app_db: Arc<AppDb>,
     /// Disposable search state, separate from durable app state as in production.
     pub search_db: Arc<SearchDb>,
+    /// Watches of the default primary store. Tests report their own disk writes here.
+    pub watches: FakeWatches,
     frontmatter: Arc<dyn FrontmatterParser>,
     source_list: Arc<[IndexBuilderSource]>,
     data_dir: TempDir,
@@ -187,6 +191,7 @@ impl IndexHarness {
         let data_dir = tempfile::Builder::new()
             .prefix("plainbase-index-state")
             .tempdir()?;
+        let watches = FakeWatches::default();
         let source_list: Arc<[IndexBuilderSource]> = match options.sources {
             Some(sources) => sources,
             None => {
@@ -203,7 +208,8 @@ impl IndexHarness {
                             Arc::new(ContentPathPolicy::legacy()),
                         )?
                         .with_root_name(primary.name.clone())
-                        .with_watch_data_dir(data_dir.path().to_owned()),
+                        .with_watch_data_dir(data_dir.path().to_owned())
+                        .with_watch_backend(watches.factory()),
                     ),
                 };
                 let history = options
@@ -366,6 +372,7 @@ impl IndexHarness {
             frontmatter,
             source_list,
             search_db,
+            watches,
             app_db,
             data_dir,
         })

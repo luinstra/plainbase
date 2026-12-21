@@ -15,6 +15,7 @@ use plainbase_lifecycle::{CleanupDomain, StopCause, StopLatch};
 
 use support::child::{OwnershipOutput, with_fixture_scope};
 use support::command::{CommandFixtureError, Stage0cParentDeadline};
+use support::fake_watch::with_fake_watches;
 
 pub mod support;
 
@@ -63,7 +64,7 @@ fn run_ownership_case(shutdown_race: bool) -> Result<(), CommandFixtureError> {
             run_server(
                 &config,
                 &OwnershipOutput::default(),
-                &ServerOpeners::default(),
+                &with_fake_watches(ServerOpeners::default()),
                 ServerRunControl {
                     arm: Some(Box::new(move |stop| {
                         let _ = armed.set(stop);

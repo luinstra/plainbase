@@ -4,6 +4,7 @@ pub mod child;
 pub mod command;
 pub mod db;
 pub mod discussion_seed;
+pub mod fake_watch;
 pub mod golden;
 mod grants;
 pub mod hook_child;

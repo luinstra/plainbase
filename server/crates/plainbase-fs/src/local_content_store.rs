@@ -19,8 +19,8 @@ use plainbase_domain::root::RootName;
 use plainbase_domain::service::RootStoreError;
 
 use crate::{
-    CreateGates, FileWatcher, FileWatcherOptions, IgnoreRules, absolute_normalized,
-    effective_excluded_directories, is_within_root, with_directory_stream,
+    CreateGates, FileWatcher, FileWatcherOptions, IgnoreRules, WatchBackendFactory,
+    absolute_normalized, effective_excluded_directories, is_within_root, with_directory_stream,
 };
 
 type RootProbe = Arc<dyn Fn(&Path) -> Result<bool, RootStoreError> + Send + Sync>;
@@ -52,6 +52,7 @@ pub struct LocalContentStore {
     // Build off to the side, then swap one Arc. Readers retain one complete old or new snapshot.
     snapshot: RwLock<Arc<IndexSnapshot>>,
     watch_data_dir: Option<PathBuf>,
+    watch_backend: Option<Arc<WatchBackendFactory>>,
     watchers: Watchers,
 }
 
@@ -161,6 +162,7 @@ impl LocalContentStore {
             on_root_unavailable: Arc::new(|| Ok(())),
             snapshot: RwLock::new(Arc::new(IndexSnapshot::default())),
             watch_data_dir: None,
+            watch_backend: None,
             watchers: Arc::new(Mutex::new(Vec::new())),
         })
     }
@@ -272,6 +274,12 @@ impl LocalContentStore {
         self
     }
 
+    /// Opens watches with this backend instead of the platform's native one.
+    pub fn with_watch_backend(mut self, open: Arc<WatchBackendFactory>) -> Self {
+        self.watch_backend = Some(open);
+        self
+    }
+
     pub fn watch(&self, callbacks: WatchCallbacks) -> Result<Box<dyn WatchHandle>, RootStoreError> {
         let data_dir = self
             .watch_data_dir
@@ -281,7 +289,13 @@ impl LocalContentStore {
             .join("runtime/watch-sentinel")
             .join(self.root_name.value());
         let options = self.watch_options(callbacks)?;
-        let watcher = Arc::new(FileWatcher::new(&self.root, &sentinel, options)?);
+        let watcher = Arc::new(match &self.watch_backend {
+            Some(open) => {
+                let backend = open(&self.root, &sentinel, &options)?;
+                FileWatcher::with_backend(&self.root, options, backend)?
+            }
+            None => FileWatcher::new(&self.root, &sentinel, options)?,
+        });
         self.watchers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2325,6 +2339,10 @@ mod watch_tests {
             .with_watch_data_dir(data.to_owned())
     }
 
+    fn queued_store(root: &Path, data: &Path) -> LocalContentStore {
+        store(root, data).with_watch_backend(Arc::new(|_, _, _| Ok(QueuedBackend::new())))
+    }
+
     fn await_until(condition: impl Fn() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !condition() {
@@ -2568,12 +2586,7 @@ mod watch_tests {
         let mut options = store.watch_options(callbacks).unwrap();
         // The unmount signal, rather than the periodic probe, must drive the loss.
         options.liveness_interval = Duration::from_secs(60);
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let watcher = Closing(Box::new(
             FileWatcher::with_backend(&root, options, backend.clone()).unwrap(),
         ));
@@ -2702,7 +2715,11 @@ mod watch_tests {
             reports.lock().unwrap().push(value);
             Ok(())
         });
-        let watcher = Closing(store(root.path(), data.path()).watch(callbacks).unwrap());
+        let watcher = Closing(
+            queued_store(root.path(), data.path())
+                .watch(callbacks)
+                .unwrap(),
+        );
         thread::sleep(Duration::from_millis(500));
         watcher.close();
         assert!(coverage.lock().unwrap().is_empty());
@@ -2855,6 +2872,15 @@ mod watch_tests {
     }
 
     impl QueuedBackend {
+        fn new() -> Arc<Self> {
+            let (sender, receiver) = mpsc::channel();
+            Arc::new(Self {
+                sender,
+                receiver: Mutex::new(receiver),
+                refreshes: AtomicUsize::new(0),
+            })
+        }
+
         fn change(&self, root: &Path, name: &str) {
             self.sender
                 .send(crate::WatchEvent::Change {
@@ -2908,12 +2934,7 @@ mod watch_tests {
         root: &Path,
         callbacks: WatchCallbacks,
     ) -> (Arc<QueuedBackend>, Closing) {
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let watcher = Arc::new(
             FileWatcher::with_backend(
                 root,
@@ -2935,12 +2956,7 @@ mod watch_tests {
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         let store = shared_store(root.path(), data.path());
-        let (sender, receiver) = mpsc::channel();
-        let backend = Arc::new(QueuedBackend {
-            sender,
-            receiver: Mutex::new(receiver),
-            refreshes: AtomicUsize::new(0),
-        });
+        let backend = QueuedBackend::new();
         let held = Hold::default();
         let callback_hold = held.clone();
         let (entered, callback_entered) = mpsc::channel();
@@ -3017,7 +3033,7 @@ mod watch_tests {
     fn the_content_store_trait_delegates_reads_and_guarded_mutations() {
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let store = store(root.path(), data.path());
+        let store = queued_store(root.path(), data.path());
         let port: &dyn ContentStore = &store;
         let path = TreePath::require("page.md").unwrap();
         let page = bytes("page");
@@ -3215,9 +3231,7 @@ mod watch_tests {
     fn a_failed_watcher_makes_scans_incomplete_until_the_handle_is_closed() {
         let root = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
-        let store = LocalContentStore::new(root.path().to_owned())
-            .unwrap()
-            .with_watch_data_dir(data.path().to_owned())
+        let store = queued_store(root.path(), data.path())
             .with_probe_root(|_| Err(RootStoreError::Other("probe failed".into())));
         let (sent, received) = mpsc::channel();
         let mut callbacks = WatchCallbacks::new(|_| Ok(()));

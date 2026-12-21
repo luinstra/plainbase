@@ -10,7 +10,7 @@ use plainbase_domain::content::ContentPathPolicy;
 use plainbase_domain::repository::StoreError;
 use plainbase_domain::root::RootName;
 use plainbase_domain::service::RootStoreError;
-use plainbase_fs::{IgnoreRules, LocalContentStore};
+use plainbase_fs::{IgnoreRules, LocalContentStore, WatchBackendFactory};
 use plainbase_objectstore::{
     ObjectContentStore, ObjectDirtyCheck, ObjectStoreBuildError, ObjectStoreClient,
     RowsAtStartProvider,
@@ -58,6 +58,8 @@ pub struct LocalStoreInputs {
     pub policy: Arc<ContentPathPolicy>,
     /// The application state directory, where the store keeps its private watch sentinels.
     pub data_dir: PathBuf,
+    /// Opens the store's watches in place of the native backend.
+    pub watch_backend: Option<Arc<WatchBackendFactory>>,
 }
 
 impl fmt::Debug for LocalStoreInputs {
@@ -77,6 +79,7 @@ pub struct ServerOpeners {
     pub open_local: Arc<OpenLocal>,
     pub open_object: Arc<OpenObject>,
     pub open_search: Arc<OpenSearch>,
+    pub open_discussion_backend: Arc<WatchBackendFactory>,
 }
 
 impl fmt::Debug for ServerOpeners {
@@ -102,6 +105,7 @@ impl ServerOpeners {
                     .map(Arc::new)
             }),
             open_search: Arc::new(SearchDb::new),
+            open_discussion_backend: Arc::new(plainbase_fs::native_watch_backend),
         }
     }
 }
