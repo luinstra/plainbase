@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, isolateHistory } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -11,7 +11,7 @@ import { ApiError, createPage, putPageRaw, type SaveResult } from "../api/client
 import { RetainedReadNotice } from "./RetainedReadNotice";
 import { byPathKeyForUrl, encodeTreePath, invalidateAfterWrite, pageByPathQuery, previewQuery, treeQuery } from "../api/queries";
 import type { WriteConflictReason } from "../api/types";
-import { frontmatterValue, splitFrontmatter } from "../lib/frontmatter";
+import { bodyLineEnding, frontmatterValue, joinDocument, openDocument, splitFrontmatter, withMetadata, type OpenDocument } from "../lib/frontmatter";
 import { checkPreviewLinks } from "../lib/editorDiagnostics";
 import { linkDiagnosticGutter, setLinkDiagnostics, tableSourceLayout } from "../lib/editorExtensions";
 import { insertLink, toggleBold, toggleCode, toggleItalic } from "../lib/markdownCommands";
@@ -28,8 +28,8 @@ import { Prose } from "./Prose";
 import { useCreationLeaveGuard } from "./NewPageFlow";
 
 /**
- * The `?mode=edit` editor surface (W6, D-1/D-4): a CodeMirror 6 Markdown editor over the FULL document
- * buffer (frontmatter + body as one document), a debounced server-preview pane, and a CAS save against
+ * The `?mode=edit` editor surface (W6, D-1/D-4): a CodeMirror 6 Markdown editor over the
+ * body (the frontmatter the page opened with is held outside it), a debounced server-preview pane, and a CAS save against
  * `PUT /api/v1/pages/{id}?root={root}` with `base_hash` carried as the `If-Match` ETag. The root pin
  * is REQUIRED since C5: without it a duplicated id answers 409 `ambiguous_page_id` rather than
  * picking a root, so a save can never land on the wrong disk. Owns its OWN `useQuery` for
@@ -136,24 +136,30 @@ function Editor({
   const queryClient = useQueryClient();
   const router = useRouter();
 
-  const [buffer, setBuffer] = useState(initialBuffer);
-  // The latest buffer, readable SYNCHRONOUSLY from an event handler that fires before the next render
-  // (the tag-input blur commits a new buffer, then a Save click reads it — the render hasn't flushed, so a
-  // closed-over `buffer` is stale; this ref is not). EVERY buffer write goes through `commitBuffer`, which
-  // updates the ref in the same tick it schedules the setState — so the ref always leads the rendered state.
-  const bufferRef = useRef(initialBuffer);
-  const commitBuffer = useRef((update: (prev: string) => string) => {
-    bufferRef.current = update(bufferRef.current);
-    setBuffer(bufferRef.current);
+  // Read once: a refetch changes `initialBuffer` under a mounted draft, and an emptied body has no ending to read.
+  const [eol] = useState(() => bodyLineEnding(initialBuffer));
+  const [doc, setDoc] = useState(() => openDocument(initialBuffer));
+  const buffer = joinDocument(doc, eol);
+  // The latest document, readable SYNCHRONOUSLY from an event handler that fires before the next render
+  // (the tag-input blur commits a new document, then a Save click reads it: the render hasn't flushed, so a
+  // closed-over `doc` is stale; this ref is not). EVERY write goes through `commitDoc`, which updates the
+  // ref in the same tick it schedules the setState, so the ref always leads the rendered state.
+  const docRef = useRef(doc);
+  const commitDoc = useRef((update: (prev: OpenDocument) => OpenDocument) => {
+    docRef.current = update(docRef.current);
+    setDoc(docRef.current);
   }).current;
   // The CAS token. ALWAYS server-issued — the initial GET, or a 200/409 response — never recomputed.
   const [baseHash, setBaseHash] = useState(initialHash);
   // The page's live content-relative path. page_moved updates it so the editor never drifts (D-5).
   const [docPath, setDocPath] = useState(initialPath);
-  // The LAST-SAVED buffer — the dirty baseline. It starts as the GET payload and advances on every
+  // The LAST-SAVED document, the dirty baseline. It starts as the GET payload and advances on every
   // successful save, so a saved buffer reads clean (Save disabled, no redundant PUT) until the user
   // edits again. Tracked separately from `baseHash` (the CAS token), which advances independently.
-  const [savedBuffer, setSavedBuffer] = useState(initialBuffer);
+  // Compared as joined text: undo makes a new pair with the same bytes.
+  const [savedDoc, setSavedDoc] = useState(doc);
+  const savedBuffer = joinDocument(savedDoc, eol);
+  const hasUnsavedText = () => joinDocument(docRef.current, eol) !== savedBuffer;
   const [savedHash, setSavedHash] = useState(initialHash);
   const savePending = useRef(false);
   const editorRoot = useRef<HTMLDivElement>(null);
@@ -186,7 +192,8 @@ function Editor({
   const previewOptions = previewQuery(debounced, docPath, root);
   const preview = useQuery(previewOptions);
   const previewCurrent = buffer === debounced && preview.isSuccess;
-  const check = useMemo(() => previewCurrent ? checkPreviewLinks(buffer, preview.data.html) : { markers: [], unmapped: false }, [buffer, previewCurrent, preview.data]);
+  const bodyStart = buffer.length - doc.body.length;
+  const check = useMemo(() => previewCurrent ? checkPreviewLinks(buffer, preview.data.html, bodyStart) : { markers: [], unmapped: false }, [buffer, bodyStart, previewCurrent, preview.data]);
   const diagnostics = check.markers;
   const linkStatus = buffer !== debounced || preview.isFetching ? "Checking links…"
     : preview.isError ? "Link checks unavailable" : check.unmapped ? "Some broken links could not be located" : diagnostics.length ? `${diagnostics.length} ${diagnostics.length === 1 ? "line needs" : "lines need"} attention` : "No broken links";
@@ -194,38 +201,32 @@ function Editor({
     editorView?.dispatch({ effects: setLinkDiagnostics.of(diagnostics) });
   }, [editorView, diagnostics]);
 
-  // Split-view (C2/D-3): the body CodeMirror holds the BODY SLICE only — the `---` fence and metadata
-  // lines never enter the CM doc, so the body editor shows prose only and the metadata form owns the
-  // frontmatter region. `body` is the exact tail `buffer.slice(bodyStart)`, so the frontmatter prefix is
-  // the head before it; a body edit recombines by splicing the body region (preserving the frontmatter
-  // region byte-for-byte). A FORM edit leaves `body` unchanged → CodeMirror's reconcile guard short-
-  // circuits → the body view/cursor/undo are untouched for free.
-  const { body } = splitFrontmatter(buffer);
-  // Recombine via a FUNCTIONAL updater over the LATEST buffer (not the render-scope `buffer`/`body`): a
-  // body edit and a form edit can land in the same React batch, so re-derive the frontmatter prefix from
-  // `prev` each time rather than the stale closed-over slice.
-  const recombineBody = (nextBody: string) => commitBuffer((prev) => prev.slice(0, prev.length - splitFrontmatter(prev).body.length) + nextBody);
+  // CodeMirror holds the body only, and the metadata form owns the front matter the page opened with. A form
+  // edit to that block leaves `body` unchanged, so the view, cursor and undo are untouched. Both writers
+  // update the LATEST document, because a body edit and a form edit can land in the same React batch.
+  const editBody = (body: string) => commitDoc((prev) => ({ ...prev, body }));
+  const editMetadata = (update: (prev: string) => string) => commitDoc((prev) => withMetadata(prev, update(joinDocument(prev, eol)), eol));
 
   const save = useMutation({
-    // Read the LATEST buffer (bufferRef), not the render-scope `buffer`: a tag-input blur commits its draft
-    // via setBuffer and a Save click can fire before that re-render, so the closed-over `buffer` would be
+    // Read the LATEST document (docRef), not the render-scope `buffer`: a tag-input blur commits its draft
+    // via setDoc and a Save click can fire before that re-render, so the closed-over `buffer` would be
     // stale (the just-typed tag lost, the editor left dirty). The ref always leads the rendered state.
-    // Capture the exact sent bytes so the saved baseline advances to them on success (even mid-request).
-    mutationFn: (): Promise<{ result: SaveResult; sent: string }> => {
-      const sent = bufferRef.current;
-      return putPageRaw(id, root, sent, baseHash).then((result) => ({ result, sent }));
+    // Capture the exact sent document so the saved baseline advances to it on success (even mid-request).
+    mutationFn: (): Promise<{ result: SaveResult; sent: OpenDocument }> => {
+      const sent = docRef.current;
+      return putPageRaw(id, root, joinDocument(sent, eol), baseHash).then((result) => ({ result, sent }));
     },
     onSuccess: ({ result, sent }) => applySaveResult(result, sent),
     onSettled: () => { savePending.current = false; },
   });
 
-  function applySaveResult(result: SaveResult, sent: string) {
+  function applySaveResult(result: SaveResult, sent: OpenDocument) {
     switch (result.kind) {
       case "saved": {
         setBaseHash(result.written.content_hash);
         // Advance the dirty baseline to the saved bytes — the editor reads clean (Save disabled, no
         // redundant PUT) until the user edits again.
-        setSavedBuffer(sent);
+        setSavedDoc(sent);
         setSavedHash(result.written.content_hash);
         setOutcome({ kind: "notice", message: "warning" in result.written ? result.written.warning.message : "Saved." });
         // ONE invalidation point (queries.ts): tree, search (full-text goes stale on any edit), this page's
@@ -280,11 +281,11 @@ function Editor({
   }
 
   const { discardDialog, askDiscard } = useDiscardDialog();
-  const unsaved = () => { flushMetadata(); return bufferRef.current !== savedBuffer; };
+  const unsaved = () => { flushMetadata(); return hasUnsavedText(); };
   const mayLeave = (question: string) => savePending.current || save.isPending ? Promise.resolve(false)
     : unsaved() ? askDiscard(question) : Promise.resolve(true);
   // Unlike `unsaved`, this must not flush: a cancelled reload prompt would leave focus moved.
-  const atRiskOnUnload = () => savePending.current || save.isPending || bufferRef.current !== savedBuffer || metadataDraft;
+  const atRiskOnUnload = () => savePending.current || save.isPending || hasUnsavedText() || metadataDraft;
   const guard = useRef({ atRiskOnUnload, mayLeave });
   guard.current = { atRiskOnUnload, mayLeave };
   useEffect(() => router.history.block({
@@ -310,15 +311,15 @@ function Editor({
   }
   function requestSave() {
     flushMetadata();
-    if (savePending.current || save.isPending || savingAsNew || !editable || bufferRef.current === savedBuffer) return;
+    if (savePending.current || save.isPending || savingAsNew || !editable || !hasUnsavedText()) return;
     savePending.current = true;
     save.mutate();
   }
   async function discard() {
     flushMetadata();
-    if (savePending.current || save.isPending || bufferRef.current === savedBuffer) return;
+    if (savePending.current || save.isPending || !hasUnsavedText()) return;
     if (!(await askDiscard("Discard unsaved changes?"))) return;
-    commitBuffer(() => savedBuffer);
+    commitDoc(() => savedDoc);
     setBaseHash(savedHash);
     setOutcome(null);
     setMetadataReset((value) => value + 1);
@@ -365,7 +366,7 @@ function Editor({
         </div>
 
         <div inert={savingAsNew}>
-          <MetaForm key={metadataReset} buffer={buffer} onChange={commitBuffer} focusProperty={property} onDraftChange={setMetadataDraft} />
+          <MetaForm key={metadataReset} buffer={buffer} onChange={editMetadata} focusProperty={property} onDraftChange={setMetadataDraft} />
         </div>
 
         {!editable && <UneditableBanner />}
@@ -386,7 +387,7 @@ function Editor({
         {/* The CodeMirror region is the positioning context for the preview overlay: CM stays mounted
             (preserving cursor/scroll/undo) and the preview, when shown, covers it with an opaque surface. */}
         <div className="relative min-h-0 flex-1">
-          <div inert={showPreview || savingAsNew}><CodeMirrorEditor value={body} onChange={recombineBody} onViewChange={setEditorView} /></div>
+          <div inert={showPreview || savingAsNew}><CodeMirrorEditor value={doc.body} eol={eol} onChange={editBody} onViewChange={setEditorView} /></div>
           {showPreview && (
             <div className="absolute inset-0 overflow-y-auto rounded-md bg-surface" data-pb-preview>
               {previewCurrent ? <Prose html={preview.data.html} /> : <p className="text-sm text-muted">{preview.isError && buffer === debounced ? "Preview unavailable. Your draft is kept." : buffer.length ? "Preparing preview…" : "Your page is empty."}</p>}
@@ -679,10 +680,13 @@ const externalReconcile = Annotation.define<boolean>();
 
 function CodeMirrorEditor({
   value,
+  eol,
   onChange,
   onViewChange,
 }: {
   value: string;
+  /** Joins the lines handed to `onChange`. CodeMirror itself keeps lines without their endings. */
+  eol: string;
   onChange: (next: string) => void;
   onViewChange?: (view: EditorView | null) => void;
 }) {
@@ -714,7 +718,7 @@ function CodeMirrorEditor({
           EditorView.lineWrapping,
           EditorView.updateListener.of((update) => {
             if (update.docChanged && !update.transactions.some((transaction) => transaction.annotation(externalReconcile))) {
-              onChangeRef.current(update.state.doc.toString());
+              onChangeRef.current(update.state.doc.sliceString(0, undefined, eol));
             }
           }),
         ],
@@ -738,7 +742,26 @@ function CodeMirrorEditor({
   useEffect(() => {
     const editor = view.current;
     if (editor && !editor.state.doc.eq(editor.state.toText(value))) {
-      editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: value }, annotations: externalReconcile.of(true) });
+      const { doc, selection: { main } } = editor.state;
+      const current = doc.toString();
+      const next = editor.state.toText(value).toString();
+      let from = 0;
+      while (from < current.length && current[from] === next[from]) from++;
+      // Two emoji can share their first or last UTF-16 unit; a position mapped to either edge must not land inside one.
+      if (/[\ud800-\udbff]/.test(current.charAt(from - 1))) from--;
+      let to = current.length;
+      let end = next.length;
+      while (to > from && end > from && current[to - 1] === next[end - 1]) { to--; end--; }
+      if (/[\udc00-\udfff]/.test(next.charAt(end))) { to++; end++; }
+      const changes = editor.state.changes({ from, to, insert: next.slice(from, end) });
+      const mapped = main.map(changes);
+      editor.dispatch({
+        changes,
+        // Mapping crosses the two ends of a selection inside the replaced text, and commands fail on a crossed range.
+        selection: mapped.from > mapped.to ? { anchor: mapped.to } : mapped,
+        // Isolated, so undo after a quick Discard brings the discarded typing back.
+        annotations: [externalReconcile.of(true), isolateHistory.of("full")],
+      });
     }
   }, [value]);
 

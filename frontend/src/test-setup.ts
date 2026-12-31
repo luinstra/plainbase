@@ -56,3 +56,9 @@ if (typeof window !== "undefined" && typeof window.ResizeObserver !== "function"
     disconnect() {}
   };
 }
+
+// jsdom ranges have no layout. CodeMirror measures them from an animation frame after an undo or a scroll request.
+if (typeof Range !== "undefined" && typeof Range.prototype.getClientRects !== "function") {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+}

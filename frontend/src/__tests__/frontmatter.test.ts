@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  bodyLineEnding,
   frontmatterList,
   frontmatterValue,
+  joinDocument,
+  openDocument,
   removeFrontmatterKey,
   setFrontmatterList,
   setFrontmatterValue,
   splitFrontmatter,
+  withMetadata,
 } from "../lib/frontmatter";
 
 /**
@@ -286,5 +290,54 @@ describe("setFrontmatterList / frontmatterList", () => {
   it("returns [] for an absent key or a buffer with no block", () => {
     expect(frontmatterList("---\nstatus: draft\n---\nbody\n", "tags")).toEqual([]);
     expect(frontmatterList("# no block\n", "tags")).toEqual([]);
+  });
+});
+
+describe("the editor's held front matter boundary", () => {
+  it.each([
+    ["---\r\ntitle: X\r\n---\r\none\r\ntwo\r\n", "\r\n"],
+    ["---\ntitle: X\n---\none\rtwo\r", "\r"],
+    // The body wins: a page can carry CRLF front matter over an LF body.
+    ["---\r\ntitle: X\r\n---\r\none\ntwo\n", "\n"],
+    ["one\r\ntwo\rthree\n", "\n"],
+    // No break in the body: the front matter decides, down to its delimiter lines.
+    ["---\r\ntitle: X\r\n---\r\none", "\r\n"],
+    ["---\r---\rone", "\r"],
+    ["one", "\n"],
+  ])("reads the body line ending of %j", (buffer, eol) => {
+    expect(bodyLineEnding(buffer)).toBe(eol);
+  });
+
+  it.each(["", "\ufeff", "\ufeffbody\r\n", "body\n", "---\ntitle: X\n---\nbody\n", "\ufeff---\r\ntitle: X\r\n...\r\nbody", "---\ntitle: X\n---"])(
+    "joins an opened %j back to the same bytes",
+    (buffer) => {
+      expect(joinDocument(openDocument(buffer), "\n")).toBe(buffer);
+    },
+  );
+
+  const setOwner = (doc: ReturnType<typeof openDocument>, eol: string, owner = "Ada") => withMetadata(doc, setFrontmatterValue(joinDocument(doc, eol), "owner", owner), eol);
+
+  it("puts a metadata change to the page's own block in the prefix", () => {
+    expect(setOwner(openDocument("---\ntitle: X\n---\nbody\n"), "\n")).toEqual({ prefix: "---\ntitle: X\nowner: Ada\n---\n", body: "body\n" });
+  });
+
+  it.each(["", "\ufeff"])("puts a block created by the form in the prefix after %j", (prefix) => {
+    expect(setOwner({ prefix, body: "body\n" }, "\n")).toEqual({ prefix: `${prefix}---\nowner: Ada\n---\n`, body: "body\n" });
+  });
+
+  it("creates the block after a BOM that sits in the body", () => {
+    expect(setOwner({ prefix: "", body: "\ufeffbody\n" }, "\n")).toEqual({ prefix: "", body: "\ufeff---\nowner: Ada\n---\nbody\n" });
+  });
+
+  it("puts a metadata change to a block typed in the body into the body", () => {
+    expect(setOwner({ prefix: "\ufeff", body: "---\nstatus: x\n---\nbody\n" }, "\n")).toEqual({ prefix: "\ufeff", body: "---\nstatus: x\nowner: Ada\n---\nbody\n" });
+  });
+
+  it("keeps a block typed in the body there when the value ends like its opener", () => {
+    expect(setOwner({ prefix: "", body: "---\n---\nBody\n" }, "\n", "Ops---")).toEqual({ prefix: "", body: "---\nowner: Ops---\n---\nBody\n" });
+  });
+
+  it.each(["", "body"])("keeps the added line ending out of both halves when the closer has none, over the body %j", (body) => {
+    expect(setOwner({ prefix: "---\r\ntitle: X\r\n---", body }, "\r\n")).toEqual({ prefix: "---\r\ntitle: X\r\nowner: Ada\r\n---", body });
   });
 });

@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import { undo, undoDepth } from "@codemirror/commands";
+import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { pageByPathQuery, sessionQuery, treeQuery } from "../api/queries";
 import type { PageResponse, TreeResponse } from "../api/types";
 import { createAppRouter } from "../router";
@@ -61,6 +62,8 @@ it("has an explicit Write/Preview switch and keeps source state behind a disable
   expect(undoDepth(cm.state)).toBe(depth);
   act(() => { undo(cm); });
   expect(cm.state.doc.toString()).not.toContain("Keep me");
+  // Lets CodeMirror's animation-frame measure run, so an unhandled layout error fails here.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 40)));
 });
 
 it.each(["\r\n", "\r", "\r\nsecond\rthird\n"])("preserves original bytes through metadata editing and Discard for %j", async (eol) => {
@@ -272,4 +275,190 @@ it("keeps the search shortcut shut while a leave question is open", async () => 
   await view.findByRole("dialog", { name: LEAVE });
   fireEvent.keyDown(document, { key: "k", metaKey: true });
   expect(view.queryByRole("dialog", { name: "Search your docs" })).toBeNull();
+});
+
+type Mounted = Awaited<ReturnType<typeof mount>>;
+const insert = (cm: EditorView, from: number, text: string, time = Date.now()) =>
+  act(() => cm.dispatch({ changes: { from, insert: text }, annotations: Transaction.time.of(time) }));
+/** Bounded, because an undo that queues another undoable change would never reach the start. */
+const undoToStart = (cm: EditorView) => {
+  for (let step = 0; step < 100 && undoDepth(cm.state) > 0; step++) act(() => { undo(cm); });
+};
+const saveState = (view: Mounted["view"]) => view.getByRole("status", { name: "Save state" }).textContent;
+async function save({ view, fetch }: Mounted) {
+  fireEvent.click(view.container.querySelector("[data-pb-save]")!);
+  await waitFor(() => expect(fetch.mock.calls.some(([, init]) => init?.method === "PUT")).toBe(true));
+  return fetch.mock.calls.find(([, init]) => init?.method === "PUT")![1]!.body;
+}
+/** A page that is not back to its opening bytes fails on the text it would save. */
+async function expectSaved(page: Mounted, original: string) {
+  // Read before the save below, which would itself make the page read as saved.
+  const state = saveState(page.view);
+  if (state !== "Saved") expect(await save(page)).toBe(original);
+  expect(state).toBe("Saved");
+}
+async function discardChanges(view: Mounted["view"]) {
+  fireEvent.click(view.getByRole("button", { name: "Discard" }));
+  fireEvent.click(await view.findByRole("button", { name: "Discard changes" }));
+  await waitFor(() => expect(saveState(view)).toBe("Saved"));
+}
+const RULED = "intro\n\n---\n\nrest\n";
+const CLOSED_AT_EOF = "---\r\ntitle: T\r\n---";
+
+describe.each(["\r\n", "\r"])("a page whose line endings are all %j", (eol) => {
+  const original = ["\ufeff---", "title: Guide", "---", "# Guide", "", "Body.", ""].join(eol);
+
+  it("saves a body edit without touching any other byte", async () => {
+    const page = await mount(original);
+    insert(page.cm, page.cm.state.doc.toString().indexOf("Body"), "X");
+    expect(await save(page)).toBe(original.replace("Body", "XBody"));
+  });
+
+  it("reads as saved again once the edit is undone", async () => {
+    const page = await mount(original);
+    insert(page.cm, page.cm.state.doc.toString().indexOf("Body"), "X");
+    expect(saveState(page.view)).toBe("Unsaved changes");
+    act(() => { undo(page.cm); });
+    await expectSaved(page, original);
+  });
+
+  it("gives a new line the page's own ending", async () => {
+    const page = await mount(original);
+    insert(page.cm, page.cm.state.doc.toString().indexOf("Body"), "\n");
+    expect(await save(page)).toBe(original.replace("Body", `${eol}Body`));
+  });
+
+  it("keeps the ending after the whole body is replaced", async () => {
+    const page = await mount(`one${eol}two${eol}`);
+    act(() => page.cm.dispatch({ changes: { from: 0, to: page.cm.state.doc.length } }));
+    insert(page.cm, 0, "a\nb");
+    expect(await save(page)).toBe(`a${eol}b`);
+  });
+});
+
+it("normalizes mixed line endings to LF on a body edit", async () => {
+  const page = await mount("---\r\ntitle: Guide\r\n---\r\none\r\ntwo\rthree\n");
+  insert(page.cm, page.cm.state.doc.length, "X");
+  expect(await save(page)).toBe("---\r\ntitle: Guide\r\n---\r\none\ntwo\nthree\nX");
+});
+
+it("starts the body on its own line below a closer that ends the file", async () => {
+  const page = await mount(CLOSED_AT_EOF);
+  insert(page.cm, 0, "X");
+  expect(await save(page)).toBe(`${CLOSED_AT_EOF}\r\nX`);
+});
+
+it("keeps front matter that ends the file when the first body edit is undone", async () => {
+  const page = await mount(CLOSED_AT_EOF);
+  insert(page.cm, 0, "X");
+  act(() => { undo(page.cm); });
+  await expectSaved(page, CLOSED_AT_EOF);
+});
+
+it("undoes an edit that turns the top of the body into front matter", async () => {
+  const page = await mount(RULED);
+  insert(page.cm, 0, "---\n");
+  act(() => { undo(page.cm); });
+  await expectSaved(page, RULED);
+});
+
+it.each([false, true])("undoes front matter typed into the body, with a property set in it: %s", async (setsOwner) => {
+  const original = "Body text\n";
+  const page = await mount(original);
+  Array.from("---\nstatus: x\n---\n").forEach((character, index) => insert(page.cm, index, character));
+  if (setsOwner) fireEvent.change(page.view.container.querySelector("[data-pb-field-owner]")!, { target: { value: "Ada" } });
+  undoToStart(page.cm);
+  await expectSaved(page, original);
+});
+
+it("undoes a property that ends like the opener of the pasted front matter it is set in", async () => {
+  const original = "Body\n";
+  const page = await mount(original);
+  insert(page.cm, 0, "---\n---\n");
+  fireEvent.change(page.view.container.querySelector("[data-pb-field-owner]")!, { target: { value: "Ops---" } });
+  undoToStart(page.cm);
+  await expectSaved(page, original);
+});
+
+it("brings back a discarded edit that had turned the top of the body into front matter", async () => {
+  const page = await mount(RULED);
+  // Old enough that history cannot join the edit with the Discard.
+  insert(page.cm, 0, "---\n", Date.now() - 5000);
+  await discardChanges(page.view);
+  act(() => { undo(page.cm); });
+  expect(page.cm.state.doc.toString()).toBe(`---\n${RULED}`);
+  expect(saveState(page.view)).toBe("Unsaved changes");
+  undoToStart(page.cm);
+  await expectSaved(page, RULED);
+});
+
+it("brings back typing discarded straight away with one undo", async () => {
+  const { view, cm } = await mount("one\n");
+  // A time ahead of the clock keeps the Discard inside history's joining window on a slow runner.
+  insert(cm, cm.state.doc.length, "two", Date.now() + 60_000);
+  await discardChanges(view);
+  act(() => { undo(cm); });
+  expect(cm.state.doc.toString()).toBe("one\ntwo");
+  expect(saveState(view)).toBe("Unsaved changes");
+});
+
+it("keeps the selection on its text when a property goes into front matter pasted above it", async () => {
+  const { view, cm } = await mount("Body text\n");
+  insert(cm, 0, "---\n---\n");
+  act(() => cm.dispatch({ selection: { anchor: 8, head: 12 } }));
+  fireEvent.change(view.container.querySelector("[data-pb-field-owner]")!, { target: { value: "A" } });
+  fireEvent.click(view.getByRole("button", { name: "Link" }));
+  expect(cm.state.doc.toString()).toBe("---\nowner: A\n---\n[Body](url) text\n");
+});
+
+it("keeps the selection on its text when Discard restores text just above it", async () => {
+  const { view, cm } = await mount("# Title\nBody\n");
+  act(() => cm.dispatch({ changes: { from: 0, to: 8 } }));
+  act(() => cm.dispatch({ selection: { anchor: 4, head: 0 } }));
+  await discardChanges(view);
+  const { anchor, head } = cm.state.selection.main;
+  fireEvent.click(view.getByRole("button", { name: "Link" }));
+  expect(cm.state.doc.toString()).toBe("# Title\n[Body](url)\n");
+  expect([anchor, head]).toEqual([12, 8]);
+});
+
+it("leaves the closing fence selected when a property goes in above it", async () => {
+  const { view, cm } = await mount("Body text\n");
+  insert(cm, 0, "---\n---\n");
+  act(() => cm.dispatch({ selection: { anchor: 4, head: 7 } }));
+  fireEvent.change(view.container.querySelector("[data-pb-field-owner]")!, { target: { value: "A" } });
+  const { from, to } = cm.state.selection.main;
+  expect(cm.state.doc.toString()).toBe("---\nowner: A\n---\nBody text\n");
+  expect([from, to]).toEqual([13, 16]);
+});
+
+it("does not split a character when Discard moves the start of the selection", async () => {
+  const { view, cm } = await mount("one 🔔 three\n");
+  // Both emoji end with the same UTF-16 unit, so the changed text ends inside a character.
+  act(() => cm.dispatch({ changes: { from: 4, to: 6, insert: "XY🤔" }, selection: { anchor: 5, head: 14 } }));
+  await discardChanges(view);
+  fireEvent.click(view.getByRole("button", { name: "Link" }));
+  expect(cm.state.doc.toString()).toBe("one 🔔[ three](url)\n");
+});
+
+it("leaves a usable cursor when Discard replaces the text around the selection", async () => {
+  const { view, cm } = await mount("one 😀 three\n");
+  // Both emoji start with the same UTF-16 unit, so the changed text begins inside a character.
+  act(() => cm.dispatch({ changes: { from: 4, to: 6, insert: "😁 XY" }, selection: { anchor: 7, head: 8 } }));
+  await discardChanges(view);
+  fireEvent.click(view.getByRole("button", { name: "Link" }));
+  expect(cm.state.doc.toString()).toBe("one [](url)😀 three\n");
+});
+
+it.each(["typed", "pasted"])("marks a broken link on its own line below front matter %s into the body", async (entry) => {
+  const { view, cm, fetch } = await mount("Text [lost](missing.md)\n");
+  const block = "---\nstatus: x\n---\n";
+  const from = block.length + "Text ".length;
+  fetch.mockImplementation(async (input) => String(input).includes("/preview")
+    ? json({ html: `<p><span data-pb-link-error="not_found" data-pb-link-src="${from}-${from + 18}" data-pb-link-target="missing.md">lost</span></p>`, headings: [] })
+    : json(tree));
+  if (entry === "pasted") insert(cm, 0, block);
+  else Array.from(block).forEach((character, index) => insert(cm, index, character));
+  fireEvent.click(await view.findByRole("button", { name: "Broken link: missing.md" }));
+  expect(cm.state.doc.lineAt(cm.state.selection.main.head).text).toBe("Text [lost](missing.md)");
 });
