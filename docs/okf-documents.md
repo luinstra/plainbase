@@ -86,8 +86,8 @@ and do not promise semantic UI consumption, verification, or attestation executi
 Inspect the complete file before editing it. For an existing valid YAML block, add a type line
 between its fences while preserving its existing id, title, unknown keys, and all unrelated bytes.
 For a headerless concept, add a type-only block like the minimal example above; do not invent or
-remint an id. Plainbase's metadata controls edit selected fields surgically; the raw editor remains
-available for the complete source.
+remint an id. Plainbase's metadata controls edit selected fields surgically; to change the complete
+source, edit the file itself or save it with a page `PUT` through the [HTTP API](http-api.md).
 
 Malformed YAML or invalid encoding needs an explicit author repair. Blindly inserting a type line
 cannot repair either problem. Plainbase continues to ingest legacy documents permissively and

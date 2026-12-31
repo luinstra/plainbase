@@ -13,9 +13,10 @@ const emptyTree: TreeResponse = { roots: [{ root: "docs", available: true, edita
 
 /**
  * C2 metadata-form rail editing (acceptance #3/#4/#5/#7/#8). The `?mode=edit` editor shows the body in
- * CodeMirror (prose only) and the frontmatter in a structured rail form (`MetaForm`). A field edit
- * surgically patches the frontmatter region of the SINGLE buffer; a body edit leaves the frontmatter
- * byte-identical; Save PUTs the recombined whole buffer with the unchanged If-Match base_hash.
+ * CodeMirror and keeps the frontmatter the page opened with in a structured rail form (`MetaForm`);
+ * frontmatter typed or pasted into the body shows in CodeMirror. A field edit surgically patches the
+ * frontmatter region of the SINGLE buffer; a body edit leaves the opening frontmatter byte-identical;
+ * Save PUTs the recombined whole buffer with the unchanged If-Match base_hash.
  *
  * HASH DISCIPLINE (mandatory): the byte-fidelity guard disables Save when content_hash ≠ sha256(markdown).
  * Every seed buffer here is hashed with `hashOf` so a Save/PUT assertion isn't silently disabled.

@@ -1379,9 +1379,9 @@ See [logging and command channels](configuration.md#logging-and-command-channels
 
 **Maintainer watch-items** (correct today, worth re-checking if the surrounding code moves):
 
-- The editor's `bufferRef`/`commitBuffer` invariant - *every* buffer write must go through
-  `commitBuffer`, which updates the ref in the same tick it schedules the `setState`, so the ref
-  never lags the rendered buffer. A future edit that writes buffer state directly would silently
+- The editor's `docRef`/`commitDoc` invariant - *every* document write must go through
+  `commitDoc`, which updates the ref in the same tick it schedules the `setState`, so the ref
+  never lags the rendered document. A future edit that writes document state directly would silently
   reintroduce a stale-read race.
 - The frontend token-discipline gate's known false negative: the fixed `COLOR_PROPERTIES` list
   only catches a **named color** (`red`, `white`, …) in a **listed** property. A named color in an

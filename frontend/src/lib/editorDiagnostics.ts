@@ -1,17 +1,14 @@
-import { splitFrontmatter } from "./frontmatter";
-
 export interface EditorDiagnostic { line: number; message: string }
 
-export function diagnosticsFromPreview(buffer: string, html: string): EditorDiagnostic[] {
-  return checkPreviewLinks(buffer, html).markers;
+export function diagnosticsFromPreview(buffer: string, html: string, bodyStart: number): EditorDiagnostic[] {
+  return checkPreviewLinks(buffer, html, bodyStart).markers;
 }
 
-export function checkPreviewLinks(buffer: string, html: string): { markers: EditorDiagnostic[]; unmapped: boolean } {
+export function checkPreviewLinks(buffer: string, html: string, bodyStart: number): { markers: EditorDiagnostic[]; unmapped: boolean } {
   const template = document.createElement("template");
   template.innerHTML = html;
   const occurrences = Array.from(template.content.querySelectorAll("[data-pb-link-error]"));
   if (!occurrences.length) return { markers: [], unmapped: false };
-  const bodyStart = buffer.length - splitFrontmatter(buffer).body.length;
   const boundaries = new Map<number, number>();
   let bytes = 0;
   let line = 1;
@@ -20,7 +17,7 @@ export function checkPreviewLinks(buffer: string, html: string): { markers: Edit
     if (index >= bodyStart) boundaries.set(bytes, line);
     const code = buffer.codePointAt(index)!;
     bytes += code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
-    if (index >= bodyStart && (code === 13 || (code === 10 && buffer[index - 1] !== "\r"))) line++;
+    if (index >= bodyStart && (code === 13 || (code === 10 && (index === bodyStart || buffer[index - 1] !== "\r")))) line++;
     index += code > 0xffff ? 2 : 1;
   }
   boundaries.set(bytes, line);

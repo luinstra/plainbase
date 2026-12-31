@@ -51,6 +51,40 @@ export function splitFrontmatter(buffer: string): SplitDocument {
   };
 }
 
+/** A buffer split where it opened. The boundary is held, not detected again: body text can itself look like front matter. */
+export interface OpenDocument {
+  /** Everything before the body, delimiters and BOM included. */
+  prefix: string;
+  body: string;
+}
+
+export function openDocument(buffer: string): OpenDocument {
+  const { body } = splitFrontmatter(buffer);
+  return { prefix: buffer.slice(0, buffer.length - body.length), body };
+}
+
+export function joinDocument({ prefix, body }: OpenDocument, eol: string): string {
+  // A closer that ended the file has no line ending of its own, so body text would join its line.
+  return prefix + (body && /[\r\n](?:---|\.\.\.)$/.test(prefix) ? eol : "") + body;
+}
+
+/** The body's line ending, or the front matter's when the body has no break. Mixed endings read as `\n`. */
+export function bodyLineEnding(buffer: string): string {
+  const { prefix, body } = openDocument(buffer);
+  const breaks = new Set(body.match(/\r\n|\r|\n/g) ?? prefix.match(/\r\n|\r|\n/g));
+  return breaks.size === 1 ? [...breaks][0] : "\n";
+}
+
+/** Splits [next], a metadata patch of the joined [doc], at the held boundary. */
+export function withMetadata(doc: OpenDocument, next: string, eol: string): OpenDocument {
+  const joined = joinDocument(doc, eol);
+  const tail = joined.slice(doc.prefix.length);
+  const blockInBody = splitFrontmatter(doc.prefix).frontmatter === null && splitFrontmatter(joined).frontmatter !== null;
+  // A new block goes after a BOM, so one pasted at the top of the body changes the tail too.
+  if (!blockInBody && next.endsWith(tail)) return { prefix: next.slice(0, next.length - tail.length), body: doc.body };
+  return { prefix: doc.prefix, body: next.slice(doc.prefix.length) };
+}
+
 /**
  * The char-offset anatomy of a buffer's leading frontmatter block, or null when there is none. Computed
  * by the SAME detector `splitFrontmatter` uses (`matchDelimiterLine`/`nextLineStart`) — one grammar truth.
